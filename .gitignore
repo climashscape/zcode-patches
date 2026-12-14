@@ -1,0 +1,29 @@
+# Local cognition index; never published
+.aoci/
+aoci.txt
+aoci.meta.txt
+aoci.code.txt
+AGENTS.md
+
+# Development log; never published
+log/
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Credentials (clone-side protection)
+.env
+.env.*
+!.env.example
+
+# Local patch artifacts
+*.asar
+*.asar.patched
+*.asar.orig
+*.asar.orig.*
+
+# Local tool runtime state
+.mimosa/

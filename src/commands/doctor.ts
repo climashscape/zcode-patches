@@ -1,0 +1,108 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
+import { canWrite, privilegeHint } from '../privilege.js';
+import { findClient } from '../client.js';
+import { type Command, options } from '../command.js';
+import { AsarReader } from '../engine/asar/archive.js';
+import { readClientVersion } from '../engine/build.js';
+import { verifyArchive } from '../engine/verify.js';
+import { render, table } from '../output.js';
+import { toolHome } from '../paths.js';
+import { readInstalled } from '../state.js';
+import { TOOL_VERSION } from '../version.js';
+
+interface Options extends ArchiveArgs {
+  fast?: boolean;
+}
+
+interface Check {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export const doctor: Command = {
+  name: 'doctor',
+  summary: 'Report whether the client, the official copy and the installed build are in a good state.',
+  options: `${ARCHIVE_OPTIONS}
+      --fast             skip re-hashing every archive member
+      --json             print machine-readable output`,
+  flags: { ...ARCHIVE_FLAGS, fast: { type: 'boolean' } },
+  run: (parsed) => {
+    const args = options<Options>(parsed);
+    const checks: Check[] = [];
+    const add = (name: string, ok: boolean, detail?: string): void => {
+      checks.push({ name, ok, ...(detail === undefined ? {} : { detail }) });
+    };
+
+    add(
+      'node: version is 22 or newer',
+      Number(process.versions.node.split('.')[0]) >= 22,
+      process.versions.node,
+    );
+    add('tool: version', true, TOOL_VERSION);
+
+    let client: ReturnType<typeof findClient> | undefined;
+    try {
+      client = findClient(args.resources);
+      add('client: installation found', true, client.resourcesDir);
+    } catch (error) {
+      add('client: installation found', false, (error as Error).message);
+    }
+
+    if (client) {
+      const backup = client.backupArchive;
+      add(
+        'official copy: present beside the live archive',
+        Boolean(backup),
+        backup ?? 'missing (created on first install)',
+      );
+      const paths = toolHome();
+      const installed = readInstalled(paths.stateFile);
+      add('install record: present', Boolean(installed), paths.stateFile);
+      const archive = AsarReader.open(client.liveArchive);
+      try {
+        add('client: version readable', true, safeVersion(archive));
+        if (installed) {
+          const result = verifyArchive(archive, installed.manifest, backup ? AsarReader.open(backup) : null, {
+            deep: !args.fast,
+          });
+          for (const check of result.filter((item) => !item.ok)) add(check.name, false, check.detail);
+          if (result.every((item) => item.ok)) add('installed: matches its build record', true);
+          add('installed: units', true, installed.units.join(', ') || '(none)');
+        }
+      } finally {
+        archive.close();
+      }
+      add(
+        'permissions: application directory writable',
+        canWrite(client.resourcesDir),
+        canWrite(client.resourcesDir) ? 'direct' : `needs ${privilegeHint()}`,
+      );
+      const logs = join(toolHome().logDir);
+      add('logs: directory', true, existsSync(logs) ? logs : `${logs} (created on first run)`);
+    }
+
+    const failed = checks.filter((check) => !check.ok);
+    render({ checks, failed: failed.length }, (view: { checks: Check[]; failed: number }) =>
+      [
+        table(
+          view.checks.map((check) => [check.ok ? 'ok' : 'FAIL', check.name, check.detail ?? '']),
+          ['', 'check', 'detail'],
+        ),
+        `${view.checks.length} checks, ${view.failed} failed`,
+      ].join('\n'),
+    );
+    return failed.length === 0 ? 0 : 1;
+  },
+};
+
+function safeVersion(archive: AsarReader): string {
+  try {
+    return readClientVersion(archive);
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
