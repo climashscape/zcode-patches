@@ -1,6 +1,7 @@
 # zcode-patches
 
 [![CI](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml/badge.svg)](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/zcode-patches)](https://www.npmjs.com/package/zcode-patches)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 A patch queue for the ZCode desktop app on Linux. It builds a patched `app.asar` from the official archive, verifies the result, installs it with one command, and keeps the official archive beside it for a clean rollback.
@@ -11,6 +12,8 @@ Every patch is a separate unit with its own runtime switch and settings. The swi
 
 Source: <https://github.com/climashscape/zcode-patches>
 
+Package: <https://www.npmjs.com/package/zcode-patches>
+
 ## Requirements
 
 - Linux desktop with ZCode installed (the tool detects the installation's `resources` directory, or takes `--resources <dir>`).
@@ -19,25 +22,25 @@ Source: <https://github.com/climashscape/zcode-patches>
 ## Quick start
 
 ```bash
-# Clone and build once.
-git clone https://github.com/climashscape/zcode-patches
-cd zcode-patches
-npm ci
-npm run build
+# Install the CLI. From a checkout, build it once instead:
+#   npm ci && npm run build
+npm install -g zcode-patches
 
 # See what the queue contains.
-node dist/src/cli.js list
+zcode-patches list
 
 # Build and install. --defer waits in the terminal until ZCode quits.
-node dist/src/cli.js install --defer
+zcode-patches install --defer
 
 # Restart ZCode. Settings → Patches has a switch for every unit.
 ```
 
-After an app update, install the update first, then run `node dist/src/cli.js install` again. To replace this tool's current build (not an official update), run `node dist/src/cli.js reinstall --defer`. If the official update left a stale `app.asar.orig`, `reinstall` adopts the new live archive instead of downgrading and archives the old copy as `app.asar.orig.pre-upgrade-<version>-<time>`. To go back to the official archive:
+From a checkout, replace `zcode-patches` with `node dist/src/cli.js` in the commands below.
+
+After an app update, install the update first, then run `zcode-patches install` again. To replace this tool's current build (not an official update), run `zcode-patches reinstall --defer`. If the official update left a stale `app.asar.orig`, `reinstall` adopts the new live archive instead of downgrading and archives the old copy as `app.asar.orig.pre-upgrade-<version>-<time>`. To go back to the official archive:
 
 ```bash
-node dist/src/cli.js rollback
+zcode-patches rollback
 ```
 
 ## Commands
