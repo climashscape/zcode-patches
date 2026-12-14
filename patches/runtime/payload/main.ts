@@ -25,6 +25,7 @@ interface WebContentsLike {
 
 interface IpcEvent {
   returnValue?: unknown;
+  sender?: WebContentsLike;
 }
 
 export interface MainElectron {
@@ -56,6 +57,19 @@ export interface MainData {
 }
 
 const SEALED_PREFIX = 'enc:safeStorage:';
+
+function isAppEvent(event: IpcEvent): boolean {
+  try {
+    const sender = event.sender;
+    return Boolean(sender && !sender.isDestroyed() && isAppWindow(sender.getURL()));
+  } catch {
+    return false;
+  }
+}
+
+function requireAppEvent(event: IpcEvent): void {
+  if (!isAppEvent(event)) throw new Error('zp: request from a non-app window');
+}
 
 /**
  * The one owner of the settings files. It reads them, watches them, answers
@@ -148,10 +162,18 @@ export default (host: MainHost, data: MainData): void => {
   }
 
   electron.ipcMain.on(CHANNELS.state, (event) => {
+    if (!isAppEvent(event)) {
+      event.returnValue = undefined;
+      return;
+    }
     event.returnValue = snapshot();
   });
-  electron.ipcMain.handle(CHANNELS.getSettings, () => view());
-  electron.ipcMain.handle(CHANNELS.updateSettings, (_event, patch: unknown) => {
+  electron.ipcMain.handle(CHANNELS.getSettings, (event) => {
+    requireAppEvent(event);
+    return view();
+  });
+  electron.ipcMain.handle(CHANNELS.updateSettings, (event, patch: unknown) => {
+    requireAppEvent(event);
     if (!isSettingsPatch(patch)) throw new Error('malformed settings patch');
     const result = applySettingsPatch(store.settings, patch, data.catalog);
     if (result.problems.length > 0) throw new Error(result.problems.join('; '));
@@ -160,7 +182,8 @@ export default (host: MainHost, data: MainData): void => {
     log('settings updated');
     return view();
   });
-  electron.ipcMain.handle(CHANNELS.setSecret, (_event, input: unknown) => {
+  electron.ipcMain.handle(CHANNELS.setSecret, (event, input: unknown) => {
+    requireAppEvent(event);
     const { key, value } = secretInput(input);
     if (!secretKeys.has(key)) throw new Error(`unknown secret ${key}`);
     store.secrets.secrets[key] = seal(value);
@@ -169,7 +192,8 @@ export default (host: MainHost, data: MainData): void => {
     log(`secret set ${key}`);
     return view();
   });
-  electron.ipcMain.handle(CHANNELS.clearSecret, (_event, input: unknown) => {
+  electron.ipcMain.handle(CHANNELS.clearSecret, (event, input: unknown) => {
+    requireAppEvent(event);
     const { key } = secretInput(input, false);
     if (!secretKeys.has(key)) throw new Error(`unknown secret ${key}`);
     delete store.secrets.secrets[key];

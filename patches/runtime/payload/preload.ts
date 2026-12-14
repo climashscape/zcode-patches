@@ -21,14 +21,31 @@ export interface PreloadElectron {
  */
 export default (host: { electron: PreloadElectron }): void => {
   const { contextBridge, ipcRenderer } = host.electron;
+  // ipcRenderer delivers (event, payload), so each listener is wrapped. The
+  // wrapper is keyed by the caller's listener because removeListener matches by
+  // reference: handing it the unwrapped function removes nothing and leaks the
+  // ipcRenderer listener (and every closure it holds).
+  const wrappers: Array<{
+    channel: string;
+    listener: (payload: unknown) => void;
+    wrapped: (event: unknown, payload: unknown) => void;
+  }> = [];
   const transport: BridgeTransport = {
     sendSync: (channel) => ipcRenderer.sendSync(channel),
     invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
     on: (channel, listener) => {
-      ipcRenderer.on(channel, (event, payload) => listener(payload));
+      const wrapped = (event: unknown, payload: unknown) => listener(payload);
+      wrappers.push({ channel, listener, wrapped });
+      ipcRenderer.on(channel, wrapped);
     },
     off: (channel, listener) => {
-      ipcRenderer.removeListener(channel, listener);
+      const index = wrappers.findIndex((entry) => entry.channel === channel && entry.listener === listener);
+      if (index < 0) {
+        ipcRenderer.removeListener(channel, listener);
+        return;
+      }
+      const [entry] = wrappers.splice(index, 1);
+      if (entry) ipcRenderer.removeListener(channel, entry.wrapped);
     },
   };
   contextBridge.exposeInMainWorld(BRIDGE_KEY, createBridge(transport));

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -134,11 +134,11 @@ describe('db-watch payload', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function boot(enabled = true): RuntimeApi {
+  function boot(enabled = true, log = false): RuntimeApi {
     state(
       { [UNIT]: enabled },
       {
-        'db-watch.log': false,
+        'db-watch.log': log,
         'db-watch.debounceMs': 60_000,
         'db-watch.fallbackSeconds': 3600,
       },
@@ -162,6 +162,52 @@ describe('db-watch payload', () => {
 
     await watch.tick();
     expect(calls).toHaveLength(3);
+  });
+
+  it('absorbs delayed index write-back after a refresh instead of looping', async () => {
+    boot();
+    const calls = bridge();
+    await watchPayload();
+    const watch = api()!;
+    await watch.tick();
+
+    watch.register({ workspacePath: '/work' });
+    writeFileSync(databaseFiles().tasks, 'tasks-changed');
+    await watch.tick();
+    expect(calls.map((call) => call.kind)).toEqual(['resolve', 'refresh', 'notify']);
+
+    // The host writes its index/WAL back after notify; those delayed writes
+    // land after refreshAll already re-read the signature. They must be
+    // absorbed in the quiet window without a second refresh/notify round.
+    writeFileSync(databaseFiles().tasks, 'tasks-self-write-back');
+    await watch.tick();
+    expect(calls).toHaveLength(3);
+
+    writeFileSync(databaseFiles().tasks, 'tasks-self-write-back-2');
+    await watch.tick();
+    expect(calls).toHaveLength(3);
+  });
+
+  it('logs one absorbed write per quiet window', async () => {
+    vi.stubEnv('ZCODE_PATCHES_HOME', join(home, 'cache'));
+    boot(true, true);
+    const calls = bridge();
+    await watchPayload();
+    const watch = api()!;
+    await watch.tick();
+
+    watch.register({ workspacePath: '/work' });
+    writeFileSync(databaseFiles().tasks, 'tasks-changed');
+    await watch.tick();
+    expect(calls).toHaveLength(3);
+
+    writeFileSync(databaseFiles().tasks, 'self-write-1');
+    await watch.tick();
+    writeFileSync(databaseFiles().tasks, 'self-write-2');
+    await watch.tick();
+
+    const log = readFileSync(join(home, 'cache', 'logs', 'db-watch.log'), 'utf8');
+    expect(log.split('absorbed self-induced index write-back').length - 1).toBe(1);
   });
 
   it('seeds scopes from the task store when no source has refreshed yet', async () => {

@@ -1,6 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import * as nodeFs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   alphaBounds,
@@ -18,7 +21,9 @@ import {
   parseSettings,
   type SettingDef,
 } from '../src/payload-kit/settings.js';
+import { writeJsonAtomic, type StoreFs } from '../src/payload-kit/store.js';
 import { flag, reflectFlags } from '../src/payload-kit/flags.js';
+import { watchDirectory, type WatchableFs } from '../src/payload-kit/paths.js';
 
 const zlib: Zlib = {
   inflate: (bytes) => inflateSync(bytes),
@@ -80,6 +85,17 @@ describe('png codec', () => {
 });
 
 describe('settings files', () => {
+  it('writes settings through Node fs options objects, not a numeric mode', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zcode-patches-store-'));
+    const path = join(dir, 'settings.json');
+    try {
+      writeJsonAtomic(nodeFs as unknown as StoreFs, path, { version: 1, units: {}, values: {} });
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('degrades a damaged file to defaults and keeps valid neighbours', () => {
     const parsed = parseSettings('{"version":1,"units":{"a":true,"b":"x"},"values":{"k":1}}');
     expect(parsed.file).toEqual({ version: 1, units: { a: true }, values: { k: 1 } });
@@ -163,5 +179,52 @@ describe('runtime flags', () => {
       Object.defineProperty(globalThis, 'document', { configurable: true, value: previous });
     }
     expect(attributes).toEqual({ 'data-zp-off': 'default-on', 'data-zp-on': 'default-off' });
+  });
+});
+
+describe('watchDirectory', () => {
+  interface Handle {
+    fail?: (error: Error) => void;
+    closed: boolean;
+    on(event: 'error', listener: (error: Error) => void): Handle;
+    close(): void;
+  }
+
+  it('retries while the directory is missing and reattaches after an error', () => {
+    vi.useFakeTimers();
+    try {
+      let exists = false;
+      const handles: Handle[] = [];
+      const fs: WatchableFs = {
+        existsSync: () => exists,
+        watch: () => {
+          const handle: Handle = {
+            closed: false,
+            on: (event, listener) => {
+              if (event === 'error') handle.fail = listener;
+              return handle;
+            },
+            close: () => {
+              handle.closed = true;
+            },
+          };
+          handles.push(handle);
+          return handle;
+        },
+      };
+      watchDirectory(fs, '/missing', () => undefined);
+      expect(handles).toHaveLength(0);
+      vi.advanceTimersByTime(10_000);
+      expect(handles).toHaveLength(0);
+      exists = true;
+      vi.advanceTimersByTime(5_000);
+      expect(handles).toHaveLength(1);
+      handles[0]!.fail?.(new Error('gone'));
+      expect(handles[0]!.closed).toBe(true);
+      vi.advanceTimersByTime(5_000);
+      expect(handles).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -55,9 +55,10 @@ export const BRIDGE_KEY = 'zcodePatches';
  */
 export function isAppWindow(url: string): boolean {
   if (/^zcode-html:/i.test(url)) return false;
-  return (
-    /\/index\.html(?:[?#]|$)/.test(url) || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?/i.test(url)
-  );
+  // Only the app's own file bundle or a local dev server counts. Matching any
+  // `/index.html` path would also accept remote pages that embed the app.
+  if (/^file:\/\/.*\/out\/renderer\/index\.html(?:[?#]|$)/i.test(url)) return true;
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(url);
 }
 
 /** The transport a bridge is built on; the preload adapter wraps ipcRenderer with it. */

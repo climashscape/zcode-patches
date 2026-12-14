@@ -206,7 +206,7 @@ export function startSection(bridge: PatchBridge, clientVersion: string): () => 
 }
 
 /** Runs once when the renderer's main module is evaluated, before the settings page exists. */
-export default (data: { clientVersion: string }): void => {
+export default (_host: unknown, data: { clientVersion: string }): void => {
   const bridge = (globalThis as { zcodePatches?: PatchBridge }).zcodePatches;
   if (bridge && flag(UNIT_ID, true)) startSection(bridge, data.clientVersion);
 };

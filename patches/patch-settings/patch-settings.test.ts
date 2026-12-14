@@ -157,6 +157,13 @@ describe('patch-settings build', () => {
     const js = build.files.get(RENDERER_JS)!;
     expect(css).toContain('/*zcode-patches:patch-settings:begin*/');
     expect(css).toContain('html:not([data-zp-off~="patch-settings"]) .zp-panel{');
+    expect(css).toContain('html:not([data-zp-off~="patch-settings"]) [data-zp-settings-panel]{');
+    expect(css).toContain(
+      'html:not([data-zp-off~="patch-settings"]) [data-zp-settings="open"] [data-zp-settings-panel]{',
+    );
+    expect(css).toContain(
+      'html:not([data-zp-off~="patch-settings"]) [data-zp-settings="open"] [data-zp-native]{',
+    );
     expect(css).toContain('var(--color-foreground)');
     expect(js).toContain('/*zcode-patches:patch-settings:begin*/');
     expect(js).toContain(`"clientVersion":"${build.manifest.clientVersion}"`);
@@ -359,16 +366,17 @@ describe('patch-settings section', () => {
     document.body.innerHTML = PAGE;
     installRuntime('0.1.0', CATALOG, DEFAULTS);
     (globalThis as { zcodePatches?: PatchBridge }).zcodePatches = fakeBridge();
-    settingsPayload({ clientVersion: '4.2.0' });
+    // `appendPayload` always calls `(host, data)`, even when a unit declares no host names.
+    settingsPayload(undefined, { clientVersion: '4.2.0' });
     expect(page().querySelector('[data-zp-settings-nav]')).not.toBeNull();
     // The entry follows the page for the rest of the session, so the test only checks that it started.
-    settingsPayload({ clientVersion: '4.2.0' });
+    settingsPayload(undefined, { clientVersion: '4.2.0' });
     expect(page().querySelector('[data-zp-settings-panel]')).not.toBeNull();
   });
 
   it('leaves the page alone without the settings bridge', () => {
     document.body.innerHTML = PAGE;
-    settingsPayload({ clientVersion: '4.2.0' });
+    settingsPayload(undefined, { clientVersion: '4.2.0' });
     expect(page().querySelector('[data-zp-settings-nav]')).toBeNull();
   });
 });

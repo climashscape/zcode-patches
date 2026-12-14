@@ -1,6 +1,31 @@
 // Written against the client's own design tokens (color, radius, type scale),
 // so the section follows the theme and the UI scale without copying values.
 export default `
+/* The section and the host content share one grid cell; show exactly one. */
+[data-zp-settings-panel] {
+  display: none;
+}
+
+/* The panel is a sibling of the host's <main>, which is the host scroll box
+   and gets display:none while this section is open. Take over that viewport:
+   fill the content frame and scroll internally, or the long unit list has
+   nowhere to scroll once <main> is hidden. min-height:0 lets the flex child
+   shrink below its content height so overflow-y actually engages; the
+   max-height/overflow pair covers a plain block content wrapper too. */
+[data-zp-settings="open"] [data-zp-settings-panel] {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-zp-settings="open"] [data-zp-native] {
+  display: none;
+}
+
 .zp-panel {
   display: flex;
   flex-direction: column;

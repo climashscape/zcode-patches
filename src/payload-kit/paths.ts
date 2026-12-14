@@ -23,11 +23,15 @@ export function resolveToolPaths(
  */
 export interface WatchableFs {
   existsSync(path: string): boolean;
-  watch(path: string, listener: () => void): { on(event: 'error', listener: (error: Error) => void): void };
+  watch(
+    path: string,
+    listener: () => void,
+  ): { on(event: 'error', listener: (error: Error) => void): unknown; close?(): void };
 }
 
 export function watchDirectory(fs: WatchableFs, directory: string, onChange: () => void): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   let watcher: ReturnType<WatchableFs['watch']> | undefined;
   const settle = (): void => {
     if (timer !== undefined) clearTimeout(timer);
@@ -36,17 +40,36 @@ export function watchDirectory(fs: WatchableFs, directory: string, onChange: () 
       onChange();
     }, 150);
   };
+  const schedule = (): void => {
+    if (retry !== undefined) return;
+    retry = setTimeout(() => {
+      retry = undefined;
+      start();
+    }, 5000);
+    (retry as unknown as { unref?: () => void }).unref?.();
+  };
   const start = (): void => {
-    if (watcher || !fs.existsSync(directory)) return;
+    if (watcher) return;
+    if (!fs.existsSync(directory)) {
+      schedule();
+      return;
+    }
     try {
-      watcher = fs.watch(directory, settle);
-      watcher.on('error', () => {
-        watcher = undefined;
+      const next = fs.watch(directory, settle);
+      watcher = next;
+      next.on('error', () => {
+        try {
+          next.close?.();
+        } catch {
+          // A watcher the OS already closed has nothing left to release.
+        }
+        if (watcher === next) watcher = undefined;
+        schedule();
       });
     } catch {
       watcher = undefined;
+      schedule();
     }
   };
   start();
-  if (!watcher) setTimeout(start, 5000).unref();
 }

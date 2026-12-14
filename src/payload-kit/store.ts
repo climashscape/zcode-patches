@@ -12,7 +12,7 @@ import {
 export interface StoreFs {
   existsSync(path: string): boolean;
   readFileSync(path: string): string;
-  writeFileSync(path: string, text: string, mode: number): void;
+  writeFileSync(path: string, text: string, options: { mode: number }): void;
   mkdirSync(path: string, options: { recursive: boolean; mode: number }): void;
   renameSync(from: string, to: string): void;
 }
@@ -74,7 +74,7 @@ export function loadStore(fs: StoreFs, paths: Pick<ToolPaths, 'settingsFile' | '
 export function writeJsonAtomic(fs: StoreFs, path: string, value: unknown): void {
   assertOwnPath(path);
   const temp = `${path}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 0o600);
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, path);
 }
 

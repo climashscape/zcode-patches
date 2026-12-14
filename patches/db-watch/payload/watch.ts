@@ -50,6 +50,14 @@ declare global {
 
 const ID = 'db-watch';
 const REASON = 'task_meta_changed';
+/**
+ * How long after the last observed write-back the watcher keeps treating
+ * database signature changes as its own refresh side effect. The host writes
+ * the task index/WAL back asynchronously after refresh + list-changed; the
+ * window extends while those writes continue and closes once they settle, so a
+ * self-sustaining refresh loop cannot form.
+ */
+const SELF_INDUCE_MS = 2000;
 
 type WatchHandle = {
   close(): void;
@@ -88,6 +96,8 @@ async function boot(): Promise<void> {
   let stopped = false;
   let busy = false;
   let baseline: string | undefined;
+  let selfUntil = 0;
+  let selfLogged = false;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
@@ -180,10 +190,35 @@ async function boot(): Promise<void> {
         return;
       }
       if (next === baseline) return;
+      const now = Date.now();
+      if (now < selfUntil) {
+        // The host is writing its own index/WAL back after our refresh and
+        // list-changed notification, not an external program changing the
+        // database. Absorb it as the new baseline and stay quiet; refreshing
+        // again would re-emit the event and sustain an endless refresh loop.
+        // Keep extending the quiet window while the write-back is still landing.
+        baseline = next;
+        selfUntil = now + SELF_INDUCE_MS;
+        // A busy session can keep this window open for a long time. Log the
+        // first absorbed write only; one line per burst is enough to diagnose.
+        if (!selfLogged) {
+          log('absorbed self-induced index write-back');
+          selfLogged = true;
+        }
+        return;
+      }
+      selfLogged = false;
       baseline = next;
-      await refreshAll();
+      const refreshed = await refreshAll();
       // The refresh itself can write the index; absorb those writes so they do not loop.
       baseline = await signature();
+      // Cover the delayed, event-driven write-back that the synchronous re-read
+      // above cannot see; without this the next watch event refreshes and
+      // notifies again and loops forever. Only arm it when a refresh actually ran.
+      if (refreshed > 0) {
+        selfUntil = Date.now() + SELF_INDUCE_MS;
+        selfLogged = false;
+      }
     } catch (error) {
       log(`tick failed: ${String(error)}`);
     } finally {

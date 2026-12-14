@@ -23,7 +23,13 @@ import preloadPayload from './payload/preload.js';
 import rendererPayload from './payload/renderer.js';
 import { runtime } from './patch.js';
 
-type Handler = (event: { returnValue?: unknown }, ...args: unknown[]) => unknown;
+type Handler = (
+  event: {
+    returnValue?: unknown;
+    sender?: { getURL(): string; isDestroyed(): boolean };
+  },
+  ...args: unknown[]
+) => unknown;
 
 interface MemoryFs extends StoreFs {
   files: Map<string, { text: string; mode: number }>;
@@ -37,7 +43,7 @@ function memoryFs(): MemoryFs {
     files,
     existsSync: (path) => files.has(path),
     readFileSync: (path) => files.get(path)!.text,
-    writeFileSync: (path, text, mode) => void files.set(path, { text, mode }),
+    writeFileSync: (path, text, options) => void files.set(path, { text, mode: options.mode }),
     appendFileSync: (path, text) =>
       void files.set(path, { text: (files.get(path)?.text ?? '') + text, mode: 0o600 }),
     mkdirSync: () => undefined,
@@ -112,12 +118,19 @@ function mainHarness(sealed: boolean) {
       ],
     },
   );
-  const call = async (channel: string, ...args: unknown[]) => {
-    const event: { returnValue?: unknown } = {};
+  const appSender = () => ({
+    getURL: () => 'file:///app/out/renderer/index.html',
+    isDestroyed: () => false,
+  });
+  const invoke = async (channel: string, event: object, ...args: unknown[]) => {
     const returned = await handlers.get(channel)!(event, ...args);
-    return returned === undefined ? event.returnValue : returned;
+    return returned === undefined ? (event as { returnValue?: unknown }).returnValue : returned;
   };
-  return { fs, handlers, sent, paths, call };
+  const call = async (channel: string, ...args: unknown[]) =>
+    invoke(channel, { sender: appSender() }, ...args);
+  const callFrom = async (channel: string, url: string, ...args: unknown[]) =>
+    invoke(channel, { sender: { getURL: () => url, isDestroyed: () => false } }, ...args);
+  return { fs, handlers, sent, paths, call, callFrom };
 }
 
 describe('runtime unit build', () => {
@@ -149,6 +162,20 @@ describe('runtime main payload', () => {
     expect(snapshot.values).toEqual({ 'idea.count': 3 });
     expect(snapshot.secretsSet).toEqual([]);
     expect(snapshot.catalog.map((unit) => unit.id)).toEqual(['runtime', 'idea']);
+  });
+
+  it('refuses zp:* requests from non-app windows', async () => {
+    const { callFrom } = mainHarness(false);
+    expect(await callFrom(CHANNELS.state, 'zcode-html://abc/index.html')).toBeUndefined();
+    for (const url of ['https://evil.example/index.html', 'file:///tmp/evil/index.html']) {
+      await expect(callFrom(CHANNELS.updateSettings, url, { units: { idea: true } })).rejects.toThrow(
+        /non-app window/,
+      );
+      await expect(callFrom(CHANNELS.getSettings, url)).rejects.toThrow(/non-app window/);
+      await expect(callFrom(CHANNELS.setSecret, url, { key: 'sample.token', value: 'x' })).rejects.toThrow(
+        /non-app window/,
+      );
+    }
   });
 
   it('writes a settings patch, flips the switch and tells only app windows', async () => {
@@ -225,7 +252,12 @@ describe('runtime preload and renderer payloads', () => {
           ),
           invoke: (channel, ...args) => (calls.push(['invoke', channel, ...args]), Promise.resolve({})),
           on: (channel, listener) => void listeners.set(channel, listener),
-          removeListener: (channel) => void listeners.delete(channel),
+          removeListener: (channel, listener) => {
+            // EventEmitter semantics: remove only the exact reference that was
+            // added, so a wrapper/identity mismatch fails this test instead of
+            // being hidden by a channel-wide delete.
+            if (listeners.get(channel) === listener) listeners.delete(channel);
+          },
         },
       },
     });
