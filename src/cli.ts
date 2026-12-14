@@ -9,6 +9,7 @@ import { inspect } from './commands/inspect.js';
 import { install } from './commands/install.js';
 import { list } from './commands/list.js';
 import { notify } from './commands/notify.js';
+import { reinstall } from './commands/reinstall.js';
 import { rollback } from './commands/rollback.js';
 import { verify } from './commands/verify.js';
 import type { Command } from './command.js';
@@ -22,6 +23,7 @@ const COMMANDS: Record<string, Command> = {
   build,
   verify,
   install,
+  reinstall,
   rollback,
   doctor,
   config,

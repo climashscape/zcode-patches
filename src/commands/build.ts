@@ -41,10 +41,11 @@ export function buildStaged(
   selection: SelectionOptions,
   args: ArchiveArgs,
   target: { artifact: string; record: string } = stagedPaths(),
+  sourceOverride?: string,
 ): StagedBuild {
   const paths = toolHome();
   const client = findClient(args.resources);
-  const sourcePath = officialArchive(client, args.source);
+  const sourcePath = sourceOverride ?? officialArchive(client, args.source);
   const { manifest } = buildArchive({
     sourcePath,
     outputPath: target.artifact,

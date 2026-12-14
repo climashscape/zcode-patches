@@ -1,4 +1,6 @@
 import {
+  chmodSync,
+  chownSync,
   copyFileSync,
   existsSync,
   linkSync,
@@ -9,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { AsarReader } from './engine/asar/archive.js';
 import { sha256FileStreaming } from './engine/asar/rebuild.js';
@@ -33,6 +35,12 @@ export interface ApplyPlan {
   artifactSha256?: string;
   /** rollback: restore even when the kept official copy belongs to another client version. */
   force?: boolean;
+  /**
+   * install: move a stale official copy out of the way before the install, so
+   * the new live archive becomes the official copy. The privileged side checks
+   * both paths and the hash before touching anything.
+   */
+  archiveBackup?: { path: string; sha256: string };
 }
 
 export const PLAN_FILE = 'apply-plan.json';
@@ -104,6 +112,22 @@ export function performPlan(plan: ApplyPlan): void {
   if (plan.artifactSha256 && artifact !== plan.artifactSha256) {
     return fail('stale-plan', 'the staged archive changed since it was verified; rebuild before installing');
   }
+  if (plan.archiveBackup) {
+    const target = plan.archiveBackup.path;
+    if (dirname(target) !== plan.resourcesDir) {
+      return fail('bad-plan', `the archived backup must stay beside app.asar: ${target}`);
+    }
+    if (!existsSync(backup)) {
+      return fail('no-backup', `no official copy at ${backup}; nothing to archive`);
+    }
+    if (sha256FileStreaming(backup) !== plan.archiveBackup.sha256) {
+      return fail('stale-plan', 'the official copy changed since the build; rebuild before installing');
+    }
+    if (existsSync(target)) {
+      return fail('archive-exists', `refusing to overwrite ${target}`);
+    }
+    renameSync(backup, target);
+  }
   if (existsSync(backup) && clientVersion(backup) !== clientVersion(live) && !plan.force) {
     return fail(
       'stale-backup',
@@ -145,7 +169,14 @@ function keepOriginal(live: string, backup: string): void {
 /** Copy `from` beside `to` and rename over it, so a crash never leaves a half-written archive. */
 function swapArchive(from: string, to: string, expectedSha256: string): void {
   const temp = `${to}.new`;
+  // A leftover from an interrupted run would keep its old owner and mode through
+  // copyFileSync; remove it so the replacement is created fresh.
+  rmSync(temp, { force: true });
   copyFileSync(from, temp);
+  // The archive lives in an administrator-owned directory. Keep it readable by
+  // the app and writable only by its owner, regardless of what created the temp.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(temp, 0, 0);
+  chmodSync(temp, 0o644);
   if (sha256FileStreaming(temp) !== expectedSha256) {
     rmSync(temp, { force: true });
     return fail('copy-mismatch', `the copy of ${from} does not match its hash`);

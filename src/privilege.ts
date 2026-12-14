@@ -1,4 +1,5 @@
 import { accessSync, constants } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 
 /** True when this user may create files in `directory` without help. */
@@ -9,6 +10,22 @@ export function canWrite(directory: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** True when the install path can escalate through pkexec or sudo on this machine. */
+export function hasEscalation(env: Record<string, string | undefined> = process.env): boolean {
+  const executable = (path: string): boolean => {
+    try {
+      accessSync(path, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return (env.PATH ?? '')
+    .split(delimiter)
+    .filter(Boolean)
+    .some((dir) => executable(join(dir, 'pkexec')) || executable(join(dir, 'sudo')));
 }
 
 export interface RunResult {

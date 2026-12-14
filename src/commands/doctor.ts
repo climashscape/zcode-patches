@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
-import { canWrite, privilegeHint } from '../privilege.js';
+import { canWrite, hasEscalation, privilegeHint } from '../privilege.js';
 import { findClient } from '../client.js';
 import { type Command, options } from '../command.js';
 import { AsarReader } from '../engine/asar/archive.js';
@@ -65,6 +65,26 @@ export const doctor: Command = {
       const archive = AsarReader.open(client.liveArchive);
       try {
         add('client: version readable', true, safeVersion(archive));
+        if (backup) {
+          try {
+            const official = AsarReader.open(backup);
+            try {
+              const liveVersion = safeVersion(archive);
+              const backupVersion = safeVersion(official);
+              add(
+                'official copy: version matches the live archive',
+                liveVersion === backupVersion,
+                liveVersion === backupVersion
+                  ? backupVersion
+                  : `${backupVersion} (run reinstall to adopt ${liveVersion})`,
+              );
+            } finally {
+              official.close();
+            }
+          } catch (error) {
+            add('official copy: version matches the live archive', false, (error as Error).message);
+          }
+        }
         if (installed) {
           const result = verifyArchive(archive, installed.manifest, backup ? AsarReader.open(backup) : null, {
             deep: !args.fast,
@@ -76,10 +96,11 @@ export const doctor: Command = {
       } finally {
         archive.close();
       }
+      const writable = canWrite(client.resourcesDir);
       add(
-        'permissions: application directory writable',
-        canWrite(client.resourcesDir),
-        canWrite(client.resourcesDir) ? 'direct' : `needs ${privilegeHint()}`,
+        'permissions: install path available',
+        writable || hasEscalation(),
+        writable ? 'direct' : `needs ${privilegeHint()}`,
       );
       const logs = join(toolHome().logDir);
       add('logs: directory', true, existsSync(logs) ? logs : `${logs} (created on first run)`);

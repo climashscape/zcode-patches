@@ -192,6 +192,15 @@ describe('css guards', () => {
     expect(guarded).toContain('@keyframes spin{to{x:1}}');
   });
 
+  it('joins a selector that targets the guarded element itself', () => {
+    const guarded = guardSelectors(
+      'html.platform-linux-desktop .x{color:red}\n.y{color:blue}',
+      'html[data-x]',
+    );
+    expect(guarded).toContain('html[data-x].platform-linux-desktop .x{color:red}');
+    expect(guarded).toContain('html[data-x] .y{color:blue}');
+  });
+
   it('refuses an unbalanced stylesheet', () => {
     expect(() => guardSelectors('.a{color:red', 'html')).toThrow(/unclosed block/);
   });

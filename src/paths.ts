@@ -25,7 +25,7 @@ export const nodeFs: StoreFs = {
   existsSync,
   readFileSync: (path) => readFileSync(path, 'utf8'),
   // Atomic writes always land on a fresh temp file, so the mode is never inherited.
-  writeFileSync: (path, text, mode) => void writeFileSync(path, text, { mode }),
+  writeFileSync: (path, text, options) => void writeFileSync(path, text, options),
   mkdirSync: (path, options) => void mkdirSync(path, { recursive: options.recursive, mode: options.mode }),
   renameSync,
 };

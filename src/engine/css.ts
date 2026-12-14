@@ -7,6 +7,10 @@ const NESTED_AT_RULES = new Set(['media', 'supports', 'container', 'layer', 'sco
  * Prefix every selector with `guard`. A patch ships one stylesheet but its
  * on/off state lives in a `data-*` attribute on <html>, so the attribute
  * selector is what makes a CSS unit togglable at runtime.
+ *
+ * A selector that starts with `html` describes the guarded element itself;
+ * joining it with a descendant combinator would require a second <html>, which
+ * can never match. Those selectors are joined without the space instead.
  */
 export function guardSelectors(css: string, guard: string): string {
   const out: string[] = [];
@@ -21,9 +25,15 @@ export function guardSelectors(css: string, guard: string): string {
       out.push(`${node.prelude}{${node.body}}`);
       continue;
     }
-    out.push(`${leading}${selectors.map((selector) => `${guard} ${selector}`).join(',')}{${node.body}}`);
+    out.push(
+      `${leading}${selectors.map((selector) => scopeSelector(selector, guard)).join(',')}{${node.body}}`,
+    );
   }
   return out.join('\n');
+}
+
+function scopeSelector(selector: string, guard: string): string {
+  return /^html(?=[.:#[])/.test(selector) ? `${guard}${selector.slice(4)}` : `${guard} ${selector}`;
 }
 
 /** Wrap a unit's stylesheet in begin/end markers so verification can tell units apart. */
