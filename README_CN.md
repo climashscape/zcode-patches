@@ -1,7 +1,6 @@
 # zcode-patches
 
 [![CI](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml/badge.svg)](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/zcode-patches)](https://www.npmjs.com/package/zcode-patches)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补丁的归档、构建后自校验、一条命令安装，并把官方归档原样留在旁边，随时完整回滚。
@@ -12,8 +11,6 @@ ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补
 
 源码：<https://github.com/climashscape/zcode-patches>
 
-软件包：<https://www.npmjs.com/package/zcode-patches>
-
 ## 环境要求
 
 - 已安装 ZCode 的 Linux 桌面（工具自动查找安装目录的 `resources`，也可用 `--resources <dir>` 指定）。
@@ -22,19 +19,25 @@ ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补
 ## 快速开始
 
 ```bash
+# 首次：克隆并构建
+git clone https://github.com/climashscape/zcode-patches
+cd zcode-patches
+npm ci
+npm run build
+
 # 查看队列内容
-npx zcode-patches list
+node dist/src/cli.js list
 
 # 构建并安装；--defer 在终端里等待 ZCode 退出后再装
-npx zcode-patches install --defer
+node dist/src/cli.js install --defer
 
 # 重启 ZCode。设置 → 补丁 里有每个单元的开关。
 ```
 
-应用升级后，先让官方升级完成，再运行一次 `zcode-patches install`。要替换本工具当前的补丁构建（非官方升级），运行 `zcode-patches reinstall --defer`。如果官方升级留下了旧版 `app.asar.orig`，`reinstall` 会接管新的 live 官方包而不是降级，并把旧副本归档为 `app.asar.orig.pre-upgrade-<版本>-<时间>`。想回到官方版本：
+应用升级后，先让官方升级完成，再运行一次 `node dist/src/cli.js install`。要替换本工具当前的补丁构建（非官方升级），运行 `node dist/src/cli.js reinstall --defer`。如果官方升级留下了旧版 `app.asar.orig`，`reinstall` 会接管新的 live 官方包而不是降级，并把旧副本归档为 `app.asar.orig.pre-upgrade-<版本>-<时间>`。想回到官方版本：
 
 ```bash
-npx zcode-patches rollback
+node dist/src/cli.js rollback
 ```
 
 ## 命令
