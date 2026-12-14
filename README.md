@@ -10,7 +10,9 @@ Every patch is a separate unit with its own runtime switch and settings. The swi
 
 > Status: experimental. The units are verified against ZCode `4.2.0`; a client update normally needs new anchors before a build succeeds.
 
-Source: <https://github.com/climashscape/zcode-patches> · Package: <https://www.npmjs.com/package/zcode-patches>
+Source: <https://github.com/climashscape/zcode-patches>
+
+Package: <https://www.npmjs.com/package/zcode-patches>
 
 ## Requirements
 

@@ -10,7 +10,9 @@ ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补
 
 > 状态：实验性。各单元对 ZCode `4.2.0` 验证过；客户端升级后通常要更新锚点才能重新构建成功。
 
-源码：<https://github.com/climashscape/zcode-patches> · 软件包：<https://www.npmjs.com/package/zcode-patches>
+源码：<https://github.com/climashscape/zcode-patches>
+
+软件包：<https://www.npmjs.com/package/zcode-patches>
 
 ## 环境要求
 
