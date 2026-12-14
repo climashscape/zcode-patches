@@ -23,7 +23,7 @@ npx zcode-patches install --defer
 # Restart ZCode. Settings → Patches has a switch for every unit.
 ```
 
-After an app update, install the update first, then run `zcode-patches install` again. To go back to the official archive:
+After an app update, install the update first, then run `zcode-patches install` again. To replace this tool's current build (not an official update), run `zcode-patches reinstall --defer`. If the official update left a stale `app.asar.orig`, `reinstall` adopts the new live archive instead of downgrading and archives the old copy as `app.asar.orig.pre-upgrade-<version>-<time>`. To go back to the official archive:
 
 ```bash
 npx zcode-patches rollback
@@ -31,17 +31,18 @@ npx zcode-patches rollback
 
 ## Commands
 
-| Command                            | What it does                                                                                                |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `list`                             | Show every unit with its default state, targets and dependencies.                                           |
-| `inspect targets / entries / show` | Read the installed archive without changing it: target entries, file list, code around a pattern.           |
-| `build`                            | Apply the selected units to the official archive, verify the result, keep it in the cache.                  |
-| `verify`                           | Check an archive against its build record: structure, hashes, syntax, markers, changed entries.             |
-| `install`                          | Build, then put the result in place. `--defer` waits for the app to quit; `--only` / `--skip` choose units. |
-| `rollback`                         | Restore the official archive kept at `app.asar.orig`.                                                       |
-| `doctor`                           | Report the client, the official copy, the installed build and permissions.                                  |
-| `config`                           | Read and write the same settings file the settings page uses; secrets are read from standard input.         |
-| `notify`                           | Nudge a running client to re-read the session databases after another program edited them.                  |
+| Command                            | What it does                                                                                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`                             | Show every unit with its default state, targets and dependencies.                                                                                                      |
+| `inspect targets / entries / show` | Read the installed archive without changing it: target entries, file list, code around a pattern.                                                                      |
+| `build`                            | Apply the selected units to the official archive, verify the result, keep it in the cache.                                                                             |
+| `verify`                           | Check an archive against its build record: structure, hashes, syntax, markers, changed entries.                                                                        |
+| `install`                          | Build, then put the result in place. `--defer` waits for the app to quit; `--only` / `--skip` choose units.                                                            |
+| `reinstall`                        | Restore this tool's official copy first, then install the current queue; after an official update it adopts the new live archive. `--defer` waits for the app to quit. |
+| `rollback`                         | Restore the official archive kept at `app.asar.orig`.                                                                                                                  |
+| `doctor`                           | Report the client, the official copy, the installed build and permissions.                                                                                             |
+| `config`                           | Read and write the same settings file the settings page uses; secrets are read from standard input.                                                                    |
+| `notify`                           | Nudge a running client to re-read the session databases after another program edited them.                                                                             |
 
 Every command accepts `--json`, and `--help` explains its options.
 

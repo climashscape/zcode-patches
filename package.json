@@ -23,6 +23,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "selfcheck:ui": "node scripts/self-check-ui.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . --max-warnings 0",
