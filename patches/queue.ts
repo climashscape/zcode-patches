@@ -1,0 +1,49 @@
+import type { PatchUnit } from '../src/engine/unit.js';
+import { customCss } from './custom-css/patch.js';
+import { dbWatch } from './db-watch/patch.js';
+import { diffWrap } from './diff-wrap/patch.js';
+import { fileNavCollapsed } from './file-nav-collapsed/patch.js';
+import { iconFill } from './icon-fill/patch.js';
+import { idleParticles } from './idle-particles/patch.js';
+import { linksInApp } from './links-in-app/patch.js';
+import { longshot } from './longshot/patch.js';
+import { markdownObsidian } from './markdown-obsidian/patch.js';
+import { openProbe } from './open-probe/patch.js';
+import { openWith } from './open-with/patch.js';
+import { patchSettings } from './patch-settings/patch.js';
+import { picker } from './picker/patch.js';
+import { pinnedFirst } from './pinned-first/patch.js';
+import { runtime } from './runtime/patch.js';
+import { sidebarAppearance } from './sidebar-appearance/patch.js';
+import { startupCache } from './startup-cache/patch.js';
+import { toolGroupsExpanded } from './tool-groups-expanded/patch.js';
+import { usage } from './usage/patch.js';
+
+/**
+ * The patch queue. The order here is the order tail appends land in, so a unit
+ * that another one must precede is simply listed first. `runtime` comes first
+ * because every unit reads its switch and settings from it; the settings
+ * section comes next so its renderer payload exists before the units that add
+ * controls of their own.
+ */
+export const QUEUE: PatchUnit[] = [
+  runtime,
+  patchSettings,
+  openWith,
+  dbWatch,
+  startupCache,
+  openProbe,
+  sidebarAppearance,
+  usage,
+  longshot,
+  toolGroupsExpanded,
+  fileNavCollapsed,
+  pinnedFirst,
+  linksInApp,
+  idleParticles,
+  diffWrap,
+  picker,
+  markdownObsidian,
+  iconFill,
+  customCss,
+];
