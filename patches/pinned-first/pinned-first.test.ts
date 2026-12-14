@@ -90,8 +90,8 @@ describe(`${ID} unit build`, () => {
     expect(js).toContain(
       'O===`grouped`?(0,$.jsx)(`h`,{children:2}):O===`timeline`&&globalThis.__zcodePatches?.flags?.["pinned-first"]!==false?' +
         '(0,$.jsxs)($.Fragment,{children:[' +
-        '(0,$.jsx)(vB,{kind:`pinned`,tasks:OF(g,{kind:`pinned`}),onSelect:x,refresh:c}),' +
-        '(0,$.jsx)(vB,{kind:`timeline`,tasks:OF(g,{kind:`timeline`}).filter(zpTask=>!zpTask.pinned),onSelect:x,refresh:c})]' +
+        '(0,$.jsx)(vB,{key:`pinned`,kind:`pinned`,tasks:OF(g,{kind:`pinned`}),onSelect:x,refresh:c}),' +
+        '(0,$.jsx)(vB,{key:`timeline`,kind:`timeline`,tasks:OF(g,{kind:`timeline`}).filter(zpTask=>!zpTask.pinned),onSelect:x,refresh:c})]' +
         '}):((0,$.jsx)(vB,{kind:O,tasks:OF(O===`unread`?t:g,{kind:O}),onSelect:x,refresh:c},O))/*zcode-patches:pinned-first*/})}',
     );
   });

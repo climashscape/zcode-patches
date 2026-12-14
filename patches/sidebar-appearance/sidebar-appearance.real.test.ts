@@ -27,8 +27,11 @@ real('sidebar-appearance on the installed client', () => {
     ]) {
       expect(bundle, testId).toContain(testId);
     }
-    expect(sheet).toContain(
-      'html:not([data-zp-off~="sidebar-appearance"]) .platform-linux-desktop [data-testid="task-new-button"]{',
+    // html-qualified selectors join the guard on the same element (no descendant
+    // space); compare whitespace-insensitively to assert that compound form.
+    const compactSheet = sheet.replace(/\s+/g, '');
+    expect(compactSheet).toContain(
+      'html:not([data-zp-off~="sidebar-appearance"]).platform-linux-desktop[data-testid="task-new-button"]',
     );
   }, 120_000);
 });

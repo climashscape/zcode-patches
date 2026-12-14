@@ -14,7 +14,7 @@ real('links-in-app on the installed client', () => {
     const text = build.entries.get(renderer)!;
     expect(text.split('/*zcode-patches:links-in-app*/').length - 1).toBe(1);
     expect(text).toMatch(
-      /function \w+\((\w+)\)\{return \1\.forceExternal\?`external-browser`:globalThis\.__zcodePatches\?\.flags\?\.\["links-in-app"\]!==false\?`app-browser`:\1\.forceInApp\|\|\w+\(\1\.href\)\?`app-browser`:`external-browser`\}\/\*zcode-patches:links-in-app\*\//,
+      /function \w+\((\w+)\)\{return \1\.forceExternal\?`external-browser`:\(globalThis\.__zcodePatches\?\.flags\?\.\["links-in-app"\]!==false&&\/\^https\?:\/i\.test\(\1\.href\)\)\?`app-browser`:\1\.forceInApp\|\|\w+\(\1\.href\)\?`app-browser`:`external-browser`\}\/\*zcode-patches:links-in-app\*\//,
     );
   }, 120_000);
 });

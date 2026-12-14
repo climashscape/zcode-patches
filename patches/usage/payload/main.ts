@@ -1,4 +1,5 @@
 import { flag, value } from '../../../src/payload-kit/flags.js';
+import { isAppWindow } from '../../../src/payload-kit/bridge.js';
 
 import { DEFAULTS, KEYS, LIMITS, USAGE_ID } from '../options.js';
 import {
@@ -235,8 +236,12 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
     );
     if (stopped) return;
     last = { version: 1, at: Date.now(), channels: results };
-    push(last);
-    schedule();
+    try {
+      push(last);
+    } finally {
+      // A failed push must not stop the polling chain.
+      schedule();
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -368,14 +373,6 @@ function parseCookie(header: string): Array<{ name: string; value: string }> {
     parts.push({ name, value: piece.slice(at + 1).trim() });
   }
   return parts;
-}
-
-/** The app's own chat window, not an embedded browser preview. */
-function isAppWindow(url: string): boolean {
-  if (!url || /^zcode-html:/i.test(url)) return false;
-  return (
-    /\/index\.html(?:[?#]|$)/.test(url) || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?/i.test(url)
-  );
 }
 
 function unref(handle: ReturnType<typeof setTimeout>): void {

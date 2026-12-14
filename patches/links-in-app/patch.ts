@@ -47,7 +47,7 @@ export const linksInApp: PatchUnit = {
     ctx.replace(
       renderer,
       target,
-      `function ${fn}(${input}){return ${input}.forceExternal?\`external-browser\`:${ctx.flag()}?\`app-browser\`:${input}.forceInApp||${isLocal}(${input}.href)?\`app-browser\`:\`external-browser\`}`,
+      `function ${fn}(${input}){return ${input}.forceExternal?\`external-browser\`:(${ctx.flag()}&&/^https?:/i.test(${input}.href))?\`app-browser\`:${input}.forceInApp||${isLocal}(${input}.href)?\`app-browser\`:\`external-browser\`}`,
       'message link open target',
     );
   },

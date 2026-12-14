@@ -61,7 +61,7 @@ describe('sidebar-appearance build', () => {
     expect(sheet.indexOf('.a{color:red}')).toBeLessThan(sheet.indexOf(`/*${MARKER}:begin*/`));
     expect(sheet).toMatch(
       new RegExp(
-        `${escapeRegex(GUARD)}\\s+\\.platform-linux-desktop \\[data-testid="task-new-button"\\]\\s*\\{\\s*position: fixed !important;`,
+        `${escapeRegex(GUARD)}\\.platform-linux-desktop \\[data-testid="task-new-button"\\]\\s*\\{\\s*position: fixed !important;`,
       ),
     );
     expect(files.get(RENDERER_JS)).toContain(`/*${MARKER}:begin*/`);
@@ -113,7 +113,11 @@ describe('sidebar-appearance switch', () => {
     );
     expect(selectors.length).toBeGreaterThan(8);
     for (const rule of selectors) {
-      for (const selector of rule) expect(selector.startsWith(`${GUARD} `), selector).toBe(true);
+      for (const selector of rule) {
+        const scoped =
+          selector.startsWith(`${GUARD} `) || selector.startsWith(`${GUARD}.platform-linux-desktop`);
+        expect(scoped, selector).toBe(true);
+      }
     }
   });
 
@@ -163,6 +167,8 @@ describe('sidebar-appearance switch', () => {
     for (const { variable, fallback } of QUICK_ACTION_OFFSETS) {
       expect(sheet).toContain(`var(${variable}, ${fallback}px)`);
     }
+    // The optical shift only targets the quick-action buttons; a bare icon selector would move every other sidebar icon.
+    expect(sheet).not.toContain('.bg-sidebar button svg:not([class*="size-"])');
   });
 });
 

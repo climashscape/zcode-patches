@@ -4,7 +4,7 @@
  * cookie or base URL, and never a file path.
  */
 
-export const CHANNEL_IDS = ['startPlan', 'openCode', 'local', 'commandCode'] as const;
+export const CHANNEL_IDS = ['local', 'startPlan', 'openCode', 'commandCode'] as const;
 export type ChannelId = (typeof CHANNEL_IDS)[number];
 
 export type ResetWord = 'reset' | 'refresh' | 'expire' | 'thaw' | 'activate';

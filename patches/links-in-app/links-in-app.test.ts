@@ -46,7 +46,7 @@ describe('links-in-app build', () => {
     expect(count(text, MARKER)).toBe(1);
     expect(text).toContain('function GYt(e){return e.forceExternal?`external-browser`:');
     expect(text).toContain(
-      'globalThis.__zcodePatches?.flags?.["links-in-app"]!==false?`app-browser`:e.forceInApp||WYt(e.href)?`app-browser`:`external-browser`}',
+      '(globalThis.__zcodePatches?.flags?.["links-in-app"]!==false&&/^https?:/i.test(e.href))?`app-browser`:e.forceInApp||WYt(e.href)?`app-browser`:`external-browser`}',
     );
     // Only the renderer carries this unit; the other entries belong to the runtime it requires.
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'links-in-app']);
@@ -79,8 +79,13 @@ describe('links-in-app behavior', () => {
     const build = await buildFixture([runtime, linksInApp], { only: ['links-in-app'] }, fixture());
     const resolve = await load(build.files.get(RENDERER_JS)!);
     expect(resolve({ href: 'https://example.com/doc' })).toBe('app-browser');
+    expect(resolve({ href: 'http://example.com/doc' })).toBe('app-browser');
+    expect(resolve({ href: 'mailto:someone@example.com' })).toBe('external-browser');
+    expect(resolve({ href: 'tel:+123456' })).toBe('external-browser');
+    expect(resolve({ href: 'myapp://open' })).toBe('external-browser');
     expect(resolve({ href: 'https://example.com/doc', forceExternal: true })).toBe('external-browser');
     expect(resolve({ href: 'https://example.com/doc', forceInApp: true })).toBe('app-browser');
+    expect(resolve({ href: 'mailto:someone@example.com', forceInApp: true })).toBe('app-browser');
   });
 
   it('returns to the official heuristic once the unit is switched off', async () => {
@@ -98,6 +103,7 @@ describe('links-in-app behavior', () => {
     const resolve = await load(build.files.get(RENDERER_JS)!);
     expect(globalThis.__zcodePatches).toBeUndefined();
     expect(resolve({ href: 'https://example.com/doc' })).toBe('app-browser');
+    expect(resolve({ href: 'mailto:someone@example.com' })).toBe('external-browser');
   });
 });
 

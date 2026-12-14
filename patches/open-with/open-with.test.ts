@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInThisContext } from 'node:vm';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -71,7 +72,7 @@ describe('open-with build', () => {
     const text = build.files.get(MAIN)!;
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', UNIT]);
     expect(build.manifest.units[1]!.markers).toEqual({ [MAIN]: 8 });
-    expect(text).toContain(':globalThis.__zcodePatchesOpenWith?.apps?.()??jo()}');
+    expect(text).toContain(':[...jo(),...(globalThis.__zcodePatchesOpenWith?.apps?.()??[])]}');
     expect(text).toContain('.concat(await globalThis.__zcodePatchesOpenWith?.matching?.(e)??[])');
     expect(text).toContain('.concat(globalThis.__zcodePatchesOpenWith?.baseApps?.()??[])');
     expect(text).toContain(
@@ -85,6 +86,34 @@ describe('open-with build', () => {
     );
     expect(text).toContain('Array.isArray(o.launchArgs)?o.launchArgs:[]),t])');
     expect(text).toContain('({staticApps:jo},{})');
+  });
+
+  it('keeps the official Linux editors when the run-time scan is absent, empty or ready', async () => {
+    const build = await buildFixture([runtime, openWith], { only: [UNIT] }, fixture());
+    const text = build.files.get(MAIN)!;
+    const declaration = text.match(/function hg\(\)\{[^}]*\}/)?.[0];
+    expect(declaration).toBeTruthy();
+    const official = [{ id: 'code', fileExtensions: ['ts'] }];
+    const scanned = [{ id: 'xdg:code.desktop', fileExtensions: [] }];
+    const read = (apps: () => unknown): unknown[] => {
+      const previous = globalThis.__zcodePatchesOpenWith;
+      globalThis.__zcodePatchesOpenWith = { apps } as unknown as OpenWithApi;
+      try {
+        const factory = runInThisContext(`(function(process,o6,i6,s6,jo){${declaration};return hg;})`) as (
+          process: unknown,
+          o6: unknown,
+          i6: unknown,
+          s6: unknown,
+          jo: () => unknown,
+        ) => () => unknown[];
+        return factory({ platform: 'linux' }, [], [], [], () => official)();
+      } finally {
+        globalThis.__zcodePatchesOpenWith = previous;
+      }
+    };
+    expect(read(() => undefined)).toEqual(official);
+    expect(read(() => [])).toEqual(official);
+    expect(read(() => scanned)).toEqual([...official, ...scanned]);
   });
 
   it('stops when an anchor matches twice, is missing, or the main bundle is absent', async () => {
@@ -257,6 +286,10 @@ describe('open-with parsing', () => {
     expect(parseExecLine('env FOO=1 /usr/bin/app %f')).toEqual({
       command: 'env',
       args: ['FOO=1', '/usr/bin/app'],
+    });
+    expect(parseExecLine('/usr/bin/app %i --new-window %U')).toEqual({
+      command: '/usr/bin/app',
+      args: ['--new-window'],
     });
     expect(parseExecLine('sh -c "echo %U"')?.command).toBe('sh');
     expect(isShellCommand('/bin/bash')).toBe(true);

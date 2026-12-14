@@ -31,9 +31,9 @@ real(`${ID} unit on the installed client`, () => {
     expect(renderer).toContain(`(0,${names.jsx}.jsxs)(${names.jsx}.Fragment,{children:[`);
     expect(renderer).toContain(
       `${names.kind}===\`timeline\`&&${FLAG}?(0,${names.jsx}.jsxs)(${names.jsx}.Fragment,{children:[` +
-        `(0,${names.jsx}.jsx)(${names.rows},{kind:\`pinned\`,tasks:${names.select}(${names.tasks},{kind:\`pinned\`}),` +
+        `(0,${names.jsx}.jsx)(${names.rows},{key:\`pinned\`,kind:\`pinned\`,tasks:${names.select}(${names.tasks},{kind:\`pinned\`}),` +
         `onSelect:${names.onSelect},refresh:${names.refresh}}),` +
-        `(0,${names.jsx}.jsx)(${names.rows},{kind:\`timeline\`,tasks:${names.select}(${names.tasks},{kind:\`timeline\`})` +
+        `(0,${names.jsx}.jsx)(${names.rows},{key:\`timeline\`,kind:\`timeline\`,tasks:${names.select}(${names.tasks},{kind:\`timeline\`})` +
         `.filter(zpTask=>!zpTask.pinned),onSelect:${names.onSelect},refresh:${names.refresh}})]}):(`,
     );
   }, 120_000);

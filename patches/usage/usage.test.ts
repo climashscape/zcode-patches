@@ -64,6 +64,7 @@ describe('usage build', () => {
     const css = build.files.get(RENDERER_CSS)!;
     expect(css).toContain('html:not([data-zp-off~="usage"]) #zp-usage-panel');
     expect(css).toContain('html:not([data-zp-off~="usage"]) #zp-usage-capsule');
+    expect(css).toContain('font-size: var(--text-ui-base);');
   });
 
   it('stops when the anchor is missing, matches twice, or a target is absent', async () => {
@@ -347,9 +348,9 @@ describe('usage main payload', () => {
     expect(fake.windows[1]!.code).toEqual([]);
     const snapshot = executeSnapshot(fake.windows[0]!);
     expect(snapshot.channels.map((item) => item.id)).toEqual([
+      'local',
       'startPlan',
       'openCode',
-      'local',
       'commandCode',
     ]);
     expect(snapshot.channels.every((item) => item.configured)).toBe(true);

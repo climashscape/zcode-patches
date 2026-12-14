@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { RuntimeApi } from '../../src/payload-kit/flags.js';
 import { buildFixture, clientFixture, withFile, RENDERER_JS } from '../../test/helpers/client.js';
 import { runtime } from '../runtime/patch.js';
-import { candidates, parseWikiTarget, wikiCandidates } from './payload/expand.js';
+import { candidates, normalizePath, parseWikiTarget, wikiCandidates, within } from './payload/expand.js';
 import markdownPayload from './payload/main.js';
 import type { Api, Component, Host, JsxLike, ReactLike, Services } from './payload/types.js';
 import { markdownObsidian } from './patch.js';
@@ -197,6 +197,15 @@ describe(`${ID} payload`, () => {
       '/vault/img/a.png',
     ]);
     expect(wikiCandidates('note', '/vault/dir/note.md', '/vault')).toContain('/vault/dir/note.md');
+    expect(normalizePath('/vault/dir/../note.md')).toBe('/vault/note.md');
+    expect(normalizePath('/vault/../../etc/passwd')).toBe('/etc/passwd');
+    expect(within('/vault', '/vault/note.md')).toBe(true);
+    expect(within('/vault', '/vaultx/note.md')).toBe(false);
+    expect(within('/vault', '/etc/passwd')).toBe(false);
+    expect(candidates('/etc/passwd', '/vault', '/vault/dir/note.md')).not.toContain('/etc/passwd');
+    expect(candidates('../../secret', '/vault', '/vault/dir/note.md')).toEqual([]);
+    expect(wikiCandidates('/etc/passwd', '/vault/dir/note.md', '/vault')).toEqual([]);
+    expect(wikiCandidates('../../secret', '/vault/dir/note.md', '/vault')).toEqual([]);
   });
 
   it('renders remote images officially and local media through the api', () => {
@@ -215,6 +224,40 @@ describe(`${ID} payload`, () => {
     );
     expect(wiki.type).toBe('a');
     expect(wiki.props.title).toBe('note');
+  });
+
+  it('releases the busy state when resolving a wiki link throws', async () => {
+    const states: Array<[boolean, boolean]> = [];
+    const cells: unknown[] = [];
+    let slot = 0;
+    const base = fakeHost({
+      fileService: { stat: () => Promise.reject(new Error('boom')) },
+    });
+    const host: Host = {
+      ...base,
+      react: {
+        useMemo: (factory) => factory(),
+        useState: <T>(initial: T) => {
+          const index = slot++;
+          if (index >= cells.length) cells[index] = initial;
+          return [
+            cells[index] as T,
+            (next: T) => {
+              cells[index] = typeof next === 'function' ? (next as (value: T) => T)(cells[index] as T) : next;
+              states.push([cells[0] as boolean, cells[1] as boolean]);
+            },
+          ] as [T, (value: T) => void];
+        },
+        useEffect: (effect) => void effect(),
+      },
+    };
+    const api = install(host, { [ID]: true })!;
+    slot = 0;
+    cells.length = 0;
+    const wiki = element(api.WikiLink({ target: 'note', workspacePath: '/w', children: 'Note' }));
+    (wiki.props.onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(states[states.length - 1]).toEqual([false, true]);
   });
 
   it('keeps the official components while the unit is off', () => {

@@ -61,8 +61,8 @@ export const pinnedFirst: PatchUnit = {
       entry,
       list,
       `${kind}===\`timeline\`&&${ctx.flag()}?(0,${jsx}.jsxs)(${jsx}.Fragment,{children:[` +
-        `(0,${jsx}.jsx)(${rows},{kind:\`pinned\`,tasks:${pinned},onSelect:${onSelect},refresh:${refresh}}),` +
-        `(0,${jsx}.jsx)(${rows},{kind:\`timeline\`,tasks:${select}(${tasks},{kind:\`timeline\`})` +
+        `(0,${jsx}.jsx)(${rows},{key:\`pinned\`,kind:\`pinned\`,tasks:${pinned},onSelect:${onSelect},refresh:${refresh}}),` +
+        `(0,${jsx}.jsx)(${rows},{key:\`timeline\`,kind:\`timeline\`,tasks:${select}(${tasks},{kind:\`timeline\`})` +
         `.filter(${TASK_NAME}=>!${TASK_NAME}.pinned),onSelect:${onSelect},refresh:${refresh}})]}):(${list.text})`,
       'sidebar task list',
     );

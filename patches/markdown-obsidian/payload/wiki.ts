@@ -53,48 +53,52 @@ export function createWikiLink(host: Host): Component {
       setBusy(true);
       setMissing(false);
       void (async () => {
-        for (const path of wikiCandidates(target, basePath, workspacePath)) {
-          try {
-            const stat = await service.stat({ path });
-            if (stat && stat.type === 'file') {
-              setBusy(false);
-              open(path);
-              return;
+        let opened = false;
+        try {
+          for (const path of wikiCandidates(target, basePath, workspacePath)) {
+            try {
+              const stat = await service.stat({ path });
+              if (stat && stat.type === 'file') {
+                open(path);
+                opened = true;
+                return;
+              }
+            } catch {
+              // Try the next candidate.
             }
-          } catch {
-            // Try the next candidate.
           }
-        }
-        if (workspacePath && service.searchWorkspaceFiles) {
-          try {
-            const name = target.split('/').pop() || target;
-            const query = name.replace(/\.md$/i, '');
-            const want = name.toLowerCase();
-            const found = await service.searchWorkspaceFiles({
-              rootPath: workspacePath,
-              query,
-              limit: 20,
-            });
-            const hit =
-              found.find(
-                (entry) =>
-                  entry.type === 'file' &&
-                  (entry.name?.toLowerCase() === want || entry.name?.toLowerCase() === `${want}.md`),
-              ) ??
-              found.find(
-                (entry) => entry.type === 'file' && (entry.name?.toLowerCase() ?? '').includes(want),
-              );
-            if (hit?.path) {
-              setBusy(false);
-              open(hit.path);
-              return;
+          if (workspacePath && service.searchWorkspaceFiles) {
+            try {
+              const name = target.split('/').pop() || target;
+              const query = name.replace(/\.md$/i, '');
+              const want = name.toLowerCase();
+              const found = await service.searchWorkspaceFiles({
+                rootPath: workspacePath,
+                query,
+                limit: 20,
+              });
+              const hit =
+                found.find(
+                  (entry) =>
+                    entry.type === 'file' &&
+                    (entry.name?.toLowerCase() === want || entry.name?.toLowerCase() === `${want}.md`),
+                ) ??
+                found.find(
+                  (entry) => entry.type === 'file' && (entry.name?.toLowerCase() ?? '').includes(want),
+                );
+              if (hit?.path) {
+                open(hit.path);
+                opened = true;
+                return;
+              }
+            } catch {
+              // A failed search falls through to the missing state.
             }
-          } catch {
-            // A failed search falls through to the missing state.
           }
+        } finally {
+          setBusy(false);
+          if (!opened) setMissing(true);
         }
-        setBusy(false);
-        setMissing(true);
       })();
     };
 

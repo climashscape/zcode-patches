@@ -73,6 +73,37 @@ export function decodePath(source: unknown): string {
   });
 }
 
+/** Collapse `.`/`..` and repeated separators without touching the rest of the path. */
+export function normalizePath(input: unknown): string {
+  const raw = textOf(input).replace(/\\/g, '/');
+  const absolute = raw.charAt(0) === '/';
+  const parts: string[] = [];
+  for (const part of raw.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+      else if (!absolute) parts.push('..');
+      continue;
+    }
+    parts.push(part);
+  }
+  const body = parts.join('/');
+  return absolute ? `/${body}`.replace(/\/+$/, '') || '/' : body || '.';
+}
+
+/** True when `target` stays inside `root` after lexical normalisation. */
+export function within(root: unknown, target: unknown): boolean {
+  const base = normalizePath(root);
+  if (base.charAt(0) !== '/') return true;
+  const full = normalizePath(target);
+  return full === base || full.startsWith(`${base.replace(/\/+$/, '')}/`);
+}
+
+/** Keep only candidates under an absolute workspace root; relative roots stay untouched. */
+function rooted(paths: string[], root: string): string[] {
+  return normalizePath(root).charAt(0) === '/' ? paths.filter((path) => within(root, path)) : paths;
+}
+
 /** An absolute path, a URL or a path relative to the workspace root. */
 export function absPath(path: unknown, workspacePath: unknown): string {
   const target = textOf(path);
@@ -114,7 +145,7 @@ export function candidates(source: unknown, workspacePath: unknown, basePath: un
       seen += 1;
     }
     if (root) add(`${root}/${relative}`);
-    return out;
+    return rooted(out, root);
   }
   while (dir && dir !== '/' && seen < 12) {
     add(`${dir}/${path}`);
@@ -124,7 +155,7 @@ export function candidates(source: unknown, workspacePath: unknown, basePath: un
     seen += 1;
   }
   if (root) add(`${root}/${path}`);
-  return out;
+  return rooted(out, root);
 }
 
 /** Resolve a relative local link against the note's directory, keeping the app's own resolver. */
@@ -319,7 +350,7 @@ export function wikiCandidates(
     else for (const dir of dirs) add(`${dir}/${name}`);
     if (root && name.charAt(0) !== '/') add(`${root}/${name}`);
   }
-  return out;
+  return rooted(out, root ?? '');
 }
 
 /** The full expansion used before the markdown pipeline parses a message or a note. */

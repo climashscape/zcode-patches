@@ -23,18 +23,15 @@ const FIELD_CODE = /%[fFuUdDnNickvm]/g;
 
 /**
  * Split a desktop entry's `Exec=` line into an argument vector and drop the
- * field codes. `%i` is expanded by the desktop spec into two arguments, so it
- * is removed together with the icon name that follows it.
+ * field codes. `%i` is a single field code; the desktop environment expands it
+ * to `--icon <name>` at launch, so it must not consume the next token.
  */
 export function parseExecLine(line: string): ParsedExec | undefined {
   const tokens = tokenize(line.trim());
   const argv: string[] = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
-    if (token === '%i') {
-      index += 1;
-      continue;
-    }
+    if (token === '%i') continue;
     const cleaned = token.split('%%').join('\u0000').replace(FIELD_CODE, '').split('\u0000').join('%');
     if (cleaned) argv.push(cleaned);
   }

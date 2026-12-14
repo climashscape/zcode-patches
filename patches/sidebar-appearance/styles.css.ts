@@ -1,5 +1,5 @@
 export default `/* The three quick actions leave the navigation column and sit in the logo row, as squares like back/forward. */
-.platform-linux-desktop [data-testid="task-new-button"] {
+html.platform-linux-desktop [data-testid="task-new-button"] {
   position: fixed !important;
   top: var(--zp-sidebar-top, 12px) !important;
   left: var(--zp-sidebar-new-left, 120px) !important;
@@ -19,12 +19,12 @@ export default `/* The three quick actions leave the navigation column and sit i
 }
 
 /* The new-task button shows its icon only; the label and the shortcut hint go. */
-.platform-linux-desktop [data-testid="task-new-button"] span,
-.platform-linux-desktop [data-testid="task-new-button"] kbd {
+html.platform-linux-desktop [data-testid="task-new-button"] span,
+html.platform-linux-desktop [data-testid="task-new-button"] kbd {
   display: none !important;
 }
 
-.platform-linux-desktop [data-testid="automations-open"] {
+html.platform-linux-desktop [data-testid="automations-open"] {
   position: fixed !important;
   top: var(--zp-sidebar-top, 12px) !important;
   left: var(--zp-sidebar-automations-left, 188px) !important;
@@ -41,7 +41,7 @@ export default `/* The three quick actions leave the navigation column and sit i
   justify-content: center !important;
 }
 
-.platform-linux-desktop [data-testid="plugin-store-sidebar-open"] {
+html.platform-linux-desktop [data-testid="plugin-store-sidebar-open"] {
   position: fixed !important;
   top: var(--zp-sidebar-top, 12px) !important;
   left: var(--zp-sidebar-plugins-left, 224px) !important;
@@ -59,36 +59,35 @@ export default `/* The three quick actions leave the navigation column and sit i
 }
 
 /* No divider above the task list. */
-.platform-linux-desktop [data-testid="sidebar-task-list-region"] {
+html.platform-linux-desktop [data-testid="sidebar-task-list-region"] {
   border-top: 0 !important;
 }
 
 /* The quick actions are fixed now, so the padding that used to make room for them is empty space. */
-.platform-linux-desktop [data-testid="sidebar-primary-navigation"]:has(>[data-testid="task-new-button"]) {
+html.platform-linux-desktop [data-testid="sidebar-primary-navigation"]:has(>[data-testid="task-new-button"]) {
   padding-top: 0 !important;
   padding-bottom: 0 !important;
 }
 
-.platform-linux-desktop [data-project-sidebar-panel="navigation"]:has(>[data-testid="sidebar-primary-navigation"]>[data-testid="task-new-button"])>[data-testid="sidebar-task-list-region"] {
+html.platform-linux-desktop [data-project-sidebar-panel="navigation"]:has(>[data-testid="sidebar-primary-navigation"]>[data-testid="task-new-button"])>[data-testid="sidebar-task-list-region"] {
   padding-top: 0 !important;
 }
 
 /* Center the new-task icon: every wrapper inside the button becomes a centered flex box. */
-.platform-linux-desktop [data-testid="task-new-button"]>div>div {
+html.platform-linux-desktop [data-testid="task-new-button"]>div>div {
   display: flex !important;
   justify-content: center !important;
   align-items: center !important;
 }
 
-.platform-linux-desktop .bg-sidebar button[data-size="icon"] svg:not([class*="size-"]),
-.platform-linux-desktop .bg-sidebar button[class*="size-icon"] svg:not([class*="size-"]),
-.platform-linux-desktop .bg-sidebar button[class*="icon"] svg:not([class*="size-"]),
-.platform-linux-desktop .bg-sidebar button svg.lucide-plus,
-.platform-linux-desktop .bg-sidebar button svg:not([class*="size-"]) {
+html.platform-linux-desktop .bg-sidebar button[data-size="icon"] svg:not([class*="size-"]),
+html.platform-linux-desktop .bg-sidebar button[class*="size-icon"] svg:not([class*="size-"]),
+html.platform-linux-desktop .bg-sidebar button[class*="icon"] svg:not([class*="size-"]),
+html.platform-linux-desktop .bg-sidebar button svg.lucide-plus {
   margin-left: 2px !important;
 }
 
-.platform-linux-desktop [data-testid="task-new-button"] div {
+html.platform-linux-desktop [data-testid="task-new-button"] div {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;

@@ -71,10 +71,12 @@ export const openWith: PatchUnit = {
       });
     }
 
+    // Merge instead of replacing: openInEditor resolves official ids through
+    // this list, and the run-time scan is empty or absent until it completes.
     ctx.replace(
       main,
       editorDefs,
-      `function ${editorDefs.groups.editorDefs}(){return process.platform==="darwin"?[${editorDefs.groups.darwin}]:process.platform==="win32"?[${editorDefs.groups.win32}]:globalThis.__zcodePatchesOpenWith?.apps?.()??${linux}()}`,
+      `function ${editorDefs.groups.editorDefs}(){return process.platform==="darwin"?[${editorDefs.groups.darwin}]:process.platform==="win32"?[${editorDefs.groups.win32}]:[...${linux}(),...(globalThis.__zcodePatchesOpenWith?.apps?.()??[])]}`,
       'run-time Linux editor list',
     );
     ctx.replace(

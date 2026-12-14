@@ -11,7 +11,7 @@ export default `
   background: var(--color-input, var(--color-surface));
   color: var(--color-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-base);
   line-height: 1;
   cursor: pointer;
   transition: background-color .12s ease, border-color .12s ease, transform .08s ease;
