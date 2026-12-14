@@ -1,10 +1,16 @@
 # zcode-patches
 
+[![CI](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml/badge.svg)](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/zcode-patches)](https://www.npmjs.com/package/zcode-patches)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 A patch queue for the ZCode desktop app on Linux. It builds a patched `app.asar` from the official archive, verifies the result, installs it with one command, and keeps the official archive beside it for a clean rollback.
 
 Every patch is a separate unit with its own runtime switch and settings. The switches and settings live in a **Patches** section added to the app's own settings page; no other configuration file has to be edited by hand.
 
 > Status: experimental. The units are verified against ZCode `4.2.0`; a client update normally needs new anchors before a build succeeds.
+
+Source: <https://github.com/climashscape/zcode-patches> · Package: <https://www.npmjs.com/package/zcode-patches>
 
 ## Requirements
 

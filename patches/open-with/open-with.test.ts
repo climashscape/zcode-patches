@@ -201,7 +201,9 @@ describe('open-with payload', () => {
   }
 
   function boot(): OpenWithApi {
-    install(true);
+    // Keep the payload on its own MIME database: a host `xdg-mime` may classify
+    // the fixture files differently, which made this test depend on the machine.
+    install(true, { 'open-with.mimeCommand': '' });
     const host: OpenWithHost = { staticApps: () => [] };
     appsPayload(host);
     return api()!;

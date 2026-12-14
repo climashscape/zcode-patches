@@ -1,10 +1,16 @@
 # zcode-patches
 
+[![CI](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml/badge.svg)](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/zcode-patches)](https://www.npmjs.com/package/zcode-patches)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补丁的归档、构建后自校验、一条命令安装，并把官方归档原样留在旁边，随时完整回滚。
 
 每个补丁是独立单元，有自己的运行期开关和设置项。开关与设置都在应用自带设置页新增的「补丁」分区里，不需要手改任何配置文件。
 
 > 状态：实验性。各单元对 ZCode `4.2.0` 验证过；客户端升级后通常要更新锚点才能重新构建成功。
+
+源码：<https://github.com/climashscape/zcode-patches> · 软件包：<https://www.npmjs.com/package/zcode-patches>
 
 ## 环境要求
 

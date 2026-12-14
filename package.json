@@ -3,6 +3,22 @@
   "version": "0.1.0",
   "description": "A patch queue for the ZCode desktop app: build, verify, install and roll back community patches.",
   "license": "Apache-2.0",
+  "author": "climashscape <climashscape@users.noreply.github.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/climashscape/zcode-patches.git"
+  },
+  "homepage": "https://github.com/climashscape/zcode-patches#readme",
+  "bugs": {
+    "url": "https://github.com/climashscape/zcode-patches/issues"
+  },
+  "keywords": [
+    "zcode",
+    "patch",
+    "asar",
+    "electron",
+    "linux"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.13"
