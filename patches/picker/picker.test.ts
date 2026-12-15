@@ -70,7 +70,146 @@ describe('picker unit build', () => {
     expect(renderer).toContain('boards:zcCfg.boards?zcBoards:void 0');
     expect(renderer).toContain('zcUsage[`command:`+(b.value');
     expect(renderer).toContain('zcUsage[`skill:`+(v.name');
+    expect(renderer).toContain('!Array.isArray(e)&&dY(e)');
+    expect(renderer).toContain('zcItems=Array.isArray(e)?e:[e]');
+    expect(renderer).toContain('zcConfirm');
+    expect(renderer).toContain('data-zc-picked');
+    expect(renderer).toContain('zc-picker-multi');
+    expect(renderer).toContain('zcSelIds:zcSel.map(e=>e.id),zcOnToggle:zcToggle');
+    expect(renderer).toContain('zcCompact:(zcCfg.cards&&zcCfg.boards&&zcBoard!==`skills`)');
+    expect(renderer).toContain('zc-picker-compact');
+    expect(renderer).toContain('zc-picker-stack');
+    expect(renderer).toContain('n=c.registerCommand(CG,e=>zcConfirm(b)?');
+    expect(renderer).toContain('r=c.registerCommand(EG,e=>F(b)?');
+    expect(renderer).toContain('zc-picker-multi-count');
     expect(build.manifest.clientVersion).toBe('4.2.0');
+  });
+
+  it('toggles multi-select on Cmd/Ctrl+click and marks picked options', async () => {
+    const build = await buildPicker();
+    const renderer = build.files.get(RENDERER_JS)!;
+    const start = renderer.indexOf('function Ien(');
+    const end = renderer.indexOf('function mY(', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const calls: { select: number[]; pick: string[] } = { select: [], pick: [] };
+    const context: Record<string, unknown> = {
+      $: { jsx: (type: string, props: unknown, key?: string) => ({ type, props, key }) },
+      XS: (base: string, id: string) => `${base}-${id}`,
+      pHe: 'prompt-suggestion-option',
+      Z: (...parts: string[]) => parts.join(' '),
+    };
+    context.globalThis = context;
+    const optionRow = runInNewContext(`${renderer.slice(start, end)};Ien`, context) as (props: {
+      row: {
+        option: { id: string; label: string; disabled?: boolean };
+        flatOptionIndex: number;
+        sectionId: string;
+      };
+      zcPicked?: boolean;
+      zcOnToggle?: (id: string) => void;
+      onSelect: (index: number) => void;
+      isSelected?: boolean;
+      isHovered?: boolean;
+    }) => { props: { children: { props: Record<string, unknown> } } };
+    const button = (extra: Record<string, unknown> = {}) =>
+      optionRow({
+        row: { option: { id: 'skill:alpha', label: 'alpha' }, flatOptionIndex: 2, sectionId: 'skills' },
+        zcPicked: true,
+        zcOnToggle: (id) => calls.pick.push(id),
+        onSelect: (index) => calls.select.push(index),
+        isSelected: false,
+        isHovered: false,
+        ...extra,
+      }).props.children.props;
+
+    const picked = button();
+    expect(picked['data-zc-picked']).toBe('true');
+    const fire = (target: Record<string, unknown>, event: Record<string, unknown>) =>
+      (target.onMouseDown as (e: unknown) => void)({ preventDefault() {}, ...event });
+    fire(picked, {});
+    expect(calls.select).toEqual([2]);
+    fire(picked, { ctrlKey: true });
+    fire(picked, { metaKey: true });
+    expect(calls.pick).toEqual(['skill:alpha', 'skill:alpha']);
+
+    const disabled = button({
+      row: {
+        option: { id: 'skill:beta', label: 'beta', disabled: true },
+        flatOptionIndex: 3,
+        sectionId: 'skills',
+      },
+    });
+    fire(disabled, { ctrlKey: true });
+    expect(calls.pick).toEqual(['skill:alpha', 'skill:alpha']);
+
+    const plain = button({ zcOnToggle: undefined });
+    fire(plain, { ctrlKey: true });
+    expect(calls.select).toEqual([2, 2]);
+  });
+
+  it('inserts every picked mention in a single update when apply receives a list', async () => {
+    const build = await buildPicker();
+    const renderer = build.files.get(RENDERER_JS)!;
+    const start = renderer.indexOf('P=(0,Q.useCallback)');
+    const end = renderer.indexOf(',F=(0,Q.useCallback)', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const inserted: Array<Array<Record<string, unknown>>> = [];
+    const selection = {
+      setTextNodeRange() {},
+      insertNodes(nodes: Array<Record<string, unknown>>) {
+        inserted.push(nodes);
+      },
+      removeText() {},
+    };
+    const state = { closed: 0, index: 0, focused: 0 };
+    const context: Record<string, unknown> = {
+      Q: { useCallback: (fn: unknown) => fn },
+      c: {
+        update: (fn: () => void) => fn(),
+        focus: () => {
+          state.focused += 1;
+        },
+      },
+      s: [],
+      w: { current: {} },
+      S: { current: {} },
+      f: () => {
+        state.closed += 1;
+      },
+      x: (value: number) => {
+        state.index = value;
+      },
+      hY: () => ({ node: {}, cursorOffset: 10, textAfterCursor: '', selection }),
+      gY: () => null,
+      cY: () => ({ trigger: '/', query: 'abc' }),
+      lY: () => 0,
+      dY: (item: { id?: string }) => !!item?.id?.startsWith('app-slash:'),
+      fY: (value: string) => value,
+      OJ: (value: unknown) => ({ kind: 'mention', value }),
+      Oen: (value: unknown) => value,
+      cK: (text: string) => ({ kind: 'text', text, selectEnd() {} }),
+      requestAnimationFrame: (fn: () => void) => fn(),
+    };
+    context.globalThis = context;
+    const apply = runInNewContext(`${renderer.slice(start + 2, end)}`, context) as (value: unknown) => void;
+    const summarize = (nodes: Array<Record<string, unknown>>) =>
+      nodes.map((node) => (node.kind === 'text' ? node.text : (node.value as { id: string }).id));
+    apply([
+      { id: 'skill:alpha', value: 'alpha' },
+      { id: 'skill:beta', value: 'beta' },
+    ]);
+    expect(inserted).toHaveLength(1);
+    expect(summarize(inserted[0]!)).toEqual(['skill:alpha', ' ', 'skill:beta', ' ']);
+    expect(state.closed).toBe(1);
+    expect(state.index).toBe(0);
+    expect(state.focused).toBe(1);
+
+    inserted.length = 0;
+    apply({ id: 'skill:alpha', value: 'alpha' });
+    expect(inserted).toHaveLength(1);
+    expect(summarize(inserted[0]!)).toEqual(['skill:alpha', ' ']);
   });
 
   it('sorts skills by the embedded usage table and keeps the original order when off', async () => {
@@ -114,14 +253,19 @@ describe('picker unit build', () => {
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const context: Record<string, unknown> = {
-      Q: { useRef: () => ({ current: null }), useState: () => [null, () => {}] },
+      Q: {
+        useRef: () => ({ current: null }),
+        useState: () => [null, () => {}],
+        useMemo: (fn: () => unknown) => fn(),
+        useCallback: (fn: unknown) => fn,
+      },
       $: {
         jsx: (type: string, props: unknown, key?: string) => ({ type, props, key }),
         jsxs: (type: string, props: unknown, key?: string) => ({ type, props, key }),
       },
       $u: () => ({ getTotalSize: () => 0, getVirtualItems: () => [] }),
       _: () => 0,
-      g: [],
+      Nen: () => [],
       x: {},
     };
     context.globalThis = context;
@@ -164,6 +308,167 @@ describe('picker unit build', () => {
     });
   });
 
+  it('passes picked ids and the toggle into option rows only when multi-select is on', async () => {
+    const build = await buildPicker();
+    const renderer = build.files.get(RENDERER_JS)!;
+    const start = renderer.indexOf('function mY(');
+    const end = renderer.indexOf('function Wen(', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const rows = [{ kind: 'option', sectionId: 'skills', option: { id: 'skill:alpha' }, flatOptionIndex: 0 }];
+    const toggle = () => {};
+    const IenMock = (props: unknown) => props;
+    const context: Record<string, unknown> = {
+      Q: {
+        useRef: () => ({ current: null }),
+        useState: () => [null, () => {}],
+        useMemo: (fn: () => unknown) => fn(),
+        useCallback: (fn: unknown) => fn,
+      },
+      $: {
+        jsx: (type: unknown, props: unknown, key?: string) => ({ type, props, key }),
+        jsxs: (type: unknown, props: unknown, key?: string) => ({ type, props, key }),
+      },
+      $u: () => ({
+        getTotalSize: () => 34,
+        getVirtualItems: () => [{ index: 0, key: 'row0', size: 34, start: 0 }],
+      }),
+      _: () => 0,
+      Nen: () => rows,
+      x: {},
+      Ien: IenMock,
+    };
+    context.globalThis = context;
+    const render = (multi: boolean) => {
+      context.__zcodePicker = { config: () => ({ cards: true, boards: true, multi, railHeight: 200 }) };
+      const panel = runInNewContext(`${renderer.slice(start, end)};mY`, context) as (
+        p: Record<string, unknown>,
+      ) => {
+        props: { className: string; children: unknown[] };
+      };
+      return panel({
+        title: 'title',
+        description: '',
+        trigger: '/',
+        sections: [],
+        emptyText: '',
+        selectedIndex: 0,
+        selectionScope: '',
+        hasActiveQuery: false,
+        onSelect: () => {},
+        boards: [{ id: 'skills', label: 'Skills' }],
+        activeBoard: 'skills',
+        onBoardSelect: () => {},
+        zcSelIds: ['skill:alpha'],
+        zcOnToggle: toggle,
+      });
+    };
+    const option = (panel: { props: { children: unknown[] } }) => {
+      const listbox = panel.props.children.find(
+        (child) => (child as { props?: { role?: string } })?.props?.role === 'listbox',
+      ) as { props: { children: { props: { children: unknown[] } } } };
+      const inner = listbox.props.children;
+      const row = inner.props.children[0] as {
+        props: { children: { type: unknown; props: Record<string, unknown> } };
+      };
+      return row.props.children;
+    };
+    const on = render(true);
+    expect(on.props.className).toContain('zc-picker-multi');
+    expect(option(on).type).toBe(IenMock);
+    expect(option(on).props.zcPicked).toBe(true);
+    expect(option(on).props.zcOnToggle).toBe(toggle);
+    const off = render(false);
+    expect(off.props.className).not.toContain('zc-picker-multi');
+    expect(option(off).props.zcPicked).toBe(true);
+    expect(option(off).props.zcOnToggle).toBeUndefined();
+  });
+
+  it('packs non-skill boards into stacked compact columns', async () => {
+    const build = await buildPicker();
+    const renderer = build.files.get(RENDERER_JS)!;
+    const start = renderer.indexOf('function mY(');
+    const end = renderer.indexOf('function Wen(', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const rows = Array.from({ length: 5 }, (_, index) => ({
+      kind: 'option',
+      sectionId: 'sessions',
+      option: { id: `session:${index}` },
+      flatOptionIndex: index,
+    }));
+    const IenMock = (props: unknown) => props;
+    const context: Record<string, unknown> = {
+      Q: {
+        useRef: () => ({ current: null }),
+        useState: () => [null, () => {}],
+        useMemo: (fn: () => unknown) => fn(),
+        useCallback: (fn: unknown) => fn,
+      },
+      $: {
+        jsx: (type: unknown, props: unknown, key?: string) => ({ type, props, key }),
+        jsxs: (type: unknown, props: unknown, key?: string) => ({ type, props, key }),
+      },
+      $u: () => ({
+        getTotalSize: () => 600,
+        getVirtualItems: () => [
+          { index: 0, key: 'col0', size: 300, start: 0 },
+          { index: 1, key: 'col1', size: 300, start: 300 },
+        ],
+      }),
+      _: () => 0,
+      Nen: () => rows,
+      x: {},
+      Ien: IenMock,
+    };
+    context.globalThis = context;
+    const render = (compact: number) => {
+      context.__zcodePicker = { config: () => ({ cards: true, boards: true, multi: true, railHeight: 200 }) };
+      const panel = runInNewContext(`${renderer.slice(start, end)};mY`, context) as (
+        p: Record<string, unknown>,
+      ) => { props: { className: string; children: unknown[] } };
+      return panel({
+        title: 'title',
+        description: '',
+        trigger: '/',
+        sections: [],
+        emptyText: '',
+        selectedIndex: 0,
+        selectionScope: '',
+        hasActiveQuery: false,
+        onSelect: () => {},
+        boards: [{ id: 'sessions', label: 'Sessions' }],
+        activeBoard: 'sessions',
+        onBoardSelect: () => {},
+        zcSelIds: [],
+        zcOnToggle: () => {},
+        zcCompact: compact,
+      });
+    };
+    const columns = (panel: { props: { children: unknown[] } }) => {
+      const listbox = panel.props.children.find(
+        (child) => (child as { props?: { role?: string } })?.props?.role === 'listbox',
+      ) as { props: { children: { props: { children: Array<{ props: { children: unknown } }> } } } };
+      return listbox.props.children.props.children.map((col) => col.props.children);
+    };
+    const packed = render(3);
+    expect(packed.props.className).toContain('zc-picker-compact');
+    const stacks = columns(packed) as Array<{
+      type: unknown;
+      props: { className: string; children: Array<{ props: { row: { flatOptionIndex: number } } }> };
+    }>;
+    expect(stacks).toHaveLength(2);
+    expect(stacks[0]!.props.className).toBe('zc-picker-stack');
+    expect(stacks[0]!.props.children.map((child) => child.props.row.flatOptionIndex)).toEqual([0, 1, 2]);
+    expect(stacks[1]!.props.children.map((child) => child.props.row.flatOptionIndex)).toEqual([3, 4]);
+
+    const plain = render(0);
+    expect(plain.props.className).not.toContain('zc-picker-compact');
+    const flat = columns(plain) as Array<{ type: unknown; props: Record<string, unknown> }>;
+    expect(flat[0]!.type).toBe(IenMock);
+    expect(flat[0]!.props.row).toMatchObject({ flatOptionIndex: 0 });
+  });
+
   it('adds guarded card and board styles to the renderer stylesheet', async () => {
     const build = await buildPicker();
     const css = build.files.get(RENDERER_CSS)!;
@@ -172,6 +477,10 @@ describe('picker unit build', () => {
     expect(css).toContain('html:not([data-zp-off~="picker"]) .zc-picker-boards-on');
     expect(css).toContain('var(--zc-picker-rail-h, 200px)');
     expect(css).toContain('var(--zc-picker-board-h, 28px)');
+    expect(css).toContain('[data-zc-picked="true"]');
+    expect(css).toContain('zc-picker-multi-count');
+    expect(css).toContain('zc-picker-compact');
+    expect(css).toContain('zc-picker-stack');
     expect(pickerCss).toContain('-webkit-line-clamp');
   });
 
@@ -183,6 +492,7 @@ describe('picker unit build', () => {
       'picker.horizontalCards',
       'picker.boardBar',
       'picker.frequency',
+      'picker.multiSelect',
       'picker.cardWidth',
       'picker.railHeight',
       'picker.descriptionLines',
@@ -222,6 +532,7 @@ describe('picker runtime payload', () => {
     cards: boolean;
     boards: boolean;
     frequency: boolean;
+    multi: boolean;
     cardWidth: number;
     railHeight: number;
     descriptionLines: number;
@@ -260,6 +571,7 @@ describe('picker runtime payload', () => {
       cards: true,
       boards: true,
       frequency: true,
+      multi: true,
       cardWidth: 300,
       railHeight: 200,
       descriptionLines: 6,
@@ -275,7 +587,13 @@ describe('picker runtime payload', () => {
 
   it('turns everything off with the unit switch', () => {
     const { config } = setup({}, { picker: false });
-    expect(config()).toMatchObject({ on: false, cards: false, boards: false, frequency: false });
+    expect(config()).toMatchObject({
+      on: false,
+      cards: false,
+      boards: false,
+      frequency: false,
+      multi: false,
+    });
   });
 
   it('honours each part switch and clamps numbers to the declared range', () => {
@@ -283,6 +601,7 @@ describe('picker runtime payload', () => {
       'picker.horizontalCards': false,
       'picker.boardBar': false,
       'picker.frequency': false,
+      'picker.multiSelect': false,
       'picker.cardWidth': 9999,
       'picker.railHeight': 'not a number',
       'picker.descriptionLines': 0,
@@ -292,6 +611,7 @@ describe('picker runtime payload', () => {
       cards: false,
       boards: false,
       frequency: false,
+      multi: false,
       cardWidth: 480,
       railHeight: 200,
       descriptionLines: 1,

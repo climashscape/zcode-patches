@@ -78,7 +78,7 @@ zcode-patches rollback
 | `links-in-app`         | 左键链接在应用内打开，不走系统浏览器。                    |
 | `idle-particles`       | 窗口隐藏时暂停粒子动画。                                  |
 | `diff-wrap`            | 完整 diff 跟随内置的「长行换行」设置。                    |
-| `picker`               | `@` / `/` 选择弹层的卡片轨道、板块栏与频率排序。          |
+| `picker`               | `@` / `/` 选择弹层的卡片轨道、板块栏、多选与频率排序。    |
 | `markdown-obsidian`    | Markdown 渲染里的 Obsidian 嵌入与媒体增强。               |
 | `icon-fill`            | 构建期从官方图标生成满格窗口与托盘图标。                  |
 | `custom-css`           | 设置页里写一小段 CSS，实时生效；默认关，实验性。          |

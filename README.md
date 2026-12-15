@@ -79,7 +79,7 @@ Every command accepts `--json`, and `--help` explains its options.
 | `links-in-app`         | Left-clicked links open in the app instead of the system browser.                                   |
 | `idle-particles`       | Pause the particle animation while the window is hidden.                                            |
 | `diff-wrap`            | Follow the built-in "wrap long lines" setting in the full diff view.                                |
-| `picker`               | Card rail, board bar and frequency ordering in the `@` / `/` picker.                                |
+| `picker`               | Card rail, board bar, multi-select and frequency ordering in the `@` / `/` picker.                  |
 | `markdown-obsidian`    | Obsidian-style embeds and media in rendered markdown.                                               |
 | `icon-fill`            | A full-frame window and tray icon, generated at build time from the official one.                   |
 | `custom-css`           | A small stylesheet from the settings page, applied live. Off by default, experimental.              |

@@ -51,6 +51,11 @@ real('picker unit on the installed client', () => {
       expect(renderer![1]).toContain('"command:goal":1');
       expect(renderer![1]).toContain('horizontal:zcCfg.cards');
       expect(renderer![1]).toContain('zc-picker-boards');
+      expect(renderer![1]).toContain('zc-picker-multi');
+      expect(renderer![1]).toContain('zc-picker-compact');
+      expect(renderer![1]).toContain('zc-picker-stack');
+      expect(renderer![1]).toContain('zcConfirm');
+      expect(renderer![1]).toContain('data-zc-picked');
       expect(renderer![1]).toContain('zcFlat.length===0');
       expect(renderer![1]).toContain('skill:');
       expect(renderer![1]).toContain('command:');

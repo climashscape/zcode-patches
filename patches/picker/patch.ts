@@ -45,6 +45,16 @@ const SETTINGS: SettingDef[] = [
     default: true,
   },
   {
+    key: 'picker.multiSelect',
+    kind: 'toggle',
+    label: { zh: '多选', en: 'Multi-select' },
+    description: {
+      zh: '按住 Cmd/Ctrl 点击条目可多选且不关闭弹层，按 Enter 一次把已选项全部插入输入框；普通点击保持单选插入。',
+      en: 'Cmd/Ctrl+click toggles items without closing the panel; Enter inserts every picked item at once. A plain click keeps the single-select behavior.',
+    },
+    default: true,
+  },
+  {
     key: 'picker.cardWidth',
     kind: 'number',
     label: { zh: '卡片宽度（像素）', en: 'Card width (px)' },
@@ -121,6 +131,26 @@ const SKILL_MAP =
   /function (?<fn>[\w$]+)\((?<skills>[\w$]+),(?<locale>[\w$]+)\)\{let (?<map>[\w$]+)=new Map,(?<priority>[\w$]+)=\{workspace:0,plugin:1,user:2\};[\s\S]{0,600}?return\[\.\.\.\k<map>\.values\(\)\]\.map\((?<item>[\w$]+)=>/;
 const MENTION_PAYLOAD =
   /function (?<fn>[\w$]+)\((?<item>[\w$]+)\)\{if\(\k<item>\.id\.startsWith\(`skill:`\)\)return/;
+const APPLY_HEAD =
+  /(?<apply>[\w$]+)=\(0,[\w$]+\.useCallback\)\((?<arg>[\w$]+)=>\{let (?<appFlag>[\w$]+)=(?<isApp>[\w$]+)\(\k<arg>\);if\((?<editor>[\w$]+)\.update\(/;
+const APPLY_TAIL =
+  /(?<tail>[\w$]+)\((?<trig>[\w$]+),(?<after>[\w$]+)\.textAfterCursor,(?<arg>[\w$]+)\.value\)/;
+const APPLY_NODES =
+  /let (?<node>[\w$]+)=(?<makeNode>[\w$]+)\((?<toPayload>[\w$]+)\((?<arg>[\w$]+)\)\),(?<space>[\w$]+)=(?<makeSpace>[\w$]+)\(` `\);(?<sel>[\w$]+)\.selection\.insertNodes\(\[\k<node>,\k<space>\]\),\k<space>\.selectEnd\(\)/;
+const OPTION_RENDER =
+  /\(0,(?<jsx>[\w$]+)\.jsx\)\((?<optRow>[\w$]+),\{row:(?<row>[\w$]+),isSelected:\k<row>\.flatOptionIndex===(?<sel>[\w$]+),isHovered:\k<row>\.flatOptionIndex===(?<hov>[\w$]+),onSelect:(?<onSel>[\w$]+),onHover:(?<onHov>[\w$]+)\}\)/;
+const ROW_BUILD =
+  /(?<rows>[\w$]+)=\(0,[\w$]+\.useMemo\)\(\(\)=>(?<builder>[\w$]+)\((?<sections>[\w$]+)\),\[\k<sections>\]\),(?<key>[\w$]+)=\(0,[\w$]+\.useCallback\)\(e=>\{let (?<row>[\w$]+)=\k<rows>\[e\];return \k<row>\?\k<row>\.kind===`option`\?JSON\.stringify/;
+const SELECTED_ROW =
+  /(?<selected>[\w$]+)=\(0,[\w$]+\.useMemo\)\(\(\)=>(?<rows>[\w$]+)\.findIndex\(e=>e\.kind===`option`&&e\.flatOptionIndex===(?<index>[\w$]+)\),\[\k<rows>,\k<index>\]\)/;
+const OPTION_SIG =
+  /function (?<fn>[\w$]+)\(\{row:(?<row>[\w$]+),isSelected:(?<sel>[\w$]+),isHovered:(?<hov>[\w$]+),onSelect:(?<onSel>[\w$]+),onHover:(?<onHov>[\w$]+)\}\)\{let\{option:(?<opt>[\w$]+),flatOptionIndex:(?<flat>[\w$]+)\}=\k<row>,/;
+const OPTION_DATA =
+  /"data-selected":(?<sel>[\w$]+)\?`true`:`false`,"data-disabled":(?<dis>[\w$]+)\?`true`:`false`/;
+const OPTION_MOUSE =
+  /onMouseDown:(?<ev>[\w$]+)=>\{\k<ev>\.preventDefault\(\),!(?<dis>[\w$]+)&&(?<onSel>[\w$]+)\((?<flat>[\w$]+)\)\}/;
+const CONFIRM_COMMAND =
+  /registerCommand\((?<command>[\w$]+),e=>(?<select>[\w$]+)\((?<index>[\w$]+)\)\?\(e\?\.preventDefault\(\),e\?\.stopPropagation\(\),!0\):!1/;
 
 /** Keep only identifier-to-count pairs; a damaged reader can never smuggle message text into the build. */
 export function sanitizeUsage(raw: unknown): UsageCounts {
@@ -202,12 +232,46 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       };
       const inComponentOne = (pattern: RegExp, label: string): Located => inComponent(pattern, label, 1)[0]!;
 
+      // --- apply: let one call insert a list of mentions ---------------------
+      const applyHead = inComponentOne(APPLY_HEAD, 'picker apply callback');
+      const applyPrefix = `let ${applyHead.groups.appFlag}=${applyHead.groups.isApp}(${applyHead.groups.arg})`;
+      ctx.replace(
+        entry,
+        applyHead,
+        applyHead.text.replace(
+          applyPrefix,
+          `let ${applyHead.groups.appFlag}=!Array.isArray(${applyHead.groups.arg})&&${applyHead.groups.isApp}(${applyHead.groups.arg})`,
+        ),
+        'picker apply callback predicate',
+      );
+
+      const applyTail = inComponentOne(APPLY_TAIL, 'picker apply token end');
+      ctx.replace(
+        entry,
+        applyTail,
+        applyTail.text.replace(
+          `${applyTail.groups.arg}.value`,
+          `(Array.isArray(${applyTail.groups.arg})?${applyTail.groups.arg}[${applyTail.groups.arg}.length-1]:${applyTail.groups.arg}).value`,
+        ),
+        'picker apply token end',
+      );
+
+      const applyNodes = inComponentOne(APPLY_NODES, 'picker apply nodes');
+      ctx.replace(
+        entry,
+        applyNodes,
+        `let zcItems=Array.isArray(${applyNodes.groups.arg})?${applyNodes.groups.arg}:[${applyNodes.groups.arg}],zcNodes=[];` +
+          `for(let zcItem of zcItems)zcNodes.push(${applyNodes.groups.makeNode}(${applyNodes.groups.toPayload}(zcItem)),${applyNodes.groups.makeSpace}(\` \`));` +
+          `${applyNodes.groups.sel}.selection.insertNodes(zcNodes),zcNodes[zcNodes.length-1].selectEnd()`,
+        'picker apply nodes',
+      );
+
       // --- horizontal cards -------------------------------------------------
       const panel = one(PANEL_SIGNATURE, 'picker panel signature');
       ctx.replace(
         entry,
         panel,
-        `trigger:${panel.groups.trigger}}){let zcCfg=${config},${panel.groups.ref}=(0,${react}.useRef)(null)`,
+        `trigger:${panel.groups.trigger}}){let zcCfg=${config},zcSelIds=arguments[0].zcSelIds??[],zcOnToggle=arguments[0].zcOnToggle,zcCompact=arguments[0].zcCompact|0,${panel.groups.ref}=(0,${react}.useRef)(null)`,
         'picker panel config',
       );
 
@@ -219,7 +283,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       const rows = virtualizer.groups.rows;
       const sizedRow = `${rows}[${parameter}]`;
       const cardSize =
-        `${sizedRow}?.kind===\`option\`?zcCfg.cardWidth:` +
+        `${sizedRow}?.kind===\`option\`||${sizedRow}?.kind===\`zc_stack\`?zcCfg.cardWidth:` +
         `${sizedRow}?.kind===\`section_header\`?zcCfg.headerWidth:` +
         `${sizedRow}?.kind===\`status\`&&${sizedRow}.content===\`loading\`?zcCfg.statusWidth:zcCfg.statusWidth`;
       ctx.replace(
@@ -253,7 +317,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
         entry,
         panelClass,
         'className:`mb-1 overflow-hidden rounded-2xl border border-border bg-menu shadow-xs' +
-          '${zcCfg.cards?` zc-picker-cards`:``}${zcCfg.boards?` zc-picker-boards-on`:``}`',
+          '${zcCfg.cards?` zc-picker-cards`:``}${zcCfg.boards?` zc-picker-boards-on`:``}${zcCfg.multi?` zc-picker-multi`:``}${zcCompact?` zc-picker-compact`:``}`',
         'picker panel class',
       );
 
@@ -265,13 +329,91 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
         'picker list style',
       );
 
+      // --- option rows: picked state, Cmd/Ctrl+click toggle, compact stacks ---
+      const rowBuild = one(ROW_BUILD, 'picker row build');
+      ctx.replace(
+        entry,
+        rowBuild,
+        `${rowBuild.groups.rows}=(0,${react}.useMemo)(()=>{` +
+          `let zcRows=${rowBuild.groups.builder}(${rowBuild.groups.sections});` +
+          `if(!zcCompact)return zcRows;` +
+          `let zcOut=[],zcCur=null;` +
+          `for(let zcRow of zcRows){` +
+          `if(zcRow.kind===\`option\`){` +
+          `if(!zcCur||zcCur.items.length>=zcCompact){zcCur={kind:\`zc_stack\`,sectionId:zcRow.sectionId+\`#\`+zcOut.length,items:[]};zcOut.push(zcCur)}` +
+          `zcCur.items.push(zcRow)` +
+          `}else{zcCur=null;zcOut.push(zcRow)}` +
+          `}` +
+          `return zcOut` +
+          `},[${rowBuild.groups.sections},zcCompact]),` +
+          `${rowBuild.groups.key}=(0,${react}.useCallback)(e=>{let ${rowBuild.groups.row}=${rowBuild.groups.rows}[e];` +
+          `return ${rowBuild.groups.row}?${rowBuild.groups.row}.kind===\`option\`?JSON.stringify`,
+        'picker row build',
+      );
+
+      const selectedRow = one(SELECTED_ROW, 'picker selected row');
+      ctx.replace(
+        entry,
+        selectedRow,
+        `${selectedRow.groups.selected}=(0,${react}.useMemo)(()=>${selectedRow.groups.rows}.findIndex(e=>` +
+          `e.kind===\`option\`&&e.flatOptionIndex===${selectedRow.groups.index}||` +
+          `e.kind===\`zc_stack\`&&e.items.some(z=>z.flatOptionIndex===${selectedRow.groups.index})),` +
+          `[${selectedRow.groups.rows},${selectedRow.groups.index}])`,
+        'picker selected row',
+      );
+
+      const optionRender = one(OPTION_RENDER, 'picker option render');
+      const render = optionRender.groups;
+      ctx.replace(
+        entry,
+        optionRender,
+        `${render.row}.kind===\`zc_stack\`?(0,${render.jsx}.jsx)(\`div\`,{className:\`zc-picker-stack\`,children:${render.row}.items.map(zcChild=>(0,${render.jsx}.jsx)(${render.optRow},` +
+          `{row:zcChild,zcPicked:zcSelIds.indexOf(zcChild.option.id)>=0,zcOnToggle:zcCfg.multi?zcOnToggle:void 0,` +
+          `isSelected:zcChild.flatOptionIndex===${render.sel},isHovered:zcChild.flatOptionIndex===${render.hov},onSelect:${render.onSel},onHover:${render.onHov}},zcChild.option.id))}):` +
+          `(0,${render.jsx}.jsx)(${render.optRow},{row:${render.row},zcPicked:zcSelIds.indexOf(${render.row}.option.id)>=0,` +
+          `zcOnToggle:zcCfg.multi?zcOnToggle:void 0,isSelected:${render.row}.flatOptionIndex===${render.sel},` +
+          `isHovered:${render.row}.flatOptionIndex===${render.hov},onSelect:${render.onSel},onHover:${render.onHov}})`,
+        'picker option render',
+      );
+
+      const optionSig = one(OPTION_SIG, 'picker option signature');
+      ctx.replace(
+        entry,
+        optionSig,
+        `function ${optionSig.groups.fn}({row:${optionSig.groups.row},isSelected:${optionSig.groups.sel},` +
+          `isHovered:${optionSig.groups.hov},onSelect:${optionSig.groups.onSel},onHover:${optionSig.groups.onHov},` +
+          `zcPicked:zcP,zcOnToggle:zcT}){let{option:${optionSig.groups.opt},flatOptionIndex:${optionSig.groups.flat}}=${optionSig.groups.row},`,
+        'picker option signature',
+      );
+
+      const optionData = one(OPTION_DATA, 'picker option data attributes');
+      ctx.replace(
+        entry,
+        optionData,
+        `"data-selected":${optionData.groups.sel}?\`true\`:\`false\`,` +
+          `"data-zc-picked":zcP?\`true\`:\`false\`,` +
+          `"data-disabled":${optionData.groups.dis}?\`true\`:\`false\``,
+        'picker option data attributes',
+      );
+
+      const optionMouse = one(OPTION_MOUSE, 'picker option mouse handler');
+      const pointer = optionMouse.groups.ev!;
+      ctx.replace(
+        entry,
+        optionMouse,
+        `onMouseDown:${pointer}=>{${pointer}.preventDefault(),!${optionMouse.groups.dis}&&(` +
+          `(${pointer}.metaKey||${pointer}.ctrlKey)&&zcT?zcT(${optionSig.groups.opt}.id):${optionSig.groups.onSel}(${optionSig.groups.flat}))}`,
+        'picker option mouse handler',
+      );
+
       // --- board bar --------------------------------------------------------
       const slot = one(BOARD_SLOT, 'picker board slot');
       const boardBar =
         `arguments[0].boards?.length?(0,${jsx}.jsx)(\`div\`,{className:\`zc-picker-boards\`,` +
-        `children:arguments[0].boards.map(q=>(0,${jsx}.jsx)(\`button\`,{type:\`button\`,` +
+        `children:[...arguments[0].boards.map(q=>(0,${jsx}.jsx)(\`button\`,{type:\`button\`,` +
         `className:\`zc-picker-board\`,"data-active":q.id===arguments[0].activeBoard?\`true\`:\`false\`,` +
-        `onMouseDown:e=>{e.preventDefault(),arguments[0].onBoardSelect(q.id)},children:q.label},q.id))}):null,`;
+        `onMouseDown:e=>{e.preventDefault(),arguments[0].onBoardSelect(q.id)},children:q.label},q.id)),` +
+        `arguments[0].zcSelIds?.length?(0,${jsx}.jsx)(\`span\`,{className:\`zc-picker-multi-count\`,children:\`✓ \${arguments[0].zcSelIds.length}\`},\`zc-multi-count\`):null]}):null,`;
       ctx.replace(
         entry,
         slot,
@@ -292,6 +434,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       const providers =
         `zcOn=${inlineFlag},zcCfg=zcOn?(globalThis.__zcodePicker?.config?.()??{}):{},` +
         `[zcBoard,zcSetBoard]=(0,${react}.useState)(\`skills\`),` +
+        `[zcSel,zcSetSel]=(0,${react}.useState)([]),` +
         `zcSessions=${one(SESSION_PROVIDER, 'picker session provider').groups.fn}` +
         `(${signature.provider},${signature.workspace},${signature.identity},${trigger}?.query??\`\`,` +
         `!${signature.disabled}&&${trigger}?.trigger===\`/\`&&zcCfg.boards&&zcBoard===\`sessions\`,` +
@@ -320,7 +463,11 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
         `zcCfg.boards&&zcBoard===\`skills\`?${flat.groups.skills}:` +
         `zcCfg.boards&&zcBoard===\`subagents\`?${flat.groups.agents}:` +
         `zcCfg.boards&&zcBoard===\`sessions\`?zcSessionSuggestions:` +
-        `zcCfg.boards&&zcBoard===\`files\`?zcFileSuggestions:${flat.groups.flat},`;
+        `zcCfg.boards&&zcBoard===\`files\`?zcFileSuggestions:${flat.groups.flat},` +
+        `zcToggle=(0,${react}.useCallback)(e=>{zcSetSel(t=>{` +
+        `let n=t.findIndex(x=>x.id===e);if(n>=0)return t.filter(x=>x.id!==e);` +
+        `let r=zcFlat.find(x=>x.id===e);` +
+        `return r&&!${applyHead.groups.isApp}(r)?[...t,r]:t})},[zcFlat]),`;
       ctx.replace(entry, flat, `${flat.text}${boardSuggestions}`, 'picker board suggestions');
 
       const selection = inComponentOne(DEFAULT_SELECTION, 'picker default selection');
@@ -340,6 +487,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       );
 
       const select = inComponentOne(SELECT_CALLBACK, 'picker select callback');
+      const keyboardDeps = inComponentOne(KEYBOARD_DEPS, 'picker keyboard deps');
       const boardEntries = [
         ['skills', 'chat.slash.skills.title'],
         ['sessions', 'chat.mention.sessions.title'],
@@ -352,10 +500,15 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       const boardActions =
         `,zcBoards=[${boardEntries}],` +
         `zcOnBoard=(0,${react}.useCallback)(e=>{zcSetBoard(e),${board.groups.setIndex}(0)},[])`;
+      const multiActions =
+        `,zcConfirm=(0,${react}.useCallback)(e=>{` +
+        `if(zcSel.length)return ${select.groups.apply}(zcSel),zcSetSel([]),!0;` +
+        `return ${select.groups.select}(e)},[zcSel,${select.groups.apply},${select.groups.select}]);` +
+        `(0,${react}.useEffect)(()=>{${keyboardDeps.groups.open}||zcSetSel(e=>e.length?[]:e)},[${keyboardDeps.groups.open}])`;
       ctx.replace(
         entry,
         select,
-        `${select.groups.select}=(0,${react}.useCallback)(${select.groups.index}=>{let ${select.groups.item}=zcFlat[${select.groups.index}];return ${select.groups.item}?(${select.groups.apply}(${select.groups.item}),!0):!1},[${select.groups.dep},zcFlat])${boardActions}`,
+        `${select.groups.select}=(0,${react}.useCallback)(${select.groups.index}=>{let ${select.groups.item}=zcFlat[${select.groups.index}];return ${select.groups.item}?(${select.groups.apply}(${select.groups.item}),zcSetSel([]),!0):!1},[${select.groups.dep},zcFlat])${boardActions}${multiActions}`,
         'picker select callback',
       );
 
@@ -367,6 +520,18 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
           'picker keyboard command',
         );
       }
+      // The host registers Enter before Tab; both share the same shape, so rewrite only the first.
+      const confirm = inComponent(CONFIRM_COMMAND, 'picker confirm commands', 2);
+      const enterCommand = confirm[0]!;
+      ctx.replace(
+        entry,
+        enterCommand,
+        enterCommand.text.replace(
+          `${enterCommand.groups.select}(${enterCommand.groups.index})`,
+          `zcConfirm(${enterCommand.groups.index})`,
+        ),
+        'picker enter confirm',
+      );
       const arrowDown = inComponentOne(ARROW_DOWN, 'picker arrow down');
       ctx.replace(
         entry,
@@ -374,11 +539,10 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
         `${arrowDown.groups.set}(e=>Math.min(e+1,zcFlat.length-1))`,
         'picker arrow down',
       );
-      const keyboardDeps = inComponentOne(KEYBOARD_DEPS, 'picker keyboard deps');
       ctx.replace(
         entry,
         keyboardDeps,
-        `[${keyboardDeps.groups.editor},zcFlat.length,${keyboardDeps.groups.open},${keyboardDeps.groups.select},${keyboardDeps.groups.index}]`,
+        `[${keyboardDeps.groups.editor},zcFlat.length,${keyboardDeps.groups.open},${keyboardDeps.groups.select},${keyboardDeps.groups.index},zcConfirm]`,
         'picker keyboard deps',
       );
 
@@ -417,7 +581,9 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
           `sections:zcCfg.boards?[...${props.groups.sections},${extraSections}].filter(e=>e.id===zcBoard):${props.groups.sections},` +
           `emptyText:\`\`,selectedIndex:${props.groups.selected},selectionScope:${props.groups.scope},` +
           `hasActiveQuery:${props.groups.query},onSelect:${props.groups.select},` +
-          `boards:zcCfg.boards?zcBoards:void 0,activeBoard:zcBoard,onBoardSelect:zcOnBoard}`,
+          `boards:zcCfg.boards?zcBoards:void 0,activeBoard:zcBoard,onBoardSelect:zcOnBoard,` +
+          `zcSelIds:zcSel.map(e=>e.id),zcOnToggle:zcToggle,` +
+          `zcCompact:(zcCfg.cards&&zcCfg.boards&&zcBoard!==\`skills\`)?Math.max(1,Math.floor((zcCfg.railHeight-16+6)/58)):0}`,
         'picker panel props',
       );
 
