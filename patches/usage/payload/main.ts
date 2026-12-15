@@ -5,6 +5,7 @@ import { DEFAULTS, KEYS, LIMITS, USAGE_ID } from '../options.js';
 import {
   failedSnapshot,
   runChannel,
+  staleSnapshot,
   UsageError,
   type AdapterHost,
   type AdapterSettings,
@@ -79,6 +80,8 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
   let unsubscribe: (() => void) | undefined;
   let running: Promise<void> | undefined;
   let last: UsageSnapshot | undefined;
+  /** Last successful snapshot per channel, so a transient failure does not blank the panel. */
+  const lastGood = new Map<ChannelId, ChannelSnapshot>();
   let stopped = false;
 
   const runtime = () => globalThis.__zcodePatches;
@@ -227,13 +230,20 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
     if (stopped) return;
     const settings = readSettings(auto);
     const selected = CHANNEL_IDS.filter((id) => settings.enabled[id]);
+    for (const id of [...lastGood.keys()]) {
+      if (!selected.includes(id)) lastGood.delete(id);
+    }
     const results = await Promise.all(
       selected.map(async (id): Promise<ChannelSnapshot> => {
         const fetchedAt = Date.now();
         try {
-          return await runChannel(id, adapterHost(), settings.adapter);
+          const snapshot = await runChannel(id, adapterHost(), settings.adapter);
+          if (snapshot.state === 'unconfigured') lastGood.delete(id);
+          else lastGood.set(id, snapshot);
+          return snapshot;
         } catch (error) {
-          return failedSnapshot(id, error, fetchedAt);
+          const cached = lastGood.get(id);
+          return cached ? staleSnapshot(cached, error) : failedSnapshot(id, error, fetchedAt);
         }
       }),
     );

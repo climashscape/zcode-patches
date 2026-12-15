@@ -64,9 +64,7 @@ export async function runChannel(
 }
 
 export function failedSnapshot(id: ChannelId, error: unknown, fetchedAt: number): ChannelSnapshot {
-  const failure = error instanceof UsageError ? error : new UsageError('network');
-  const channelError: ChannelError =
-    failure.status === undefined ? { code: failure.code } : { code: failure.code, status: failure.status };
+  const channelError = toChannelError(error);
   return {
     id,
     configured: true,
@@ -81,6 +79,18 @@ export function failedSnapshot(id: ChannelId, error: unknown, fetchedAt: number)
     rows: [],
     fetchedAt,
   };
+}
+
+/** Keep the last good snapshot on screen and report the failed refresh alongside it. */
+export function staleSnapshot(cached: ChannelSnapshot, error: unknown): ChannelSnapshot {
+  return { ...cached, error: toChannelError(error) };
+}
+
+function toChannelError(error: unknown): ChannelError {
+  const failure = error instanceof UsageError ? error : new UsageError('network');
+  return failure.status === undefined
+    ? { code: failure.code }
+    : { code: failure.code, status: failure.status };
 }
 
 function unconfigured(id: ChannelId, fetchedAt: number): ChannelSnapshot {

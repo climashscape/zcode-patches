@@ -19,7 +19,7 @@ export interface RendererStrings {
   noteConsole: string;
   noteLocal(minutes: number | null): string;
   pendingAt(time: string, duration: string): string;
-  settingsHint: string;
+  stale(error: string, time: string): string;
 }
 
 const ZH: RendererStrings = {
@@ -75,7 +75,7 @@ const ZH: RendererStrings = {
   noteLocal: (minutes) =>
     minutes === null ? 'VibeCafe 本机汇总' : `${minutes} 分钟前同步 VibeCafe 本机汇总`,
   pendingAt: (time, duration) => `${time} 生效 · 还有 ${duration}`,
-  settingsHint: '可在「设置 → 补丁 → 用量」调整显示位置、刷新间隔与渠道开关。',
+  stale: (error, time) => `刷新失败：${error} · 显示 ${time} 的数据`,
 };
 
 const EN: RendererStrings = {
@@ -131,7 +131,7 @@ const EN: RendererStrings = {
   noteLocal: (minutes) =>
     minutes === null ? 'VibeCafe local summary' : `VibeCafe summary synced ${minutes}m ago`,
   pendingAt: (time, duration) => `activates at ${time} · ${duration} left`,
-  settingsHint: 'Adjust placement, refresh interval and channels under Settings → Patches → Usage.',
+  stale: (error, time) => `Refresh failed: ${error} · showing data from ${time}`,
 };
 
 export function stringsFor(locale: 'zh' | 'en'): RendererStrings {

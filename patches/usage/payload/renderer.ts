@@ -232,31 +232,50 @@ export default (): UsageRendererController => {
     return button;
   }
 
-  function maxPct(snapshot: UsageSnapshot | null): number | null {
-    if (!snapshot) return null;
+  function channelPct(channel: ChannelSnapshot): number | null {
+    const mini = channel.mini;
+    if (mini && Number.isFinite(mini.pct)) return mini.pct;
     let max: number | null = null;
-    for (const channel of snapshot.channels) {
-      const mini = channel.mini;
-      if (mini && Number.isFinite(mini.pct)) {
-        max = max === null ? mini.pct : Math.max(max, mini.pct);
-        continue;
-      }
-      for (const row of channel.rows) {
-        if (row.type === 'meter' && Number.isFinite(row.pct)) {
-          max = max === null ? row.pct : Math.max(max, row.pct);
-        }
+    for (const row of channel.rows) {
+      if (row.type === 'meter' && Number.isFinite(row.pct)) {
+        max = max === null ? row.pct : Math.max(max, row.pct);
       }
     }
     return max;
   }
 
+  /** A channel counts as recently used only when its 5h/week windows show consumption. */
+  function recentlyUsed(channel: ChannelSnapshot): boolean {
+    const windowRows = channel.rows.filter(
+      (row): row is MeterRow =>
+        row.type === 'meter' && (row.label.key === 'fiveHour' || row.label.key === 'weekly'),
+    );
+    if (windowRows.length > 0) return windowRows.some((row) => row.pct > 0);
+    return channel.rows.some((row) => row.type === 'meter' && row.pct > 0);
+  }
+
+  /** Capsule number: the tightest quota among recently used channels, ignoring idle full quotas. */
+  function activePct(snapshot: UsageSnapshot | null): { pct: number; channel: ChannelSnapshot } | null {
+    if (!snapshot) return null;
+    let best: { pct: number; channel: ChannelSnapshot } | null = null;
+    for (const channel of snapshot.channels) {
+      if (channel.id === 'local' || !recentlyUsed(channel)) continue;
+      const pct = channelPct(channel);
+      if (pct === null) continue;
+      if (!best || pct > best.pct) best = { pct, channel };
+    }
+    return best;
+  }
+
   function updateCapsule(): void {
     if (!capsule) return;
     const target = capsule.querySelector<HTMLElement>('.zp-usage-capsule-pct');
-    const pct = maxPct(last);
+    const active = activePct(last);
+    const pct = active ? active.pct : null;
     const text = pct === null ? '' : `${Math.round(pct)}%`;
     if (target && target.textContent !== text) target.textContent = text;
     capsule.dataset.warn = pct !== null && pct >= 80 ? '1' : '0';
+    capsule.title = active ? `${strings.channel[active.channel.id]} ${Math.round(active.pct)}%` : '';
     capsule.setAttribute('aria-expanded', open ? 'true' : 'false');
     capsule.setAttribute('data-open', open ? '1' : '0');
   }
@@ -481,6 +500,7 @@ export default (): UsageRendererController => {
     if (channel.state === 'error') {
       line.append(span('zp-usage-headline zp-usage-warn', '⚠'));
     } else if (channel.headline) {
+      if (channel.error) line.append(span('zp-usage-headline zp-usage-warn', '⚠'));
       line.append(span('zp-usage-headline', formatValue(channel.headline, strings, locale)));
     } else if (channel.state === 'unconfigured') {
       line.append(span('zp-usage-headline zp-usage-muted', strings.unconfigured));
@@ -526,8 +546,10 @@ export default (): UsageRendererController => {
       body.append(div('zp-usage-note', strings.configure[channel.id]));
     } else if (channel.state === 'error') {
       body.append(div('zp-usage-error', errorText(channel)));
-      body.append(div('zp-usage-note', strings.configure[channel.id]));
     } else {
+      if (channel.error) {
+        body.append(div('zp-usage-error', strings.stale(errorText(channel), clock(channel.fetchedAt))));
+      }
       if (channel.pending && channel.pending.effectiveAt > Date.now()) {
         const pending = channel.pending;
         const block = div('zp-usage-block');
@@ -581,7 +603,6 @@ export default (): UsageRendererController => {
     } else {
       for (const channel of channels) node.append(channelSection(channel));
     }
-    node.append(div('zp-usage-foot', strings.settingsHint));
   }
 
   function push(snapshot: UsageSnapshot): void {

@@ -101,6 +101,7 @@ export interface ChannelSnapshot {
   id: ChannelId;
   configured: boolean;
   state: ChannelState;
+  /** With state 'error' the refresh failed and there is no data; with another state it only reports the last refresh failure while rows hold cached data. */
   error: ChannelError | null;
   headline: Value | null;
   note: Note | null;

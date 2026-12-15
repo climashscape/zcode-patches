@@ -499,6 +499,32 @@ describe('usage main payload', () => {
     expect(channel(snapshot, 'commandCode').error).toBeNull();
   });
 
+  it('keeps the last good channel data when a later refresh fails', async () => {
+    boot(BASE_VALUES, SECRETS);
+    let failLocal = false;
+    const base = responses();
+    const fake = fakeElectron((url, init) => {
+      if (failLocal && url.startsWith('https://local.test')) return jsonResponse({}, 504);
+      return base(url, init);
+    });
+    const controller = mainPayload(mainHost(fake.electron), { clientVersion: '4.2.0' });
+    await controller.refresh();
+    const first = channel(executeSnapshot(fake.windows[0]!), 'local');
+    expect(first.state).toBe('ok');
+    expect(first.error).toBeNull();
+
+    failLocal = true;
+    fake.windows[0]!.code.length = 0;
+    await controller.refresh();
+    controller.stop();
+    const second = channel(executeSnapshot(fake.windows[0]!), 'local');
+    expect(second.state).toBe('ok');
+    expect(second.error).toEqual({ code: 'http', status: 504 });
+    expect(second.rows).toEqual(first.rows);
+    expect(second.headline).toEqual(first.headline);
+    expect(second.fetchedAt).toBe(first.fetchedAt);
+  });
+
   it('follows the unit switch at run time', async () => {
     vi.useFakeTimers();
     const runtimeApi = boot({ ...BASE_VALUES, 'usage.interval': 15 }, SECRETS, { [UNIT]: false });
@@ -724,6 +750,113 @@ describe('usage renderer payload', () => {
     const plan = sections[1]!;
     expect(plan.classList.contains('zp-usage-chan-open')).toBe(false);
     expect(plan.querySelector('.zp-usage-chan-hd')!.tagName).toBe('BUTTON');
+    controller.dispose();
+  });
+
+  it('does not blame missing config on errors and shows cached data with a stale note', async () => {
+    boot({ 'usage.position': 'composer' });
+    const controller = rendererPayload();
+    const now = Date.now();
+    const errorChannel: UsageSnapshot['channels'][number] = {
+      id: 'local',
+      configured: true,
+      state: 'error',
+      error: { code: 'http', status: 504 },
+      headline: null,
+      note: null,
+      resetAt: null,
+      resetWord: null,
+      pending: null,
+      mini: null,
+      rows: [],
+      fetchedAt: now,
+    };
+    controller.push({ version: 1, at: now, channels: [errorChannel] });
+    await vi.advanceTimersByTimeAsync(500);
+    document.querySelector<HTMLButtonElement>(`${ROW} #zp-usage-capsule`)!.click();
+    let panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).toContain('请求失败（HTTP 504）');
+    expect(panel.textContent).not.toContain('未读取到 VibeCafe 配置');
+
+    const cachedChannel: UsageSnapshot['channels'][number] = {
+      ...errorChannel,
+      state: 'ok',
+      headline: { kind: 'money', value: 2.5 },
+      rows: [
+        {
+          type: 'trend',
+          label: { key: 'last7days' },
+          values: [1, 2, 3],
+          avg: 2,
+          today: 3,
+        },
+      ],
+    };
+    controller.push({ version: 1, at: now, channels: [cachedChannel] });
+    panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).toContain('刷新失败：请求失败（HTTP 504）');
+    expect(panel.textContent).toContain('近 7 天每日花费');
+    controller.dispose();
+  });
+  it('capsule follows recently used quotas and the panel drops the settings hint', async () => {
+    boot({ 'usage.position': 'composer' });
+    const controller = rendererPayload();
+    const now = Date.now();
+    const meter = (key: 'fiveHour' | 'weekly' | 'monthly', pct: number) => ({
+      type: 'meter' as const,
+      label: { key },
+      pct,
+      warn: pct >= 80,
+      used: pct,
+      total: 100,
+      resetAt: now + 3600_000,
+      resetWord: 'reset' as const,
+    });
+    const channelFixture = (
+      id: 'openCode' | 'commandCode',
+      windows: [number, number, number],
+    ): UsageSnapshot['channels'][number] => {
+      const [fiveHour, weekly, monthly] = windows;
+      return {
+        id,
+        configured: true,
+        state: 'ok',
+        error: null,
+        headline: { kind: 'percent', value: Math.max(...windows) },
+        note: null,
+        resetAt: now + 3600_000,
+        resetWord: 'reset',
+        pending: null,
+        mini: {
+          pct: Math.max(...windows),
+          parts: [
+            { kind: 'window', window: '5h', pct: fiveHour },
+            { kind: 'window', window: 'week', pct: weekly },
+            { kind: 'window', window: 'month', pct: monthly },
+          ],
+        },
+        rows: [meter('fiveHour', fiveHour), meter('weekly', weekly), meter('monthly', monthly)],
+        fetchedAt: now,
+      };
+    };
+    const openCode = channelFixture('openCode', [0, 0, 100]);
+    const commandCode = channelFixture('commandCode', [6, 20, 55]);
+    controller.push({ version: 1, at: now, channels: [openCode, commandCode] });
+    await vi.advanceTimersByTimeAsync(500);
+
+    const capsule = document.querySelector<HTMLButtonElement>(`${ROW} #zp-usage-capsule`)!;
+    expect(capsule.querySelector('.zp-usage-capsule-pct')?.textContent).toBe('55%');
+    expect(capsule.dataset.warn).toBe('0');
+    expect(capsule.title).toContain('CommandCode');
+
+    capsule.click();
+    const panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).not.toContain('可在「设置 → 补丁 → 用量」');
+
+    const activeOpenCode = channelFixture('openCode', [85, 20, 100]);
+    controller.push({ version: 1, at: now, channels: [activeOpenCode, commandCode] });
+    expect(capsule.querySelector('.zp-usage-capsule-pct')?.textContent).toBe('100%');
+    expect(capsule.dataset.warn).toBe('1');
     controller.dispose();
   });
 });
