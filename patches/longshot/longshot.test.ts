@@ -312,10 +312,19 @@ describe('longshot renderer payload', () => {
 
     const scrolled = await harness.call('scrollTo', [1000]);
     expect((scrolled!.value as { scrollTop: number }).scrollTop).toBe(1000);
+    expect(harness.timeline.style.pointerEvents).toBe('none');
+    const blocked = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    harness.timeline.dispatchEvent(blocked);
+    expect(blocked.defaultPrevented).toBe(true);
 
     await harness.call('finish');
     expect(document.body.hasAttribute('data-zp-capture')).toBe(false);
     expect(bar()!.style.display).toBe('flex');
+    // The capture state must hand the timeline back: no leftover pointer or wheel block.
+    expect(harness.timeline.style.pointerEvents).toBe('');
+    const allowed = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    harness.timeline.dispatchEvent(allowed);
+    expect(allowed.defaultPrevented).toBe(false);
   }, 120_000);
 
   it('reports progress, cancellation and failure through the toast', async () => {
