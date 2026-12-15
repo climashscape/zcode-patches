@@ -78,7 +78,7 @@ function requireAppEvent(event: IpcEvent): void {
 export default (host: MainHost, data: MainData): void => {
   const fs = host.require<WatchableFs>('node:fs');
   const electron = host.require<MainElectron>('electron');
-  const paths = resolveToolPaths((id) => host.require(id), process.env);
+  const paths = resolveToolPaths((id) => host.require(id));
   try {
     fs.mkdirSync(paths.patchesDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(paths.logDir, { recursive: true, mode: 0o700 });

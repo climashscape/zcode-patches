@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { loadStore, toolPaths, type StoreFs, type ToolPaths } from './payload-kit/store.js';
+import { safeDirectory } from './payload-kit/paths.js';
 
 /** Directories this tool owns, honouring the same overrides as the injected runtime. */
 export interface ToolHome extends ToolPaths {
@@ -12,9 +13,9 @@ export interface ToolHome extends ToolPaths {
 export function toolHome(env: Record<string, string | undefined> = process.env): ToolHome {
   const home = homedir();
   const paths = toolPaths({
-    dataDir: env.ZCODE_DATA_DIR?.trim() || join(home, '.zcode'),
-    cacheHome: env.XDG_CACHE_HOME?.trim() || join(home, '.cache'),
-    env,
+    dataDir: safeDirectory(env.ZCODE_DATA_DIR, join(home, '.zcode'), join),
+    cacheHome: safeDirectory(env.XDG_CACHE_HOME, join(home, '.cache'), join),
+    env: { ...env, ZCODE_PATCHES_HOME: safeDirectory(env.ZCODE_PATCHES_HOME, '', join) },
     join,
   });
   return { ...paths, buildDir: join(paths.cacheDir, 'build') };

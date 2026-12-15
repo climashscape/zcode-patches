@@ -230,7 +230,7 @@ function loadIo(moduleUrl: string): Promise<Io> {
   return (async () => {
     const [fs, os, path] = await Promise.all([import('node:fs'), import('node:os'), import('node:path')]);
     const modules: Record<string, unknown> = { 'node:os': os, 'node:path': path };
-    const paths = resolveToolPaths(<T>(id: string): T => modules[id] as T, process.env);
+    const paths = resolveToolPaths(<T>(id: string): T => modules[id] as T);
     const files = fs as unknown as Fs;
     let stamp: Promise<string> | undefined;
     return {

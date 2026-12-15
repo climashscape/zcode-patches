@@ -1,18 +1,32 @@
 import { toolPaths, type ToolPaths } from './store.js';
 
+/**
+ * Accept only an absolute directory without `..` segments. Overrides come from
+ * the process environment, so anything relative or traversing falls back to the
+ * default instead of reaching the file system.
+ */
+export function safeDirectory(
+  value: string | undefined,
+  fallback: string,
+  join: (...parts: string[]) => string,
+): string {
+  const raw = value?.trim();
+  if (!raw || !raw.startsWith('/') || raw.split('/').includes('..')) return fallback;
+  return join(raw);
+}
+
 /** Resolve the data directory the way the client does: an explicit override, else `~/.zcode`. */
-export function resolveToolPaths(
-  load: <T>(id: string) => T,
-  env: Record<string, string | undefined>,
-): ToolPaths {
+export function resolveToolPaths(load: <T>(id: string) => T): ToolPaths {
   const os = load<{ homedir(): string }>('node:os');
   const path = load<{ join(...parts: string[]): string }>('node:path');
+  const join = (...parts: string[]): string => path.join(...parts);
   const home = os.homedir();
+  const env = process.env;
   return toolPaths({
-    dataDir: env.ZCODE_DATA_DIR?.trim() || path.join(home, '.zcode'),
-    cacheHome: env.XDG_CACHE_HOME?.trim() || path.join(home, '.cache'),
-    env,
-    join: (...parts) => path.join(...parts),
+    dataDir: safeDirectory(env.ZCODE_DATA_DIR, join(home, '.zcode'), join),
+    cacheHome: safeDirectory(env.XDG_CACHE_HOME, join(home, '.cache'), join),
+    env: { ...env, ZCODE_PATCHES_HOME: safeDirectory(env.ZCODE_PATCHES_HOME, '', join) },
+    join,
   });
 }
 

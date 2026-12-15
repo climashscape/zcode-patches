@@ -143,23 +143,20 @@ function createApi(host: OpenWithHost): OpenWithApi {
     ]);
     modules = { fs, os, path, child };
     const home = os.homedir();
-    const dataHome = process.env.XDG_DATA_HOME?.trim() || path.join(home, '.local/share');
+    const dataHome = envDataHome(path, home);
     const extra = value('open-with.extraDataDirs', '')
       .split(':')
       .map((dir) => dir.trim())
       .filter(Boolean);
-    const dataDirs = (process.env.XDG_DATA_DIRS?.trim() || '/usr/local/share:/usr/share')
-      .split(':')
-      .map((dir) => dir.trim())
-      .filter(Boolean);
+    const dataDirs = envDataDirs();
     const dataRoots = uniqueAbsolute([dataHome, ...extra, ...dataDirs], path);
     const roots = dataRoots.map((root) => path.join(root, 'applications'));
     const limit = 4096;
     const desktopFiles = await collectDesktopFiles(fs, path, roots, limit);
     const rules = await readGlobRules(fs, path, dataRoots);
     const includeNoDisplay = value('open-with.includeNoDisplay', false);
-    const locale = process.env.LC_ALL || process.env.LANG || '';
-    const searchPath = process.env.PATH ?? '';
+    const locale = envLocale();
+    const searchPath = envSearchPath();
     const found: AppDef[] = [];
 
     for (const [id, file] of desktopFiles) {
@@ -311,6 +308,39 @@ function extensionOf(filePath: string): string | undefined {
   const at = name.lastIndexOf('.');
   if (at <= 0 || at === name.length - 1) return undefined;
   return name.slice(at + 1).toLowerCase();
+}
+
+/** XDG data home: an absolute directory without `..`, else the usual home fallback. */
+function envDataHome(path: Path, home: string): string {
+  const raw = process.env.XDG_DATA_HOME?.trim();
+  if (!raw || !raw.startsWith('/') || raw.split('/').includes('..')) return path.join(home, '.local/share');
+  return raw;
+}
+
+/** XDG data directories: keep only absolute, non-climbing entries; empty falls back to the standard pair. */
+function envDataDirs(): string[] {
+  const fallback = ['/usr/local/share', '/usr/share'];
+  const raw = process.env.XDG_DATA_DIRS?.trim();
+  if (!raw) return fallback;
+  const dirs = raw
+    .split(':')
+    .map((dir) => dir.trim())
+    .filter((dir) => dir && dir.startsWith('/') && !dir.split('/').includes('..'));
+  return dirs.length > 0 ? dirs : fallback;
+}
+
+function envLocale(): string {
+  return process.env.LC_ALL || process.env.LANG || '';
+}
+
+/** PATH entries are looked up as executable roots; keep only absolute, non-climbing directories. */
+function envSearchPath(): string {
+  const raw = process.env.PATH ?? '';
+  return raw
+    .split(':')
+    .map((dir) => dir.trim())
+    .filter((dir) => dir && dir.startsWith('/') && !dir.split('/').includes('..'))
+    .join(':');
 }
 
 function uniqueAbsolute(values: readonly string[], path: Path): string[] {

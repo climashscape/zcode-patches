@@ -30,7 +30,7 @@ export default (host: IconHost, data: IconData): void => {
     // The name is minted at build time (`icon-fill-<hash>.png`); accept only
     // that shape so a corrupted build record cannot address another file.
     if (!/^[a-z0-9][a-z0-9.-]*\.png$/i.test(data.file) || data.file.includes('..')) return;
-    const paths = resolveToolPaths((id) => host.require(id), process.env);
+    const paths = resolveToolPaths((id) => host.require(id));
     const dir = path.join(paths.cacheDir, 'icon-fill');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const target = path.join(dir, data.file);

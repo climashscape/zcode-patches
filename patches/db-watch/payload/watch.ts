@@ -1,5 +1,6 @@
 import { flag, value } from '../../../src/payload-kit/flags.js';
 import { fileLog, type LogFs, type LogSink } from '../../../src/payload-kit/log.js';
+import { resolveToolPaths } from '../../../src/payload-kit/paths.js';
 
 import type * as FsModule from 'node:fs';
 import type * as OsModule from 'node:os';
@@ -313,10 +314,8 @@ async function boot(): Promise<void> {
 
 function createLog(fs: Fs, os: Os, path: Path): LogSink {
   if (!value('db-watch.log', true)) return () => undefined;
-  const cacheHome =
-    process.env.ZCODE_PATCHES_HOME?.trim() ||
-    path.join(process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache'), 'zcode-patches');
-  const logDir = path.join(cacheHome, 'logs');
+  const load = <T>(id: string): T => (id === 'node:os' ? os : id === 'node:path' ? path : undefined) as T;
+  const logDir = resolveToolPaths(load).logDir;
   try {
     fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
   } catch {

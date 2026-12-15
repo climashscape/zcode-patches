@@ -22,7 +22,7 @@ export default async (_host: unknown, data: HostData): Promise<void> => {
   const [fs, os, path] = await Promise.all([import('node:fs'), import('node:os'), import('node:path')]);
   const files = fs as unknown as HostFs;
   const modules: Record<string, unknown> = { 'node:os': os, 'node:path': path };
-  const paths: ToolPaths = resolveToolPaths(<T>(id: string): T => modules[id] as T, process.env);
+  const paths: ToolPaths = resolveToolPaths(<T>(id: string): T => modules[id] as T);
   const stateOf = (store: LoadedStore) =>
     computeState(store.settings.units, store.settings.values, data.catalog);
   const runtime = installRuntime(data.version, data.catalog, stateOf(loadStore(files, paths)));

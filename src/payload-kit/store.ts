@@ -47,7 +47,11 @@ export function toolPaths(home: {
   env: Record<string, string | undefined>;
   join: (...parts: string[]) => string;
 }): ToolPaths {
-  const override = home.env.ZCODE_PATCHES_HOME?.trim();
+  const overrideRaw = home.env.ZCODE_PATCHES_HOME?.trim();
+  const override =
+    overrideRaw && overrideRaw.startsWith('/') && !overrideRaw.split('/').includes('..')
+      ? overrideRaw
+      : undefined;
   const cacheDir = override || home.join(home.cacheHome, 'zcode-patches');
   const patchesDir = home.join(home.dataDir, 'zcode-patches');
   return {

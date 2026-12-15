@@ -15,7 +15,11 @@ import { loadPayloads } from './payloads.js';
  * `describe` for tests that build against the real client installed on this
  * machine. Skipped unless `ZCODE_PATCHES_REAL=1`, so CI needs no installer.
  */
-export const real = process.env.ZCODE_PATCHES_REAL === '1' ? describe : describe.skip;
+function realMode(): boolean {
+  return process.env.ZCODE_PATCHES_REAL === '1';
+}
+
+export const real = realMode() ? describe : describe.skip;
 
 /** Where the official archive of the installed client is, for assertions that name it. */
 export function realClient(): { resourcesDir: string; archivePath: string } {
