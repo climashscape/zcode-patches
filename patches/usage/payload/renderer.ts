@@ -462,13 +462,19 @@ export default (): UsageRendererController => {
   function channelSection(channel: ChannelSnapshot): HTMLElement {
     const section = div('zp-usage-chan');
     section.dataset.channel = channel.id;
+    // Local usage is always expanded and listed first; only the subscription
+    // channels use the persisted collapse/expand disclosure state.
+    const collapsible = channel.id !== 'local';
     const map = readOpenMap();
-    const expanded = map[channel.id] === true;
+    const expanded = !collapsible || map[channel.id] === true;
     if (expanded) section.classList.add('zp-usage-chan-open');
 
-    const header = element('button', 'zp-usage-chan-hd');
-    header.type = 'button';
-    header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const button = collapsible ? element('button', 'zp-usage-chan-hd') : null;
+    const header: HTMLElement = button ?? div('zp-usage-chan-hd zp-usage-chan-static');
+    if (button) {
+      button.type = 'button';
+      button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
     const line = div('zp-usage-chan-line');
     line.append(span('zp-usage-chan-name', strings.channel[channel.id]));
     line.append(span('zp-usage-spacer'));
@@ -484,31 +490,35 @@ export default (): UsageRendererController => {
     if (tailAt && tailWord && tailAt > Date.now()) {
       line.append(span('zp-usage-tail', resetText(tailAt, tailWord, strings, locale)));
     }
-    line.append(span('zp-usage-chevron'), iconChevron());
+    if (collapsible) line.append(span('zp-usage-chevron'), iconChevron());
     header.append(line);
 
-    const mini = div('zp-usage-mini');
-    mini.append(segmentBar(channel.mini?.pct ?? 0, channel.state === 'warn', 12, 'zp-usage-mini-bar'));
-    let miniText: string;
-    if (channel.state === 'unconfigured') miniText = strings.unconfigured;
-    else if (channel.state === 'error') miniText = errorText(channel);
-    else if (channel.mini && channel.mini.parts.length > 0) {
-      miniText = channel.mini.parts.map((part) => formatValue(part, strings, locale)).join(' · ');
-    } else miniText = stateText(channel);
-    const textNode = span('zp-usage-mini-text', miniText);
-    textNode.title = miniText;
-    mini.append(textNode);
-    header.append(mini);
+    if (collapsible) {
+      const mini = div('zp-usage-mini');
+      mini.append(segmentBar(channel.mini?.pct ?? 0, channel.state === 'warn', 12, 'zp-usage-mini-bar'));
+      let miniText: string;
+      if (channel.state === 'unconfigured') miniText = strings.unconfigured;
+      else if (channel.state === 'error') miniText = errorText(channel);
+      else if (channel.mini && channel.mini.parts.length > 0) {
+        miniText = channel.mini.parts.map((part) => formatValue(part, strings, locale)).join(' · ');
+      } else miniText = stateText(channel);
+      const textNode = span('zp-usage-mini-text', miniText);
+      textNode.title = miniText;
+      mini.append(textNode);
+      header.append(mini);
 
-    header.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const next = !section.classList.contains('zp-usage-chan-open');
-      section.classList.toggle('zp-usage-chan-open', next);
-      header.setAttribute('aria-expanded', next ? 'true' : 'false');
-      const current = readOpenMap();
-      current[channel.id] = next;
-      writeOpenMap(current);
-    });
+      if (button) {
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const next = !section.classList.contains('zp-usage-chan-open');
+          section.classList.toggle('zp-usage-chan-open', next);
+          button.setAttribute('aria-expanded', next ? 'true' : 'false');
+          const current = readOpenMap();
+          current[channel.id] = next;
+          writeOpenMap(current);
+        });
+      }
+    }
     section.append(header);
 
     const body = div('zp-usage-body');

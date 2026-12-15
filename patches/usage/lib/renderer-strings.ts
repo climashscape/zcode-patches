@@ -33,9 +33,9 @@ const ZH: RendererStrings = {
     commandCode: 'CommandCode',
   },
   configure: {
-    startPlan: '在「设置 → 补丁 → 用量」填写 Start Plan Token。',
+    startPlan: '未读取到本机 ZCode 凭据，请确认 ZCode 已登录。',
     openCode: '在「设置 → 补丁 → 用量」填写 OpenCode 控制台 Cookie（含 __Host-console_session 与 auth）。',
-    local: '在「设置 → 补丁 → 用量」填写 VibeCafe API Key。',
+    local: '未读取到 VibeCafe 配置（~/.vibe-usage/config.json）。',
     commandCode: '在「设置 → 补丁 → 用量」填写 CommandCode 会话 Token 或整段 Cookie。',
   },
   loading: '正在获取…',
@@ -89,9 +89,9 @@ const EN: RendererStrings = {
     commandCode: 'CommandCode',
   },
   configure: {
-    startPlan: 'Enter a Start Plan token under Settings → Patches → Usage.',
+    startPlan: 'Local ZCode credentials were not found; make sure ZCode is signed in.',
     openCode: 'Enter the OpenCode console cookie (it must include __Host-console_session and auth).',
-    local: 'Enter a VibeCafe API key under Settings → Patches → Usage.',
+    local: 'VibeCafe config (~/.vibe-usage/config.json) was not found.',
     commandCode: 'Enter the CommandCode session token or the whole cookie header.',
   },
   loading: 'Fetching…',

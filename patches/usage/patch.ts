@@ -38,8 +38,8 @@ export const usage: PatchUnit = {
   id: 'usage',
   title: { zh: '渠道用量面板', en: 'Channel usage panel' },
   description: {
-    zh: '在输入栏上方（或右下角）显示 Start Plan、OpenCode Go、本机用量与 CommandCode 的用量和配额。凭据在「设置 → 补丁 → 用量」中自行填写，只保存在本机并由主进程读取。',
-    en: 'Shows usage and quotas for Start Plan, OpenCode Go, local usage and CommandCode above the composer (or in the bottom-right corner). Credentials are entered under Settings → Patches → Usage, stored locally and read only by the main process.',
+    zh: '在输入栏上方（或右下角）显示 Start Plan、OpenCode Go、本机用量与 CommandCode 的用量和配额。Start Plan 与本机用量自动读取本机凭据，OpenCode Go 与 CommandCode 在「设置 → 补丁 → 用量」中填写；凭据只保存在本机并由主进程读取。',
+    en: 'Shows usage and quotas for Start Plan, OpenCode Go, local usage and CommandCode above the composer (or in the bottom-right corner). Start Plan and local usage read local credentials by themselves; OpenCode Go and CommandCode are entered under Settings → Patches → Usage, stored locally and read only by the main process.',
   },
   targets: [MAIN, RENDERER_JS, RENDERER_CSS],
   defaultEnabled: true,

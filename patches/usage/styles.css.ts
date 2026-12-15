@@ -101,7 +101,7 @@ export default `
   gap: 4px;
   width: 100%;
   margin: 0;
-  padding: 3px 4px 3px 2px;
+  padding: 3px 0;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -111,6 +111,8 @@ export default `
   cursor: pointer;
 }
 #zp-usage-panel .zp-usage-chan-hd:hover { background: var(--color-menu-hover, var(--color-surface-hover)); }
+#zp-usage-panel .zp-usage-chan-hd.zp-usage-chan-static { cursor: default; }
+#zp-usage-panel .zp-usage-chan-hd.zp-usage-chan-static:hover { background: none; }
 #zp-usage-panel .zp-usage-chan-line {
   display: flex;
   align-items: center;
