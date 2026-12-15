@@ -52,7 +52,7 @@ export const startupCache: PatchUnit = {
   targets: [HOST],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   settings: STARTUP_CACHE_SETTINGS,
   apply(ctx: PatchContext): void {
     const host = resolveTargets(ctx.archive)[HOST];

@@ -59,7 +59,11 @@ real('picker unit on the installed client', () => {
       expect(renderer![1]).toContain('zcFlat.length===0');
       expect(renderer![1]).toContain('skill:');
       expect(renderer![1]).toContain('command:');
-      expect(build.entries.has('/out/renderer/assets/styles-BEahjHZQ.css')).toBe(true);
+      expect(
+        [...build.entries.keys()].some((entry) =>
+          /^\/out\/renderer\/assets\/styles-[\w-]+\.css$/.test(entry),
+        ),
+      ).toBe(true);
     } finally {
       if (previous === undefined) delete process.env.ZCODE_PICKER_DB;
       else process.env.ZCODE_PICKER_DB = previous;

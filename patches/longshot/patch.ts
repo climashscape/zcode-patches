@@ -186,7 +186,7 @@ export const longshot: PatchUnit = {
   targets: [MAIN, PRELOAD, RENDERER_JS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   settings: SETTINGS,
   apply(ctx: PatchContext): void {
     ctx.appendCss(styles);

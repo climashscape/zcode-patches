@@ -37,7 +37,7 @@ export const runtime: PatchUnit = {
   },
   targets: [MAIN, HOST, PRELOAD, RENDERER_JS],
   defaultEnabled: true,
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const main = targets[MAIN];

@@ -44,7 +44,7 @@ export const usage: PatchUnit = {
   targets: [MAIN, RENDERER_JS, RENDERER_CSS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   settings: USAGE_SETTINGS,
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);

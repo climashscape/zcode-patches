@@ -113,7 +113,7 @@ const BOARD_STATE =
 const FLAT_SUGGESTIONS =
   /(?<flat>[\w$]+)=\(0,[\w$]+\.useMemo\)\(\(\)=>\[\.\.\.(?<commands>[\w$]+),\.\.\.(?<skills>[\w$]+),\.\.\.(?<agents>[\w$]+)\],\[\k<commands>,\k<skills>,\k<agents>\]\),/;
 const DEFAULT_SELECTION =
-  /(?<set>[\w$]+)\(yen\((?<list>[\w$]+),(?<query>[\w$]+)\?\.query\?\?null\)\)\},\[(?<scope>[\w$]+),(?<query2>[\w$]+)\?\.query,(?<list2>[\w$]+)\]\)/;
+  /(?<set>[\w$]+)\((?<filter>[\w$]+)\((?<list>[\w$]+),(?<query>[\w$]+)\?\.query\?\?null\)\)\},\[(?<scope>[\w$]+),(?<query2>[\w$]+)\?\.query,(?<list2>[\w$]+)\]\)/;
 const SELECTION_CLAMP =
   /(?<set>[\w$]+)\((?<updater>[\w$]+)=>(?<list>[\w$]+)\.length===0\?0:Math\.min\(\k<updater>,\k<list>\.length-1\)\)\},\[\k<list>\.length\]\)/;
 const SELECT_CALLBACK =
@@ -180,7 +180,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
     targets: [RENDERER_JS, RENDERER_CSS],
     defaultEnabled: true,
     requires: ['runtime'],
-    compat: ['4.2.0'],
+    compat: ['4.2.0', '4.2.1'],
     settings: SETTINGS,
     apply(ctx: PatchContext): void {
       const entry = ctx.findEntry(RENDERER_JS_ENTRY);
@@ -474,7 +474,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       ctx.replace(
         entry,
         selection,
-        `${selection.groups.set}(yen(zcFlat,${selection.groups.query}?.query??null))},[${selection.groups.scope},${selection.groups.query}?.query,zcFlat])`,
+        `${selection.groups.set}(${selection.groups.filter}(zcFlat,${selection.groups.query}?.query??null))},[${selection.groups.scope},${selection.groups.query}?.query,zcFlat])`,
         'picker default selection',
       );
 

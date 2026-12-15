@@ -18,7 +18,7 @@ export const patchSettings: PatchUnit = {
   },
   targets: [RENDERER_JS],
   defaultEnabled: true,
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   requires: ['runtime'],
   apply(ctx) {
     const renderer = resolveTargets(ctx.archive);

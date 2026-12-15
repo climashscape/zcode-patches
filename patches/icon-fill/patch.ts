@@ -65,7 +65,7 @@ export const iconFill: PatchUnit = {
   targets: [MAIN],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   settings: SETTINGS,
   apply(ctx: PatchContext): void {
     const main = resolveTargets(ctx.archive)[MAIN];

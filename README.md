@@ -8,7 +8,7 @@ A patch queue for the ZCode desktop app on Linux. It builds a patched `app.asar`
 
 Every patch is a separate unit with its own runtime switch and settings. The switches and settings live in a **Patches** section added to the app's own settings page; no other configuration file has to be edited by hand.
 
-> Status: experimental. The units are verified against ZCode `4.2.0`; a client update normally needs new anchors before a build succeeds.
+> Status: experimental. The units are verified against ZCode `4.2.1`; a client update normally needs new anchors before a build succeeds.
 
 Source: <https://github.com/climashscape/zcode-patches>
 

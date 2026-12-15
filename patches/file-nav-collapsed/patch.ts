@@ -36,7 +36,7 @@ export const fileNavCollapsed: PatchUnit = {
   },
   targets: [RENDERER_JS, RENDERER_CSS],
   defaultEnabled: true,
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const entry = targets[RENDERER_JS];
