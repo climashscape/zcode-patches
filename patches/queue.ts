@@ -1,4 +1,5 @@
 import type { PatchUnit } from '../src/engine/unit.js';
+import { conversationWindow } from './conversation-window/patch.js';
 import { customCss } from './custom-css/patch.js';
 import { dbWatch } from './db-watch/patch.js';
 import { diffWrap } from './diff-wrap/patch.js';
@@ -45,5 +46,6 @@ export const QUEUE: PatchUnit[] = [
   picker,
   markdownObsidian,
   iconFill,
+  conversationWindow,
   customCss,
 ];

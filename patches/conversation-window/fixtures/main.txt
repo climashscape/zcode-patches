@@ -1,0 +1,31 @@
+import{createRequire as gB}from"node:module";import{dirname as pD,join as pJ}from"node:path";
+var i=function(x,y){return x};
+var e={getAllWindows:function(){return []}},na={ownsWindow:function(){return false}},cu=null,fi=new Set();
+function Ge(){return e.getAllWindows().filter(e=>!e.isDestroyed()&&!na.ownsWindow(e))}i(Ge,"getApplicationWindowsExcludingCuaIndicator");function gi(){return Ge().filter(e=>e!==cu&&!fi.has(e))}i(gi,"getMainApplicationWindows");
+var qP=function(o){return{ensurePrimaryWindow:function(){}}};
+var tn=qP({listWindows:Ge,createWindow:i(e=>{v8(e)},"createWindow"),logger:v});
+function Fd(){let e=Ge()[0];e&&(e.isMinimized()&&e.restore(),e.isVisible()||e.show(),e.focus())}i(Fd,"focusForceUpdateGateWindow");
+var Q={isReady:function(){return true}},Pd=null,r=null;
+Q.isReady()&&Ge().length===0&&tn.ensurePrimaryWindow("open-file");
+if(r&&Ge().length===0){Pd={}}
+var appRoute={resolveApplicationWindow:i(()=>Ge()[0]??null,"resolveApplicationWindow"),resolveApplicationWindow:l?.resolveApplicationWindow??(()=>Ge()[0]??null)};
+var startup=function(){let u=Ge()[0];u&&$M(u.webContents,v),Cx({locale:pe,logger:v,parentWindow:Ge()[0]??null,icon:Sh})};
+var s=null;
+function second(){if(s)return;let a=Ge()[0];a&&(a.isMinimized()&&a.restore(),a.isVisible()||a.show(),a.focus())}
+var rn="icon.png",FL="preload.cjs",v={info:function(){},warn:function(){}},Wr={current:false},Oz="device",yt=new Map(),Rh={registerHost:function(){},updateHostWorkspaceKeys:function(){}},Wc={disposeWindow:function(){return Promise.resolve()}},Ad=new Map(),Ah=new Map(),Hf=function(){},ES=function(){},IS=function(){},$M=function(){},Cx=function(){},pe="zh-CN",Sh={},Xe={ServicePort:"service-port"},R=[];
+var x={id:1},o={id:1};
+function tv(l){return{databaseStartupId:"x"}}i(tv,"getDatabaseStartupPortPayload");i(Hf,"disposeHostProcess");
+function bootProps(e){return{bootstrap:{restoreSession:e.restoreSession,initialWorkspacePath:e.initialWorkspacePath,initialWorkspacePurpose:e.initialWorkspacePurpose,unavailableWorkspacePath:e.unavailableWorkspacePath}}}
+function Nl(q){let u={restoreSession:q?.restoreSession==null?void 0:String(q.restoreSession),supportsSettings:q?.supportsSettings==null?void 0:String(q.supportsSettings),initialWorkspacePath:q?.initialWorkspacePath,initialWorkspacePurpose:q?.initialWorkspacePurpose,unavailableWorkspacePath:q?.unavailableWorkspacePath,windowKind:"main"};return u}
+function syncTabs(e){let s={id:1},o={data:[]};e.windowWorkspaceMap.set(s.id,new Set(o.data)),e.syncTaskRealtimeWorkspaceKeys(s.id,o.data)}
+function zx(e){
+  let t={id:1,webContents:{id:1,postMessage:function(){},send:function(){},isDestroyed:function(){return false}},isDestroyed:function(){return false},on:function(){},setTitle:function(){},center:function(){}};
+  let o=t.webContents.id,n=t.id;ES(o);let s=0,a=null;
+  let r="main";
+  let l=e.windowHostProcessMap.get(o);if(l&&l.pid!==void 0)try{let S=tv(l);t.webContents.postMessage(Xe.ServicePort,S,[R])}catch{}
+  t.on("closed",()=>{IS(o),a?.(),a=null,void 0});
+  let out={bootstrap:{restoreSession:e.bootstrap?.restoreSession??!0,supportsSettings:e.bootstrap?.supportsSettings??!0,initialWorkspacePath:e.bootstrap?.initialWorkspacePath,initialWorkspacePurpose:e.bootstrap?.initialWorkspacePurpose,unavailableWorkspacePath:e.bootstrap?.unavailableWorkspacePath}};
+  return out;
+}i(zx,"createWindow");
+function v8(e={}){let o={id:1};let r=zx({iconPath:rn,preloadPath:FL,logger:v,forceQuitRef:Wr,handleBeforeClose:i((o,n)=>qx({platform:process.platform,forceQuit:Wr.current,isLastWindow:gi().length===1,label:n}),"handleBeforeClose"),windowHostProcessMap:yt,onHostProcessReady:i(o=>{},"onHostProcessReady"),spawnHostProcess:i((o,n,s)=>nx(o,n,s),"spawnHostProcess"),deviceMid:Oz,remoteAssets:[],workspaceKeys:Ad.get(o.id),webRemoteControlManager:Wc,disposeRemoteWorkspaceSessionsForWindow:function(){},taskRealtimeBus:Rh,windowHostProcessMap:yt,onHostId:i(H=>{Ah.set(x.id,H)},"onHostId")});return r}
+function qx(e){return false}

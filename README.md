@@ -62,27 +62,28 @@ Every command accepts `--json`, and `--help` explains its options.
 
 ## What the queue contains
 
-| Unit                   | What it does                                                                                                                                                |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime`              | Per-unit switches, the settings store, and the channel between the settings page and the processes.                                                         |
-| `patch-settings`       | The **Patches** section inside the app's own settings page.                                                                                                 |
-| `open-with`            | "Open with another application", from applications detected on this machine at runtime.                                                                     |
-| `db-watch`             | Re-read the session list within milliseconds after another program writes the database.                                                                     |
-| `startup-cache`        | Serve the first workspace presentation and client scenes from a local copy once per process.                                                                |
-| `open-probe`           | Start a conversation before the account-provider barrier and log where the time goes.                                                                       |
-| `sidebar-appearance`   | Sidebar alignment and spacing, with pixel offsets as settings.                                                                                              |
-| `usage`                | A usage panel for the configured channels; Start Plan and local usage read local credentials, OpenCode Go and CommandCode are entered in the settings page. |
-| `longshot`             | Export a conversation as one long screenshot, to a file or the clipboard.                                                                                   |
-| `tool-groups-expanded` | Consecutive tool calls start expanded.                                                                                                                      |
-| `file-nav-collapsed`   | The file tree starts collapsed, with the preview taking the width.                                                                                          |
-| `pinned-first`         | Pinned sessions form their own group at the top.                                                                                                            |
-| `links-in-app`         | Left-clicked links open in the app instead of the system browser.                                                                                           |
-| `idle-particles`       | Pause the particle animation while the window is hidden.                                                                                                    |
-| `diff-wrap`            | Follow the built-in "wrap long lines" setting in the full diff view.                                                                                        |
-| `picker`               | Card rail, board bar, multi-select and frequency ordering in the `@` / `/` picker.                                                                          |
-| `markdown-obsidian`    | Obsidian-style embeds and media in rendered markdown.                                                                                                       |
-| `icon-fill`            | A full-frame window and tray icon, generated at build time from the official one.                                                                           |
-| `custom-css`           | A small stylesheet from the settings page, applied live. Off by default, experimental.                                                                      |
+| Unit                   | What it does                                                                                                                                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime`              | Per-unit switches, the settings store, and the channel between the settings page and the processes.                                                                                                                     |
+| `patch-settings`       | The **Patches** section inside the app's own settings page.                                                                                                                                                             |
+| `open-with`            | "Open with another application", from applications detected on this machine at runtime.                                                                                                                                 |
+| `db-watch`             | Re-read the session list within milliseconds after another program writes the database.                                                                                                                                 |
+| `startup-cache`        | Serve the first workspace presentation and client scenes from a local copy once per process.                                                                                                                            |
+| `open-probe`           | Start a conversation before the account-provider barrier and log where the time goes.                                                                                                                                   |
+| `sidebar-appearance`   | Sidebar alignment and spacing, with pixel offsets as settings.                                                                                                                                                          |
+| `usage`                | A usage panel for the configured channels; Start Plan and local usage read local credentials, OpenCode Go and CommandCode are entered in the settings page.                                                             |
+| `longshot`             | Export a conversation as one long screenshot, to a file or the clipboard.                                                                                                                                               |
+| `tool-groups-expanded` | Consecutive tool calls start expanded.                                                                                                                                                                                  |
+| `file-nav-collapsed`   | The file tree starts collapsed, with the preview taking the width.                                                                                                                                                      |
+| `pinned-first`         | Pinned sessions form their own group at the top.                                                                                                                                                                        |
+| `links-in-app`         | Left-clicked links open in the app instead of the system browser.                                                                                                                                                       |
+| `idle-particles`       | Pause the particle animation while the window is hidden.                                                                                                                                                                |
+| `diff-wrap`            | Follow the built-in "wrap long lines" setting in the full diff view.                                                                                                                                                    |
+| `picker`               | Card rail, board bar, multi-select and frequency ordering in the `@` / `/` picker.                                                                                                                                      |
+| `markdown-obsidian`    | Obsidian-style embeds and media in rendered markdown.                                                                                                                                                                   |
+| `icon-fill`            | A full-frame window and tray icon, generated at build time from the official one.                                                                                                                                       |
+| `conversation-window`  | Drag a local conversation out of the task list (or use its row menu) to keep it in a small top-level window while the main window keeps its task list and a detached full-view placeholder; recall or close to restore. |
+| `custom-css`           | A small stylesheet from the settings page, applied live. Off by default, experimental.                                                                                                                                  |
 
 `zcode-patches list` shows the same information from the installed version, plus each unit's targets and dependencies.
 

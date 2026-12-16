@@ -1,0 +1,38 @@
+var keepElement=Element;
+var Q={useState:function(v){return [v,function(){}]},useRef:function(v){return{current:v}},useEffect:function(){},useCallback:function(f){return f},useMemo:function(f){return f()}};
+var $={jsx:function(){return{}},jsxs:function(){return{}}};
+var Kzt={},UE="default",HE={},WE=new Map(),a6e=function(a,b){return b},L4e=function(x){return x},KE=function(e){return e},qE=function(){},Hl=function(){},wH=function(){},Mze="side-pane-full-view-conversation-tab",gBt="__side-pane-full-view-conversation__",qe="__side-pane-other__";
+var Ce=null,Xe=function(){},Xn=null,Yn=null,I="",R="",De=null,sn=false;
+var is={getState:function(){return{getWorkspaceState:function(){return{}}}}},N7=function(x){return{x}},K={getState:function(){return{activateTabByPath:function(){},addTab:function(){}}}};
+var peekFull=function(){return null},saveFull=function(){};
+function bK({workspacePath:e,workspaceIdentity:t,taskId:n}){let r=t?.trim()||e;return r.trim()?r:null}
+function readMemory(e){if(!e)return HE;let t=WE.get(e);return t?a6e(e,{...HE,...t,sidePaneState:L4e(t.sidePaneState),sidePaneCollapsedByOwner:{...HE.sidePaneCollapsedByOwner,...t.sidePaneCollapsedByOwner},sidePaneFullViewByOwner:{...t.sidePaneFullViewByOwner}}):HE}
+function getCol(e,t){return e.sidePaneCollapsedByOwner[t??UE]}
+function saveCol(e,t,n){if(!e)return;let r=KE(e),i=t??UE;qE(e,{isSidePaneCollapsed:n,sidePaneCollapsedByOwner:{...r.sidePaneCollapsedByOwner,[i]:n}})}
+function saveMem(t,e){return saveFull(t.memoryKey,t.ownerId,e)}
+function yBt({workspacePath:e,workspaceIdentity:t,ownerId:n,isSidePaneOpen:r,enabled:i}){let a=bK({workspacePath:e,workspaceIdentity:t,taskId:n}),o=(0,Q.useState)(()=>({scope:o,value:peekFull(a,n)})),l=null;let p=i&&r,m=p?l:null,h=(0,Q.useRef)(p);h.current=p;let u={current:{stored:null}},d=function(x){};let g=(0,Q.useCallback)(()=>{!h.current||u.current.stored||d(Kzt)},[d]),_=(0,Q.useCallback)(()=>{u.current.stored&&d(null)},[d]),v=(0,Q.useCallback)(()=>{u.current.stored?d(null):h.current&&d(Kzt)},[d]),y=(0,Q.useCallback)(e=>{let t=u.current.stored;t&&t.surface!==e&&d({...t,surface:e})},[d]),b=(0,Q.useCallback)(e=>{let t=u.current.stored;t&&t.floating!==e&&d({...t,floating:e})},[d]);return{p,m,g,_,v,y,b,o}}
+function cTab({title:e,isActive:t}){return(0,$.jsx)(wH,{value:gBt,asChild:!0,children:(0,$.jsxs)(`div`,{title:e,"data-testid":Mze,"data-active":t?``:void 0,"data-state":t?`active`:`inactive`,children:[(0,$.jsx)(Hl,{className:`size-4 shrink-0`,"aria-hidden":`true`}),(0,$.jsx)(`span`,{className:`-mr-2 min-w-0 overflow-hidden whitespace-nowrap pr-6 [mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)]`,children:e})]})})}
+var tvp={value:Ce?.surface===`conversation`?gBt:qe,onValueChange:e=>{if(Ce&&e===`__side-pane-full-view-conversation__`){Ce.onSelectSurface(`conversation`);return}Xe(e)},};
+function renderTab(){return Ce?(0,$.jsx)(`div`,{className:`flex h-full shrink-0 items-center pr-1`,children:(0,$.jsx)(cTab,{title:Ce.conversationTitle,isActive:Ce.surface===`conversation`})}):null}
+function convHost(e,l){return(0,$.jsx)(`div`,{ref:l,"data-testid":Nze,"data-side-pane-full-view-host":e,children:null})}
+let Qn=Xn?Xn.surface===`conversation`?`conversation`:`floating`:`normal`;
+function paneProps(n,ye){let {isVisible:hr}=w7n({open:n===`chat`&&ye,});return hr}
+function pv(z,n,ye,t,hr){return{isVisible:z&&n===`chat`&&ye&&(t.mobileOverlay||hr)}}
+function fvp(t,Yn,Xn,Zn,fe,cr,Pi){return{fullViewToggle:!t.mobileOverlay&&Yn?{active:Zn,onToggle:Yn.toggle,shortcutLabel:fe}:void 0,fullView:!t.mobileOverlay&&Xn&&Yn?{surface:Xn.surface,conversationTitle:cr,leadingInsetClassName:Pi,onSelectSurface:Yn.setSurface}:null,}}
+function appCall(O,ue,he,Mn,xe){let An=!xe;return yBt({workspacePath:O,workspaceIdentity:ue,ownerId:he,isSidePaneOpen:An,enabled:Mn})}
+function navHook(){
+ let h=(0,Q.useCallback)((t,n,r,o)=>{let s=is.getState().getWorkspaceState(t,r);if(!N7({workspacePath:t,workspaceIdentity:r,activateTabByPath:i,addLocalWorkspaceTab:e=>{l.getState().addTab(e)}}).accepted){lc(e.formatMessage({id:`automations.runs.openSessionFailed`}));return}let h=r;u(t,n,h),a?.();return s},[i,e,a,c,l,u]);
+ let ni=(0,Q.useCallback)((e,t,n,r,i)=>{if(!sn){let a=N7({workspacePath:e,workspaceIdentity:n,activateTabByPath:K.getState().activateTabByPath,addLocalWorkspaceTab:e=>{K.getState().addTab(e)}});return a}typeof i==`number`?h(e,t,n,i):h(e,t,n)},[h,sn]);
+ return{handleSelectTask:h,handleOpenAutomations:null}
+}
+function row(e,n,t,te,o,k,M,F,Te){
+  let I=!k&&M&&!F,next=1;
+  return{"data-task-item-key":Te,"data-mobile-active-task":o?`true`:void 0,"data-archive-confirming-task-id":null}
+}
+function grow(e,r,M,we,a,RVe){return{"data-grouped-task-key":we,"data-testid":YC(RVe,e.taskId),"data-task-item-key":we,"data-mobile-active-task":a?`true`:void 0,}}
+var unreadHolder={},unreadK=e=>{if(unreadT)return;let r=e.address,a=JSON.stringify([r.workspaceIdentity?.trim()||r.workspacePath,r.taskId]),o=l.current.get(a);return o};
+var RE=function(tabs){return tabs||[]},r="";
+function sidePaneStateHost(){
+  let ie={current:!0},re={current:{}},ne={current:null},C=null,qE=function(){},O=function(){},ae=function(){},z={current:""},R={current:null},m={current:{}},oe=(0,Q.useCallback)(()=>({workspaceKey:z.current,ownerTaskId:R.current,...m.current}),[]),se=(0,Q.useCallback)(e=>{if(!ie.current)return re.current.sidePaneState;let t=e(re.current.sidePaneState);return RE(t?.tabs??[],oe()).length===0&&ae(!0),re.current={...re.current,sidePaneState:t},qE(ne.current,re.current),O(t),t},[oe]),ce=(0,Q.useCallback)(e=>{se(t=>t)},[se,oe,r]);(0,Q.useEffect)(()=>{let e=ne.current;if(e===C)return;},[se,C]);
+  return{se,oe,ce};
+}
