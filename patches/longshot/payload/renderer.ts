@@ -126,6 +126,9 @@ export function startLongshot(bridge: LongshotBridge, runtime: Pick<RuntimeApi, 
         return null;
       case 'done':
         if (typeof first === 'string') toast.done(first);
+        // A finished export needs no outer range left marked; failures and
+        // canceled save dialogs keep the toolbar for a retry.
+        selection.exit();
         return null;
       case 'fail':
         if (typeof first === 'string') toast.fail(first);

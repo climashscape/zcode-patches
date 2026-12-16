@@ -220,11 +220,11 @@ describe('longshot build', () => {
     expect(css).toContain(
       'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-button]',
     );
-    expect(css).toContain(
-      'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-longshot-bar',
+    expect(css).toMatch(
+      /html:not\(\[data-zp-off~="longshot"\]\)\[data-zp-conversation-window\] #zp-longshot-bar\{\s*top: 48px;/,
     );
-    expect(css).toContain(
-      'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-longshot-toast',
+    expect(css).toMatch(
+      /html:not\(\[data-zp-off~="longshot"\]\)\[data-zp-conversation-window\] #zp-longshot-toast\{\s*top: 4px;\s*z-index: 2147483647;/,
     );
     const renderer = result.files.get(RENDERER_JS)!;
     expect(renderer).toContain(`/*${MARKER}:begin*/`);
@@ -376,6 +376,40 @@ describe('longshot renderer payload', () => {
     const allowed = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
     harness.timeline.dispatchEvent(allowed);
     expect(allowed.defaultPrevented).toBe(false);
+  }, 120_000);
+
+  it('closes the range toolbar and overlay after a successful export', async () => {
+    const harness = mount();
+    click(headerButton());
+    click(barButton('start'));
+    click(barButton('end'));
+    await frames();
+    expect((await harness.call('prepare', ['range']))?.ok).toBe(true);
+    expect(document.body.getAttribute('data-zp-capture')).toBe('true');
+
+    await harness.call('done', ['Saved shot.png']);
+    await once(() => bar() === null, 'range toolbar removed');
+    expect(document.getElementById('zp-longshot-sel-layer')).toBeNull();
+    await harness.call('finish');
+    expect(bar()).toBeNull();
+    expect(document.getElementById('zp-longshot-sel-layer')).toBeNull();
+    expect(document.body.hasAttribute('data-zp-capture')).toBe(false);
+    expect(toastText()).toBe('Saved shot.png');
+  }, 120_000);
+
+  it('keeps the range toolbar when an export fails', async () => {
+    const harness = mount();
+    click(headerButton());
+    click(barButton('start'));
+    click(barButton('end'));
+    await frames();
+    expect((await harness.call('prepare', ['range']))?.ok).toBe(true);
+
+    await harness.call('fail', ['导出失败：导出中断']);
+    await frames();
+    await harness.call('finish');
+    expect(bar()).not.toBeNull();
+    expect(document.getElementById('zp-longshot-sel-layer')).not.toBeNull();
   }, 120_000);
 
   it('reports progress, cancellation and failure through the toast', async () => {

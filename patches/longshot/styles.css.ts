@@ -26,8 +26,9 @@ export default `
 }
 
 /* Detached conversation window: the workspace header is hidden there, so the
-   button lives in the small window's own titlebar; the toolbar and toast must
-   clear that titlebar. */
+   button lives in the small window's own titlebar. The toolbar sits below that
+   titlebar; the toast stays inside the titlebar band, above the area the
+   export captures (the conversation frame below it). */
 html[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-button] {
   width: 28px;
   height: 28px;
@@ -38,9 +39,12 @@ html[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-bu
   background: var(--color-surface-hover, rgba(127, 127, 127, 0.14));
   color: var(--color-foreground, #e6e6e6);
 }
-html[data-zp-conversation-window] #zp-longshot-bar,
-html[data-zp-conversation-window] #zp-longshot-toast {
+html[data-zp-conversation-window] #zp-longshot-bar {
   top: 48px;
+}
+html[data-zp-conversation-window] #zp-longshot-toast {
+  top: 4px;
+  z-index: 2147483647;
 }
 
 #zp-longshot-bar {
