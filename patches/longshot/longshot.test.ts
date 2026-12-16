@@ -69,6 +69,20 @@ const PAGE = `
   </div>
 </section>`;
 
+/** Detached conversation window: no workspace header, only its own titlebar. */
+const SMALL_PAGE = `
+<div id="zp-conversation-titlebar">
+  <div class="zp-detached-title">Design notes</div>
+  <button data-zp-titlebar-pin="" type="button">pin</button>
+  <button data-zp-titlebar-close="" type="button">close</button>
+</div>
+<section data-workspace-conversation-frame="true">
+  <div data-testid="v4-timeline" data-row-count="12">
+    <div data-v4-composer-dock="true"></div>
+    <span data-testid="v4-session-title" data-title="Design notes"></span>
+  </div>
+</section>`;
+
 function geometry(top: number, left: number, width: number, height: number): DOMRect {
   return {
     top,
@@ -84,9 +98,9 @@ function geometry(top: number, left: number, width: number, height: number): DOM
 }
 
 /** The timeline with the sizes and the scroll position the payload measures. */
-function mountPage(): { timeline: HTMLElement; scrollTop: () => number } {
+function mountPage(html: string = PAGE): { timeline: HTMLElement; scrollTop: () => number } {
   document.documentElement.lang = 'en';
-  document.body.innerHTML = PAGE;
+  document.body.innerHTML = html;
   const timeline = document.querySelector<HTMLElement>('[data-testid="v4-timeline"]')!;
   timeline.getBoundingClientRect = () => geometry(100, 10, 600, 800);
   const dock = timeline.querySelector<HTMLElement>('[data-v4-composer-dock]')!;
@@ -150,8 +164,9 @@ const harnesses: Harness[] = [];
 function mount(
   flags: Record<string, boolean> = { longshot: true },
   values: Record<string, JsonValue> = {},
+  html: string = PAGE,
 ): Harness {
-  const page = mountPage();
+  const page = mountPage(html);
   const state = { flags: { ...flags }, values: {} as Record<string, JsonValue> };
   const runtimeApi = installRuntime('test', CATALOG, state);
   for (const [key, value] of Object.entries(values)) runtimeApi.values[key] = value;
@@ -182,6 +197,7 @@ afterEach(() => {
   delete (globalThis as { zcodeLongshot?: LongshotBridge }).zcodeLongshot;
   document.body.innerHTML = '';
   document.documentElement.removeAttribute('lang');
+  document.documentElement.removeAttribute('data-zp-conversation-window');
 });
 
 describe('longshot build', () => {
@@ -200,6 +216,15 @@ describe('longshot build', () => {
     expect(css).toContain('html:not([data-zp-off~="longshot"]) [data-zp-longshot-button]');
     expect(css).toContain(
       'html:not([data-zp-off~="longshot"]) body[data-zp-capture] [data-v4-composer-dock]',
+    );
+    expect(css).toContain(
+      'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-button]',
+    );
+    expect(css).toContain(
+      'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-longshot-bar',
+    );
+    expect(css).toContain(
+      'html:not([data-zp-off~="longshot"])[data-zp-conversation-window] #zp-longshot-toast',
     );
     const renderer = result.files.get(RENDERER_JS)!;
     expect(renderer).toContain(`/*${MARKER}:begin*/`);
@@ -283,6 +308,32 @@ describe('longshot renderer payload', () => {
     click(barButton('export'));
     expect(start).toHaveBeenCalledWith({ scope: 'range', to: 'file', locale: 'en' });
     expect(toastText()).toBe('Preparing the long screenshot…');
+  }, 60_000);
+
+  it('shows the export button in the detached conversation titlebar', async () => {
+    document.documentElement.setAttribute('data-zp-conversation-window', '');
+    const { start, timeline } = mount({ longshot: true }, {}, SMALL_PAGE);
+    await frames();
+    const titlebar = document.getElementById('zp-conversation-titlebar')!;
+    const button = titlebar.querySelector<HTMLButtonElement>('[data-zp-longshot-button]');
+    expect(button).not.toBeNull();
+    expect(button!.nextElementSibling).toBe(titlebar.querySelector('[data-zp-titlebar-pin]'));
+    expect(timeline.isConnected).toBe(true);
+
+    click(button);
+    expect(bar()).not.toBeNull();
+    click(barButton('start'));
+    click(barButton('end'));
+    await frames();
+    click(barButton('export'));
+    expect(start).toHaveBeenCalledWith({ scope: 'range', to: 'file', locale: 'en' });
+  }, 60_000);
+
+  it('leaves the titlebar button out when the conversation has no rows', async () => {
+    document.documentElement.setAttribute('data-zp-conversation-window', '');
+    mount({ longshot: true }, {}, SMALL_PAGE.replace('data-row-count="12"', 'data-row-count="0"'));
+    await frames();
+    expect(document.querySelector('[data-zp-longshot-button]')).toBeNull();
   }, 60_000);
 
   it('answers the main-process calls and leaves the capture state when told to', async () => {

@@ -180,8 +180,8 @@ export const longshot: PatchUnit = {
   id: 'longshot',
   title: { zh: '会话导出长截图', en: 'Long screenshot of a conversation' },
   description: {
-    zh: '会话标题栏多一个相机按钮：选好起点和终点后，把这段对话滚动截取并拼成一张长图，存成 PNG 或复制到剪贴板。输入区、轮次导航和滚动条不会出现在图里。',
-    en: 'Adds a camera button to the conversation header. After marking a start and an end bound, that part of the conversation is captured frame by frame and stitched into one PNG, saved to a file or copied to the clipboard. The composer, the turn navigator and the scrollbar are left out of the image.',
+    zh: '会话标题栏（含独立小窗标题栏）多一个相机按钮：选好起点和终点后，把这段对话滚动截取并拼成一张长图，存成 PNG 或复制到剪贴板。输入区、轮次导航和滚动条不会出现在图里。',
+    en: 'Adds a camera button to the conversation header and the detached window titlebar. After marking a start and an end bound, that part of the conversation is captured frame by frame and stitched into one PNG, saved to a file or copied to the clipboard. The composer, the turn navigator and the scrollbar are left out of the image.',
   },
   targets: [MAIN, PRELOAD, RENDERER_JS],
   defaultEnabled: true,

@@ -6,6 +6,9 @@ const HEADER = '[data-testid="workspace-header"]';
 const MORE = '[data-testid="workspace-more-button"]';
 const FRAME = 'section[data-workspace-conversation-frame]';
 const TIMELINE = '[data-testid="v4-timeline"]';
+const TITLEBAR = '#zp-conversation-titlebar';
+const TITLEBAR_PIN = '[data-zp-titlebar-pin]';
+const TITLEBAR_CLOSE = '[data-zp-titlebar-close]';
 /** Anything that sits in the header's action row; the first hit gives the row through its parent. */
 const ACTION_ROW_PROBES = [
   '[data-testid="terminal-toggle"]',
@@ -18,7 +21,7 @@ const SHARE = '[data-testid="conversation-share-trigger"]';
 const ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/><path d="M18 8v2"/></svg>';
 
-/** The export button the unit adds to every conversation header that has content. */
+/** The export button the unit adds to every conversation header and detached-window titlebar that has content. */
 export interface HeaderButtons {
   /** Add the button where it is missing and drop it from headers without content. Cheap enough to call often. */
   ensureAll(): void;
@@ -26,7 +29,7 @@ export interface HeaderButtons {
 }
 
 export function createHeaderButtons(
-  onPick: (header: HTMLElement | null) => void,
+  onPick: (anchor: HTMLElement) => void,
   strings: () => Strings,
 ): HeaderButtons {
   const makeButton = (): HTMLButtonElement => {
@@ -39,7 +42,7 @@ export function createHeaderButtons(
     button.innerHTML = ICON;
     button.addEventListener('click', (event) => {
       swallow(event);
-      onPick(button.closest(HEADER));
+      onPick(button);
     });
     return button;
   };
@@ -77,6 +80,31 @@ export function createHeaderButtons(
     row.insertBefore(button, share?.parentNode === row ? share : null);
   };
 
+  const timelineInWindow = (): HTMLElement | null => {
+    for (const frame of document.querySelectorAll<HTMLElement>(FRAME)) {
+      const timeline = frame.querySelector<HTMLElement>(TIMELINE);
+      if (timeline) return timeline;
+    }
+    return document.querySelector<HTMLElement>(TIMELINE);
+  };
+
+  /** The detached conversation window hides the workspace header and has its own titlebar. */
+  const ensureTitlebar = (bar: HTMLElement): void => {
+    const timeline = timelineInWindow();
+    const empty = !timeline || timeline.getAttribute('data-row-count') === '0';
+    const existing = bar.querySelector<HTMLButtonElement>(`[${BUTTON_ATTR}]`);
+    if (empty) {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
+    const button = makeButton();
+    const before =
+      bar.querySelector<HTMLElement>(TITLEBAR_PIN) ?? bar.querySelector<HTMLElement>(TITLEBAR_CLOSE);
+    if (before?.parentElement === bar) bar.insertBefore(button, before);
+    else bar.append(button);
+  };
+
   return {
     ensureAll() {
       for (const header of document.querySelectorAll<HTMLElement>(HEADER)) {
@@ -84,6 +112,13 @@ export function createHeaderButtons(
           ensureHeader(header);
         } catch {
           // One header React is replacing must not stop the others.
+        }
+      }
+      for (const bar of document.querySelectorAll<HTMLElement>(TITLEBAR)) {
+        try {
+          ensureTitlebar(bar);
+        } catch {
+          // The titlebar belongs to another unit; its changes must not affect the header buttons.
         }
       }
     },

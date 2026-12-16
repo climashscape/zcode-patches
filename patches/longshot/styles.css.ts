@@ -25,6 +25,24 @@ export default `
   cursor: default;
 }
 
+/* Detached conversation window: the workspace header is hidden there, so the
+   button lives in the small window's own titlebar; the toolbar and toast must
+   clear that titlebar. */
+html[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-button] {
+  width: 28px;
+  height: 28px;
+  margin-left: 0;
+  color: var(--color-foreground-subtle, #9aa0a6);
+}
+html[data-zp-conversation-window] #zp-conversation-titlebar [data-zp-longshot-button]:hover {
+  background: var(--color-surface-hover, rgba(127, 127, 127, 0.14));
+  color: var(--color-foreground, #e6e6e6);
+}
+html[data-zp-conversation-window] #zp-longshot-bar,
+html[data-zp-conversation-window] #zp-longshot-toast {
+  top: 48px;
+}
+
 #zp-longshot-bar {
   position: fixed;
   z-index: 2147483000;
