@@ -4,6 +4,7 @@ import { customCss } from './custom-css/patch.js';
 import { dbWatch } from './db-watch/patch.js';
 import { diffWrap } from './diff-wrap/patch.js';
 import { fileNavCollapsed } from './file-nav-collapsed/patch.js';
+import { fileNavWorkbench } from './file-nav-workbench/patch.js';
 import { iconFill } from './icon-fill/patch.js';
 import { idleParticles } from './idle-particles/patch.js';
 import { linksInApp } from './links-in-app/patch.js';
@@ -47,5 +48,6 @@ export const QUEUE: PatchUnit[] = [
   markdownObsidian,
   iconFill,
   conversationWindow,
+  fileNavWorkbench,
   customCss,
 ];

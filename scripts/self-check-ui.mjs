@@ -16,7 +16,16 @@
  */
 
 import { spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -182,6 +191,27 @@ try {
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'cache'), { recursive: true });
   mkdirSync(join(profile, 'session'), { recursive: true });
+  mkdirSync(join(dir, 'data', 'zcode-patches'), { recursive: true });
+  const workspace = join(dir, 'workspace');
+  mkdirSync(join(workspace, 'src'), { recursive: true });
+  mkdirSync(join(workspace, 'docs'), { recursive: true });
+  writeFileSync(join(workspace, 'package.json'), '{"name":"self-check-workspace","private":true}\n');
+  writeFileSync(join(workspace, 'src', 'a.ts'), 'export const alpha = 1;\nexport const label = "a";\n');
+  writeFileSync(join(workspace, 'src', 'b.ts'), 'export const beta = 2;\n');
+  writeFileSync(join(workspace, 'docs', 'c.md'), '# C\n\nSelf-check document.\n');
+  writeFileSync(
+    settingsPath(dir),
+    JSON.stringify(
+      {
+        version: 1,
+        units: { 'file-nav-workbench': true },
+        values: {},
+      },
+      null,
+      2,
+    ),
+    { mode: 0o600 },
+  );
 
   child = spawn(
     'xvfb-run',
@@ -192,6 +222,8 @@ try {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
+      '--open-workspace',
+      workspace,
     ],
     {
       env: {
@@ -342,6 +374,396 @@ try {
   if (sidebar.fontSize !== '0px')
     fail('sidebar quick actions show icons only', `font-size=${sidebar.fontSize}`);
   pass('sidebar appearance applies', `${sidebar.position}, ${sidebar.fontSize}`);
+
+  const workbenchAvailable = await cdp.evaluate(`Boolean(globalThis.__zcodePatchesFileNavWb)`);
+  if (!workbenchAvailable) {
+    console.log('skip file navigation workbench (unit not present in installed archive)');
+  } else {
+    const rowTestId = (relative) => `workspace-file-tree-row-${join(workspace, relative)}`;
+    const rowSelector = (relative) => JSON.stringify(`[data-testid="${rowTestId(relative)}"]`);
+    const clickRow = (relative) =>
+      cdp.evaluate(`document.querySelector(${rowSelector(relative)})?.click(); true`);
+    const focusRow = (relative) =>
+      cdp.evaluate(`(() => {
+        const row = document.querySelector(${rowSelector(relative)});
+        row?.focus();
+        return Boolean(row);
+      })()`);
+
+    await cdp.evaluate(`document.querySelector('[data-testid="virtual-project-files"]')?.click(); true`);
+    const paneMounted = await waitFor('file-manager pane', STEP_TIMEOUT, () =>
+      cdp.evaluate(`Boolean(document.querySelector('[data-file-manager-pane]'))`),
+    );
+    if (!paneMounted) fail('file-manager pane mounts', 'pane not found');
+    await cdp.evaluate(`(() => {
+      const pane = document.querySelector('[data-file-manager-pane]');
+      const toggle = [...(pane?.querySelectorAll('button') ?? [])].find(
+        (button) => button.hasAttribute('aria-expanded') && button.getAttribute('aria-expanded') === 'false',
+      );
+      if (toggle) toggle.click();
+      return true;
+    })()`);
+    pass('file-manager pane mounts');
+
+    const tree = await waitFor('tree rows', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('[data-file-manager-pane] [role="tree"] [role="treeitem"]')];
+        if (rows.length < 2) return null;
+        const state = {
+          levels: rows.map((row) => row.getAttribute('aria-level')),
+          selected: rows.map((row) => row.getAttribute('aria-selected')),
+          tabStops: rows.filter((row) => row.getAttribute('tabindex') === '0').length,
+          stickyTabs: [...document.querySelectorAll('[data-file-manager-pane] [role="treeitem"][data-zp-fnb-sticky="true"]')].map((row) => row.getAttribute('tabindex')),
+        };
+        if (
+          state.tabStops !== 1 ||
+          !state.levels.every(Boolean) ||
+          !state.selected.every(Boolean) ||
+          !state.stickyTabs.every((value) => value === '-1')
+        ) {
+          return null;
+        }
+        return state;
+      })()`),
+    );
+    if (tree.tabStops !== 1) fail('tree roving tabindex', `tabStops=${tree.tabStops}`);
+    if (!tree.levels.every(Boolean) || !tree.selected.every(Boolean)) {
+      fail('tree aria levels and selection', JSON.stringify(tree));
+    }
+    if (tree.stickyTabs.some((value) => value !== '-1')) {
+      fail('sticky tree copies leave tab order', JSON.stringify(tree.stickyTabs));
+    }
+    pass('tree aria levels, selection and single tab stop', `rows=${tree.levels.length}`);
+
+    await clickRow('package.json');
+    const opened = await waitFor('package preview', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const status = document.querySelector('[data-zp-fnb-status]')?.textContent || '';
+        const tab = document.querySelector('[data-zp-fnb-tab][data-preview="true"]');
+        if (!status.includes('package.json') || !tab) return null;
+        let shadowLines = 0;
+        for (const el of document.querySelectorAll('[data-testid="preview-pane"] *')) {
+          if (el.shadowRoot) shadowLines += el.shadowRoot.querySelectorAll('[data-line]').length;
+        }
+        if (shadowLines < 1) return null;
+        const style = getComputedStyle(tab);
+        return {
+          status,
+          language: document.querySelector('[data-zp-fnb-status-part][data-kind="language"]')?.textContent || '',
+          readOnly: document.querySelector('[data-zp-fnb-status-part][data-kind="readonly"]')?.textContent || '',
+          height: style.height,
+          shadowLines,
+        };
+      })()`),
+    );
+    if (opened.height !== '28px') fail('workbench tab height', `height=${opened.height}`);
+    if (!opened.status.includes('JSON') || !opened.status.includes('只读')) {
+      fail('preview status bar info', opened.status);
+    }
+    if (opened.shadowLines < 1) fail('preview line numbers', `shadowLines=${opened.shadowLines}`);
+    pass(
+      'preview opens with status bar, line numbers and preview tab',
+      `${opened.status}, lines=${opened.shadowLines}`,
+    );
+
+    await focusRow('package.json');
+    await cdp.evaluate(
+      `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true })); true`,
+    );
+    await waitFor('quick open', STEP_TIMEOUT, () =>
+      cdp.evaluate(`Boolean(document.querySelector('[data-zp-fnb-quickopen-dialog] input'))`),
+    );
+    await cdp.evaluate(`(() => {
+      const input = document.querySelector('[data-zp-fnb-quickopen-dialog] input');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(input, 'b');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'b' }));
+      return true;
+    })()`);
+    await sleep(250);
+    await cdp.evaluate(
+      `document.querySelector('[data-zp-fnb-quickopen-dialog] input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`,
+    );
+    await waitFor('quick open preview', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(document.querySelector('[data-zp-fnb-status]')?.textContent || '').includes('b.ts')`),
+    );
+
+    await cdp.evaluate(
+      `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true })); true`,
+    );
+    await waitFor('quick open again', STEP_TIMEOUT, () =>
+      cdp.evaluate(`Boolean(document.querySelector('[data-zp-fnb-quickopen-dialog] input'))`),
+    );
+    await cdp.evaluate(`(() => {
+      const input = document.querySelector('[data-zp-fnb-quickopen-dialog] input');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(input, 'c');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'c' }));
+      return true;
+    })()`);
+    await sleep(250);
+    await cdp.evaluate(
+      `document.querySelector('[data-zp-fnb-quickopen-dialog] input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })); true`,
+    );
+    const pinned = await waitFor('quick open pinned tab', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const tabs = [...document.querySelectorAll('[data-zp-fnb-tab]')].map((tab) => ({
+          text: tab.textContent || '',
+          pinned: tab.getAttribute('data-pinned'),
+          preview: tab.getAttribute('data-preview'),
+        }));
+        const status = document.querySelector('[data-zp-fnb-status]')?.textContent || '';
+        return status.includes('c.md') && tabs.some((tab) => tab.text.includes('c.md') && tab.pinned === 'true') ? tabs : null;
+      })()`),
+    );
+    if (!pinned.some((tab) => tab.text.includes('b.ts') && tab.preview === 'true')) {
+      fail('preview tab stays temporary', JSON.stringify(pinned));
+    }
+    pass('Quick Open previews and pins files', JSON.stringify(pinned));
+
+    const historyState = await cdp.evaluate(`({
+      history: document.querySelector('[data-zp-fnb-header-actions] button[title*="导航历史"]')?.getAttribute('title') || '',
+      canBack: !document.querySelector('[data-zp-fnb-header-actions] button[title="后退"]')?.disabled,
+      canForward: !document.querySelector('[data-zp-fnb-header-actions] button[title="前进"]')?.disabled,
+      badge: (() => {
+        const wrap = document.querySelector('[data-zp-fnb-history-wrap]');
+        const button = wrap?.querySelector('button');
+        const badge = wrap?.querySelector('[data-zp-fnb-history-badge]');
+        if (!button || !badge) return null;
+        const buttonRect = button.getBoundingClientRect();
+        const badgeRect = badge.getBoundingClientRect();
+        return { overlap: badgeRect.left < buttonRect.right - 0.5, width: badgeRect.width, height: badgeRect.height };
+      })(),
+    })`);
+    if (
+      !historyState.history.includes('3') ||
+      !historyState.canBack ||
+      !historyState.badge ||
+      historyState.badge.overlap ||
+      historyState.badge.width <= 0 ||
+      historyState.badge.height <= 0
+    ) {
+      fail('navigation history count', JSON.stringify(historyState));
+    }
+    pass('navigation history count and back availability', historyState.history);
+
+    await cdp.evaluate(
+      `document.querySelector('[data-zp-fnb-header-actions] button[title="后退"]')?.click(); true`,
+    );
+    await waitFor('history back', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(document.querySelector('[data-zp-fnb-status]')?.textContent || '').includes('b.ts')`),
+    );
+    await cdp.evaluate(
+      `document.querySelector('[data-zp-fnb-header-actions] button[title="前进"]')?.click(); true`,
+    );
+    await waitFor('history forward', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(document.querySelector('[data-zp-fnb-status]')?.textContent || '').includes('c.md')`),
+    );
+    pass('Back/Forward header controls restore files');
+
+    await cdp.evaluate(`(() => {
+      const row = document.querySelector(${rowSelector('src')});
+      if (row && row.getAttribute('aria-expanded') !== 'true') row.click();
+      return true;
+    })()`);
+    await waitFor('src directory rows', STEP_TIMEOUT, () =>
+      cdp.evaluate(`Boolean(document.querySelector(${rowSelector('src/a.ts')}))`),
+    );
+    await clickRow('src/a.ts');
+    const nested = await waitFor('nested file preview', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const status = document.querySelector('[data-zp-fnb-status]')?.textContent || '';
+        if (!status.includes('a.ts') || !status.includes('TypeScript')) return null;
+        const crumbs = [...document.querySelectorAll('[data-zp-fnb-breadcrumb-path]')].map((span) => ({
+          text: span.textContent || '',
+          path: span.getAttribute('data-zp-fnb-breadcrumb-path') || '',
+          role: span.getAttribute('role'),
+        }));
+        return { status, crumbs };
+      })()`),
+    );
+    if (nested.crumbs.length < 2 || !nested.crumbs.every((crumb) => crumb.role === 'button')) {
+      fail('breadcrumb directory buttons', JSON.stringify(nested.crumbs));
+    }
+    pass(
+      'preview status and clickable breadcrumb directories',
+      `${nested.status}, crumbs=${nested.crumbs.length}`,
+    );
+
+    await cdp.evaluate(`(() => {
+      const row = document.querySelector(${rowSelector('src')});
+      if (row && row.getAttribute('aria-expanded') === 'true') row.click();
+      return true;
+    })()`);
+    await waitFor('src collapsed for breadcrumb', STEP_TIMEOUT, () =>
+      cdp.evaluate(
+        `document.querySelector(${rowSelector('src')})?.getAttribute('aria-expanded') === 'false'`,
+      ),
+    );
+    const crumbDir = await cdp.evaluate(`(() => {
+      const crumbs = [...document.querySelectorAll('[data-file-manager-pane] [data-zp-fnb-breadcrumb-path]')];
+      const target = crumbs.find((span) => (span.getAttribute('data-zp-fnb-breadcrumb-path') || '').endsWith('/src'));
+      if (!target) return null;
+      target.click();
+      return target.getAttribute('data-zp-fnb-breadcrumb-path');
+    })()`);
+    if (!crumbDir) fail('breadcrumb directory click', String(crumbDir));
+    await waitFor('breadcrumb expands src', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const row = document.querySelector(${rowSelector('src')});
+        return row?.getAttribute('aria-expanded') === 'true' && row?.getAttribute('aria-selected') === 'true';
+      })()`),
+    );
+    pass('breadcrumb click expands and selects a directory in the tree', crumbDir);
+
+    const crumbRoot = await cdp.evaluate(`(() => {
+      const crumbs = [...document.querySelectorAll('[data-file-manager-pane] [data-zp-fnb-breadcrumb-path]')];
+      const target = crumbs[0];
+      if (!target) return null;
+      target.click();
+      return target.getAttribute('data-zp-fnb-breadcrumb-path');
+    })()`);
+    if (!crumbRoot) fail('breadcrumb root click', String(crumbRoot));
+    await waitFor('breadcrumb focuses root entries', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const active = document.activeElement;
+        const pane = document.querySelector('[data-file-manager-pane]');
+        return Boolean(active && pane && pane.contains(active) && active.getAttribute('role') === 'treeitem');
+      })()`),
+    );
+    pass('root breadcrumb focuses the top of the tree', crumbRoot);
+
+    await cdp.evaluate(`(() => {
+      const row = document.querySelector(${rowSelector('src')});
+      if (row && row.getAttribute('aria-expanded') === 'true') row.click();
+      return true;
+    })()`);
+    await waitFor('src collapsed', STEP_TIMEOUT, () =>
+      cdp.evaluate(
+        `document.querySelector(${rowSelector('src')})?.getAttribute('aria-expanded') === 'false'`,
+      ),
+    );
+    await cdp.evaluate(`document.querySelector('[data-zp-fnb-reveal-action]')?.click(); true`);
+    const revealed = await waitFor('reveal active file', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const src = document.querySelector(${rowSelector('src')});
+        const row = document.querySelector(${rowSelector('src/a.ts')});
+        if (!src || src.getAttribute('aria-expanded') !== 'true' || !row) return null;
+        if (row.getAttribute('aria-selected') !== 'true') return null;
+        return { selected: row.getAttribute('aria-selected'), tabindex: row.getAttribute('tabindex') };
+      })()`),
+    );
+    if (revealed.selected !== 'true') {
+      fail('Reveal Active File expands and selects the current file', JSON.stringify(revealed));
+    }
+    pass('Reveal Active File expands ancestors and highlights the current file');
+
+    await focusRow('src/a.ts');
+    await cdp.evaluate(
+      `document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })); true`,
+    );
+    const searchFocused = await waitFor('review filter focus', STEP_TIMEOUT, () =>
+      cdp.evaluate(`document.activeElement?.getAttribute('placeholder') || ''`),
+    );
+    if (!searchFocused) fail('slash focuses fuzzy filter', String(searchFocused));
+    const searchMetrics = await cdp.evaluate(`(() => {
+      const input = document.activeElement;
+      const style = getComputedStyle(input);
+      return { height: input.getBoundingClientRect().height, radius: style.borderRadius };
+    })()`);
+    if (Math.abs(searchMetrics.height - 28) > 1 || !searchMetrics.radius || searchMetrics.radius === '0px') {
+      fail('tree search input tokens', JSON.stringify(searchMetrics));
+    }
+    await cdp.evaluate(`(() => {
+      const input = document.activeElement;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(input, 'a');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return true;
+    })()`);
+    await waitFor('filter cleared', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(document.activeElement?.value ?? '') === ''`),
+    );
+    pass('slash focuses the fuzzy filter and Escape clears it');
+
+    const widthBefore = await cdp.evaluate(
+      `document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]')?.getBoundingClientRect().width ?? 0`,
+    );
+    await cdp.evaluate(`(() => {
+      const separator = document.querySelector('[data-file-manager-pane] [role="separator"]');
+      separator?.focus();
+      separator?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      return true;
+    })()`);
+    await sleep(250);
+    const widthAfter = await cdp.evaluate(
+      `document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]')?.getBoundingClientRect().width ?? 0`,
+    );
+    if (!(widthAfter - widthBefore >= 8)) {
+      fail('separator keyboard resize', `${widthBefore} -> ${widthAfter}`);
+    }
+    const separatorWidth = await cdp.evaluate(
+      `document.querySelector('[data-file-manager-pane] [role="separator"]')?.getBoundingClientRect().width ?? 0`,
+    );
+    if (Math.abs(separatorWidth - 4) > 1) fail('separator hit area', `width=${separatorWidth}`);
+    pass('4px separator resizes by 16px from the keyboard', `${widthBefore} -> ${widthAfter}`);
+
+    const lineHighlight = await cdp.evaluate(`(() => {
+      const preview = document.querySelector('[data-file-manager-pane] [data-testid="preview-pane"]');
+      let line = null;
+      for (const el of preview?.querySelectorAll('*') ?? []) {
+        if (el.shadowRoot) {
+          line = el.shadowRoot.querySelector('[data-line="1"]');
+          if (line) break;
+        }
+      }
+      if (!line) return null;
+      line.click();
+      return {
+        active: line.getAttribute('data-zp-fnb-active-line'),
+        wait: true,
+      };
+    })()`);
+    await sleep(100);
+    const currentLineActive = await cdp.evaluate(`(() => {
+      const preview = document.querySelector('[data-file-manager-pane] [data-testid="preview-pane"]');
+      for (const el of preview?.querySelectorAll('*') ?? []) {
+        if (el.shadowRoot) {
+          const line = el.shadowRoot.querySelector('[data-line="1"]');
+          if (line) return line.getAttribute('data-zp-fnb-active-line');
+        }
+      }
+      return null;
+    })()`);
+    if (!lineHighlight || currentLineActive !== 'true') {
+      fail('current line highlight', JSON.stringify({ lineHighlight, currentLineActive }));
+    }
+    pass('code preview highlights the current line');
+
+    const persisted = await cdp.evaluate(`(() => {
+      const key = Object.keys(localStorage).find((item) => item.startsWith('zcode-file-nav-workbench.v1:'));
+      if (!key) return null;
+      return JSON.parse(localStorage.getItem(key) || 'null');
+    })()`);
+    if (
+      !persisted ||
+      !Array.isArray(persisted.tabs) ||
+      persisted.tabs.length < 2 ||
+      !persisted.tabs.some((tab) => tab.pinned) ||
+      !Array.isArray(persisted.history) ||
+      persisted.history.length < 3 ||
+      !Array.isArray(persisted.expandedDirs) ||
+      persisted.expandedDirs.length < 1 ||
+      typeof persisted.directoryWidthPx !== 'number'
+    ) {
+      fail('workspace persistence payload', JSON.stringify(persisted));
+    }
+    pass(
+      'workspace persistence stores tabs, history, expansion and width',
+      `tabs=${persisted.tabs.length} history=${persisted.history.length} width=${persisted.directoryWidthPx}`,
+    );
+  }
 
   console.log(`\n${results.filter((entry) => entry.ok).length}/${results.length} checks passed`);
 } catch (error) {
