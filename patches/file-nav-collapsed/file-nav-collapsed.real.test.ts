@@ -28,7 +28,7 @@ real(`${ID} unit on the installed client`, () => {
     expect(stylesheet.split(`zcode-patches:${ID}`).length - 1).toBe(2);
     const state = renderer.match(
       new RegExp(
-        `\\[(?<state>[\\w$]+),(?<setState>[\\w$]+)\\]=\\(0,(?<react>[\\w$]+)\\.useState\\)\\(${escape(FLAG)}\\?!1:(?<hasFiles>[\\w$]+)\\?null:!0\\),\\[(?<mobile>[\\w$]+),(?<setMobile>[\\w$]+)\\]=\\(0,\\k<react>\\.useState\\)\\((?<narrow>[\\w$]+)\\?!\\k<hasFiles>:null\\)`,
+        `\\[(?<state>[\\w$]+),(?<setState>[\\w$]+)\\]=\\(0,(?<react>[\\w$]+)\\.useState\\)\\(${escape(FLAG)}\\?\\((?<saved>[\\w$]+)!==void 0\\?null:!1\\):\\((?<hasFiles>[\\w$]+)\\?null:!0\\)\\),\\[(?<mobile>[\\w$]+),(?<setMobile>[\\w$]+)\\]=\\(0,\\k<react>\\.useState\\)\\((?<narrow>[\\w$]+)\\?!\\k<hasFiles>:null\\)`,
       ),
     )!.groups!;
     const fallback = renderer.match(
@@ -44,8 +44,9 @@ real(`${ID} unit on the installed client`, () => {
     });
     const show = renderer.match(new RegExp(`(?<derived>[\\w$]+)=[\\w$]+&&${fallback.shown},`))!.groups!;
     const panelIds = renderer.match(/layoutId:`file-manager-layout`,panelIds:([\w$]+)/)![1]!;
+    expect(state.saved).toBe(fallback.saved);
     expect(renderer).toContain(
-      `layoutId:\`file-manager-layout\`,panelIds:${panelIds},defaultLayout:${FLAG}?{"directory":0,"preview":100}:void 0`,
+      `layoutId:\`file-manager-layout\`,panelIds:${panelIds},defaultLayout:${FLAG}&&${fallback.saved}===void 0?{"directory":0,"preview":100}:void 0`,
     );
     expect(renderer).toContain(
       `"data-file-manager-pane":!0,"data-zp-file-nav":${FLAG}?(${show.derived}?\`open\`:\`closed\`)`,

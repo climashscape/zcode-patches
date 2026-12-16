@@ -49,7 +49,12 @@ interface Pane {
 /** Mount the patched pane once; hooks take their first value, as on a real mount. */
 function mount(
   patched: string,
-  options: { hasFiles: boolean; savedPreference: boolean; narrow: boolean; mobile: boolean },
+  options: {
+    hasFiles: boolean;
+    savedPreference: boolean | undefined;
+    narrow: boolean;
+    mobile: boolean;
+  },
   runtime: Runtime | undefined,
 ): Pane {
   const source = patched.slice(patched.indexOf('function OWn('), patched.indexOf('const a=1;'));
@@ -61,7 +66,10 @@ function mount(
       Q: { useState: (initial: unknown) => [initial, () => undefined] },
       $: { jsx, jsxs: (type: unknown, props: Record<string, unknown>) => ({ type, props }) },
       Kf: (select: (state: Record<string, unknown>) => unknown) =>
-        select({ fileManagerNavigationOpenByWorkspace: { w: options.savedPreference } }),
+        select({
+          fileManagerNavigationOpenByWorkspace:
+            options.savedPreference === undefined ? {} : { w: options.savedPreference },
+        }),
       QJn: 'PanelGroup',
       x5: 'Panel',
       $Jn: 'Separator',
@@ -95,13 +103,13 @@ describe(`${ID} unit build`, () => {
     expect(js.split(`zcode-patches:${ID}`).length - 1).toBe(4);
     expect(css.split(`zcode-patches:${ID}`).length - 1).toBe(2);
     expect(js).toContain(
-      '[y,b]=(0,Q.useState)(globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?!1:e?null:!0)',
+      '[y,b]=(0,Q.useState)(globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?(_!==void 0?null:!1):(e?null:!0))',
     );
     expect(js).toContain(
       'C=n||u?x??y??_??(globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?!1:!n||!e):y??_??(globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?!1:!0)',
     );
     expect(js).toContain(
-      'layoutId:`file-manager-layout`,panelIds:eYn,defaultLayout:globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?{"directory":0,"preview":100}:void 0',
+      'layoutId:`file-manager-layout`,panelIds:eYn,defaultLayout:globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false&&_===void 0?{"directory":0,"preview":100}:void 0',
     );
     expect(js).toContain(
       '"data-zp-file-nav":globalThis.__zcodePatches?.flags?.["file-nav-collapsed"]!==false?(T?`open`:`closed`):null',
@@ -145,48 +153,73 @@ describe(`${ID} unit build`, () => {
 });
 
 describe(`${ID} patched pane`, () => {
-  it('mounts collapsed whatever the stored preference says', async () => {
+  it('respects saved open and closed preferences on mount', async () => {
     const { files } = await build();
     const patched = files.get(RENDERER_JS)!;
-    for (const savedPreference of [true, false]) {
-      const pane = mount(patched, { ...desktop, savedPreference }, on);
-      expect(pane.nav).toBe('closed');
-      expect(pane.layout).toEqual({ directory: 0, preview: 100 });
-      // The official rule disables resizing while the navigation is collapsed.
-      expect(pane.disabled).toBe(true);
-    }
-    // Without a file there is nothing to navigate; the official rule still says so.
-    const empty = mount(patched, { ...desktop, hasFiles: false }, on);
-    expect(empty.nav).toBe('closed');
+
+    const savedOpen = mount(patched, { ...desktop, savedPreference: true }, on);
+    expect(savedOpen.nav).toBe('open');
+    expect(savedOpen.layout).toBeUndefined();
+    expect(savedOpen.disabled).toBe(false);
+
+    const savedClosed = mount(patched, { ...desktop, savedPreference: false }, on);
+    expect(savedClosed.nav).toBe('closed');
+    expect(savedClosed.layout).toBeUndefined();
+    expect(savedClosed.disabled).toBe(true);
   });
 
-  it('mounts expanded again while the unit is off', async () => {
+  it('collapses only when no preference has ever been saved', async () => {
     const { files } = await build();
     const patched = files.get(RENDERER_JS)!;
-    // Stored preference wins first, then the official default of open; the marker attribute is absent.
-    const stored = mount(patched, desktop, off);
+    const fresh = mount(patched, { ...desktop, savedPreference: undefined }, on);
+    expect(fresh.nav).toBe('closed');
+    expect(fresh.layout).toEqual({ directory: 0, preview: 100 });
+    expect(fresh.disabled).toBe(true);
+
+    // A blank file tab starts collapsed too when the workspace has no saved preference.
+    const empty = mount(patched, { ...desktop, hasFiles: false, savedPreference: undefined }, on);
+    expect(empty.nav).toBe('closed');
+    expect(empty.layout).toEqual({ directory: 0, preview: 100 });
+  });
+
+  it('restores the official open default while the unit is off', async () => {
+    const { files } = await build();
+    const patched = files.get(RENDERER_JS)!;
+    const stored = mount(patched, { ...desktop, savedPreference: true }, off);
     expect(stored.nav).toBeNull();
     expect(stored.layout).toBeUndefined();
     expect(stored.disabled).toBe(false);
-    const fresh = mount(patched, { ...desktop, savedPreference: false }, off);
+    const fresh = mount(patched, { ...desktop, savedPreference: undefined }, off);
     expect(fresh.nav).toBeNull();
     expect(fresh.layout).toBeUndefined();
-    // The stored "closed" preference still applies when the unit is off.
-    expect(fresh.disabled).toBe(true);
+    expect(fresh.disabled).toBe(false);
+    const storedClosed = mount(patched, { ...desktop, savedPreference: false }, off);
+    expect(storedClosed.nav).toBeNull();
+    expect(storedClosed.layout).toBeUndefined();
+    expect(storedClosed.disabled).toBe(true);
+    // With the unit off, the official source-driven state still opens an empty
+    // file manager even when the saved preference is closed.
+    const emptyStoredClosed = mount(patched, { ...desktop, hasFiles: false, savedPreference: false }, off);
+    expect(emptyStoredClosed.nav).toBeNull();
+    expect(emptyStoredClosed.disabled).toBe(false);
   });
 
-  it('keeps the narrow-screen overlay closed on mount', async () => {
+  it('keeps the narrow-screen overlay default closed without a saved preference', async () => {
     const { files } = await build();
     const patched = files.get(RENDERER_JS)!;
-    const narrow = mount(patched, { ...desktop, narrow: true }, on);
+    const narrow = mount(patched, { ...desktop, narrow: true, savedPreference: undefined }, on);
     expect(narrow.nav).toBe('closed');
     expect(narrow.disabled).toBe(true);
   });
 
-  it('mounts collapsed when no runtime object exists', async () => {
+  it('collapses a fresh workspace when no runtime object exists', async () => {
     const { files } = await build();
-    const pane = mount(files.get(RENDERER_JS)!, desktop, undefined);
-    expect(pane.nav).toBe('closed');
-    expect(pane.layout).toEqual({ directory: 0, preview: 100 });
+    const patched = files.get(RENDERER_JS)!;
+    const fresh = mount(patched, { ...desktop, savedPreference: undefined }, undefined);
+    expect(fresh.nav).toBe('closed');
+    expect(fresh.layout).toEqual({ directory: 0, preview: 100 });
+    const savedOpen = mount(patched, { ...desktop, savedPreference: true }, undefined);
+    expect(savedOpen.nav).toBe('open');
+    expect(savedOpen.layout).toBeUndefined();
   });
 });

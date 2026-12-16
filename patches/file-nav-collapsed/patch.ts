@@ -22,17 +22,17 @@ const PANE_ROOT = /"data-file-manager-pane":!0/;
 const NAV_ATTRIBUTE = 'data-zp-file-nav';
 
 /**
- * The file manager's directory tree opens whenever a file can be navigated.
- * This unit starts it collapsed on every mount; the toolbar button still
- * opens it for the current mount. The stored "open per workspace" preference
- * and the restored panel layout take no part in the first frame.
+ * A workspace without a saved preference gets the file manager's directory
+ * tree collapsed first; a workspace that saved open/closed keeps that choice
+ * across mounts, workspace switches and restarts. The toolbar button still
+ * toggles it per workspace.
  */
 export const fileNavCollapsed: PatchUnit = {
   id: ID,
   title: { zh: '文件导航默认收起', en: 'Collapse file navigation' },
   description: {
-    zh: '打开文件时，文件管理器左侧的目录树默认收起，预览区占满宽度；点工具栏按钮可临时展开。',
-    en: 'When a file opens, the directory tree on the left of the file manager starts collapsed and the preview takes the full width; the toolbar button expands it for the time being.',
+    zh: '从未保存过偏好的工作区打开文件时，文件管理器左侧的目录树默认收起，预览区占满宽度；已保存的展开/收起状态保持。',
+    en: 'Workspaces without a saved preference start with the file manager directory tree collapsed; saved open/closed preferences are preserved.',
   },
   targets: [RENDERER_JS, RENDERER_CSS],
   defaultEnabled: true,
@@ -72,12 +72,10 @@ export const fileNavCollapsed: PatchUnit = {
     const show = locateExactlyOne(text, showNavigation(f.shown!), 'showNavigation variable');
     const { derived } = show.groups;
     const flag = ctx.flag();
-    // With the unit on this is `false`; the official fallback is `true`.
-    const closed = `(${flag}?!1:!0)`;
     ctx.replace(
       entry,
       state,
-      `[${s.state},${s.setState}]=(0,${s.react}.useState)(${flag}?!1:${s.hasFiles}?null:!0),` +
+      `[${s.state},${s.setState}]=(0,${s.react}.useState)(${flag}?(${f.saved}!==void 0?null:!1):(${s.hasFiles}?null:!0)),` +
         `[${s.mobile},${s.setMobile}]=(0,${s.react}.useState)(${s.narrow}?!${s.hasFiles}:null)`,
       'file navigation state',
     );
@@ -85,14 +83,16 @@ export const fileNavCollapsed: PatchUnit = {
       entry,
       fallback,
       `${f.shown}=${f.wide}||${f.overlay}?${f.mobile}??${f.state}??${f.saved}??(${flag}?!1:!${f.narrow}||!${f.hasFiles}):` +
-        `${f.rest}??${f.savedRest}??${closed}`,
+        `${f.rest}??${f.savedRest}??(${flag}?!1:!0)`,
       'file navigation fallback',
     );
-    // `void 0` is the library's own "no default layout", so the unit-off branch is the official one.
+    // The forced zero-width layout is only the first-frame default when the
+    // workspace has never saved a preference. A saved "open" value must be
+    // allowed to restore its persisted directory width.
     ctx.insertAfter(
       entry,
       group,
-      `,defaultLayout:${flag}?{"directory":0,"preview":100}:void 0`,
+      `,defaultLayout:${flag}&&${f.savedRest}===void 0?{"directory":0,"preview":100}:void 0`,
       'file manager panel group layout',
     );
     ctx.replace(
