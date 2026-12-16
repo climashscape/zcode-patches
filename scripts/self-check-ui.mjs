@@ -21,6 +21,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
+import { onProcessExitCleanup, trackProcessGroup } from './ui-test-process-guard.mjs';
+
 const APP = process.env.ZCODE_BIN ?? '/opt/ZCode/zcode';
 const START_TIMEOUT = 45_000;
 const STEP_TIMEOUT = 20_000;
@@ -210,6 +212,10 @@ try {
   );
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
+  trackProcessGroup(child);
+  onProcessExitCleanup(() => {
+    if (!process.env.ZP_SELFCHECK_KEEP) rmSync(dir, { recursive: true, force: true });
+  });
 
   await waitFor('debug port', START_TIMEOUT, async () => {
     try {
