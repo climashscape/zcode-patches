@@ -7,8 +7,8 @@ export const SESSION_CURATOR_SETTINGS: SettingDef[] = [
     kind: 'number',
     label: { zh: '会话空闲门槛（秒）', en: 'Idle threshold (seconds)' },
     description: {
-      zh: '会话最后一条消息超过这个时间且进程不在运行态，才进入命名队列。',
-      en: 'A session enters the queue only after its last message is older than this and it is not running.',
+      zh: '会话最后一条消息超过这个时间（按活动时间判断，不依赖 runtime 驻留记录）才进入命名队列。',
+      en: 'A session enters the queue only after its last activity is older than this; resident runtimes do not block idle sessions.',
     },
     default: 120,
     min: 0,

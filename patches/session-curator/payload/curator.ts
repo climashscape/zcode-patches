@@ -14,6 +14,7 @@ import {
   titleProblem,
   UNIT_ID,
   CRON_GROUP_ID,
+  type CuratorChoice,
   type GroupInfo,
   type SessionDigest,
 } from './logic.js';
@@ -103,9 +104,28 @@ interface ReviewedEntry {
   title: string;
 }
 
+interface PendingChoice {
+  id: string;
+  title: string;
+  group_id: string;
+  workspace_key: string;
+  base_title: string;
+  base_title_source: string;
+  base_time_updated: number;
+  base_task_title: string;
+  base_group_id: string | null;
+  reviewed_at: number;
+}
+
+interface PendingApply {
+  started_at: number;
+  choices: PendingChoice[];
+}
+
 interface ReviewState {
   version: 1;
   reviewed: Record<string, ReviewedEntry>;
+  pending?: PendingApply;
 }
 
 interface StatementLike {
@@ -158,6 +178,41 @@ function openDatabase(Constructor: DatabaseConstructor, file: string, readonly: 
   return db as unknown as Database;
 }
 
+function parsePendingChoice(raw: unknown): PendingChoice | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const item = raw as Record<string, unknown>;
+  const id = str(item.id);
+  const title = str(item.title);
+  const groupId = str(item.group_id);
+  const workspaceKey = str(item.workspace_key);
+  if (!id || !title || !groupId || !workspaceKey) return undefined;
+  return {
+    id,
+    title,
+    group_id: groupId,
+    workspace_key: workspaceKey,
+    base_title: str(item.base_title),
+    base_title_source: str(item.base_title_source),
+    base_time_updated: num(item.base_time_updated),
+    base_task_title: str(item.base_task_title),
+    base_group_id: nullableStr(item.base_group_id),
+    reviewed_at: num(item.reviewed_at),
+  };
+}
+
+function parsePending(raw: unknown): PendingApply | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (!Array.isArray(record.choices)) return undefined;
+  const choices: PendingChoice[] = [];
+  for (const item of record.choices) {
+    const choice = parsePendingChoice(item);
+    if (choice) choices.push(choice);
+  }
+  if (!choices.length) return undefined;
+  return { started_at: num(record.started_at), choices };
+}
+
 function loadState(fs: Fs, stateFile: string): ReviewState {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
@@ -175,21 +230,24 @@ function loadState(fs: Fs, stateFile: string): ReviewState {
         };
       }
     }
-    return { version: 1, reviewed };
+    const pending = parsePending(record.pending);
+    return pending ? { version: 1, reviewed, pending } : { version: 1, reviewed };
   } catch {
     return { version: 1, reviewed: {} };
   }
 }
 
-function saveState(fs: Fs, path: Path, stateFile: string, state: ReviewState): void {
+function saveState(fs: Fs, path: Path, stateFile: string, state: ReviewState): boolean {
   try {
     const directory = path.dirname(stateFile);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const temp = `${stateFile}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(temp, stateFile);
+    return true;
   } catch {
     // A read-only cache directory only costs the review baseline; the next run sees the old state.
+    return false;
   }
 }
 
@@ -390,21 +448,13 @@ async function boot(): Promise<SessionCuratorApi> {
       };
       if (isManagedTask(session.id)) sessions.set(session.id, session);
     }
-    const presence = new Set<string>();
-    try {
-      for (const row of readCli.prepare('SELECT session_id FROM session_runtime_presence').all() as Array<
-        Record<string, unknown>
-      >) {
-        if (str(row.session_id)) presence.add(str(row.session_id));
-      }
-    } catch {
-      // Older clients without the presence table simply have no active sessions.
-    }
     const candidates: Candidate[] = [];
     for (const task of taskMap.values()) {
       const session = sessions.get(task.task_id);
       if (!session) continue;
-      if (presence.has(task.task_id)) continue;
+      // session_runtime_presence only tracks resident runtimes, not active turns;
+      // sessions whose turn ended can stay resident for a long time. The idle
+      // watermark is the gate so completed resident sessions are not skipped.
       if (now - session.time_updated < idleMs) continue;
       const custom =
         session.title_source === 'custom' && Boolean(session.title) && session.time_title_updated != null;
@@ -475,6 +525,11 @@ async function boot(): Promise<SessionCuratorApi> {
     let readCli: Database | undefined;
     try {
       const state = loadState(fs, stateFile);
+      const recovered = await applyPending(state, now, 'recover');
+      if (recovered.applied > 0) {
+        summary.applied = recovered.applied;
+        log(`recovered ${recovered.applied} pending choice(s)`);
+      }
       readApp = viewDb();
       readCli = cliDbRead();
       const appReader = readApp;
@@ -500,9 +555,12 @@ async function boot(): Promise<SessionCuratorApi> {
       const allowedGroups = new Map(scanResult.groups.map((group) => [group.group_id, group]));
       const digests: SessionDigest[] = [];
       const sessionByTask = new Map<string, Candidate>();
+      let batchWorkspace: string | null = null;
 
       for (const candidate of scanResult.candidates) {
         if (sessionByTask.size >= batchSize) break;
+        const workspaceId = `${candidate.task.workspace_key}\u0000${candidate.task.workspace_path}\u0000${candidate.task.workspace_identity ?? ''}`;
+        if (batchWorkspace !== null && workspaceId !== batchWorkspace) continue;
         const messages = messagesOf(readCli, messageStmt, candidate.session.id);
         if (!messages.length) continue;
         const rawUsers = messages.filter((message) => message.role === 'user').map((message) => message.text);
@@ -540,6 +598,7 @@ async function boot(): Promise<SessionCuratorApi> {
           updated: formatTime(candidate.session.time_updated),
           ...(parentGroup ? { parent_group_id: parentGroup } : {}),
         };
+        if (batchWorkspace === null) batchWorkspace = workspaceId;
         digests.push(digest);
         sessionByTask.set(candidate.task.task_id, candidate);
       }
@@ -559,39 +618,63 @@ async function boot(): Promise<SessionCuratorApi> {
         workspacePath: firstTask.workspace_path,
         ...(firstTask.workspace_identity ? { workspaceIdentity: firstTask.workspace_identity } : {}),
       });
-      const prompt = `${buildSystemPrompt()}\n${buildUserPrompt(digests, scanResult.groups)}`;
-      const modelResult = await timeoutAfter(
-        90_000,
-        bridge.service.options.textGenerator.generateText({
-          workspacePath: firstTask.workspace_path,
-          ...(firstTask.workspace_identity ? { workspaceIdentity: firstTask.workspace_identity } : {}),
-          selection,
-          prompt,
-          // Host binds the auxiliary option defaults (maxOutputTokens/reasoningLevel) only for
-          // its known auxiliary sources; this keeps validation from rejecting an option-less selection.
-          querySource: 'git_commit_message',
-        }),
-      );
-      const responseText = typeof modelResult?.text === 'string' ? modelResult.text : '';
-      const parsed = parseModelOutput(
-        responseText,
-        digests.map((digest) => digest.id),
-        scanResult.groups,
-      );
-      summary.chosen = parsed.choices.length;
-      if (parsed.rejected.length)
-        log(`model rejected ${parsed.rejected.length} item(s): ${parsed.rejected.slice(0, 2).join(' | ')}`);
-      if (!parsed.choices.length) {
+      const choices: CuratorChoice[] = [];
+      let remaining: SessionDigest[] = digests;
+      let lastRejected: string[] = [];
+      let attempt = 0;
+      while (remaining.length && attempt < 2) {
+        attempt += 1;
+        const feedback =
+          attempt > 1 && lastRejected.length
+            ? `\n\n上一次输出未通过校验，请修正以下问题（标题整句显示宽度必须为 20–22 半角，去掉多余修饰）：\n${lastRejected.slice(0, 8).join('\n')}`
+            : '';
+        const prompt = `${buildSystemPrompt()}\n${buildUserPrompt(remaining, scanResult.groups)}${feedback}`;
+        const modelResult = await timeoutAfter(
+          90_000,
+          bridge.service.options.textGenerator.generateText({
+            workspacePath: firstTask.workspace_path,
+            ...(firstTask.workspace_identity ? { workspaceIdentity: firstTask.workspace_identity } : {}),
+            selection,
+            prompt,
+            // Host binds the auxiliary option defaults (maxOutputTokens/reasoningLevel) only for
+            // its known auxiliary sources; this keeps validation from rejecting an option-less selection.
+            querySource: 'git_commit_message',
+          }),
+        );
+        const responseText = typeof modelResult?.text === 'string' ? modelResult.text : '';
+        const parsed = parseModelOutput(
+          responseText,
+          remaining.map((digest) => digest.id),
+          scanResult.groups,
+        );
+        if (parsed.rejected.length)
+          log(
+            `attempt ${attempt} rejected ${parsed.rejected.length} item(s): ${parsed.rejected.slice(0, 2).join(' | ')}`,
+          );
+        choices.push(...parsed.choices);
+        const chosenIds = new Set(parsed.choices.map((choice) => choice.id));
+        const missingIds = remaining
+          .map((digest) => digest.id)
+          .filter((id) => !chosenIds.has(id) && !parsed.rejected.some((reason) => reason.includes(id)));
+        const feedbackItems = [...parsed.rejected, ...missingIds.map((id) => `${id}: 未返回有效条目`)];
+        lastRejected = feedbackItems;
+        remaining = remaining.filter((digest) => !chosenIds.has(digest.id));
+        if (!remaining.length || !feedbackItems.length) break;
+      }
+      summary.chosen = choices.length;
+      if (!choices.length) {
         summary.skipped = 'model returned no valid choices';
         log(summary.skipped);
         return summary;
       }
       if (dryRun) {
         summary.skipped = 'dry run';
-        log(`dry-run chosen=${parsed.choices.length}`);
+        log(`dry-run chosen=${choices.length}`);
         return summary;
       }
-      summary.applied = await applyChoices(parsed.choices, sessionByTask, scanResult.groups, state);
+      const applied = await applyChoices(choices, sessionByTask, scanResult.groups, state);
+      summary.applied += applied;
+      if (applied > 0) log(`applied ${applied} of ${summary.candidates} candidate(s)`);
       return summary;
     } catch (error) {
       summary.skipped = error instanceof Error ? error.message : String(error);
@@ -613,22 +696,44 @@ async function boot(): Promise<SessionCuratorApi> {
     }
   }
 
-  async function applyChoices(
-    choices: Array<{ id: string; title: string; group_id: string }>,
-    sessionByTask: Map<string, Candidate>,
-    groups: readonly GroupInfo[],
+  async function applyPending(
     state: ReviewState,
-  ): Promise<number> {
-    const allowed = new Set(groups.map((group) => group.group_id));
+    now: number,
+    reason: 'recover' | 'apply',
+  ): Promise<{ applied: number; skipped: number }> {
+    const pending = state.pending;
+    if (!pending || !pending.choices.length) return { applied: 0, skipped: 0 };
     const appWrite = writeDb(appDb);
     const cliWrite = writeDb(cliDb);
-    const now = Date.now();
     let applied = 0;
+    let skipped = 0;
     const touched = new Set<string>();
+    let cliCommitted = false;
+    let appCommitted = false;
     try {
       runSql(appWrite, 'BEGIN IMMEDIATE');
       runSql(cliWrite, 'BEGIN IMMEDIATE');
       try {
+        const allowed = new Set(
+          (
+            appWrite.prepare('SELECT group_id, title FROM task_groups').all() as Array<
+              Record<string, unknown>
+            >
+          )
+            .map((row) => str(row.group_id))
+            .filter((id) => id && id !== CRON_GROUP_ID),
+        );
+        const getTask = appWrite.prepare(
+          `SELECT t.workspace_key, t.workspace_path, t.workspace_identity, t.title, t.meta_json,
+                  m.group_id AS group_id
+             FROM tasks t
+             LEFT JOIN task_group_members m
+               ON m.workspace_key = t.workspace_key AND m.task_id = t.task_id
+            WHERE t.workspace_key = ? AND t.task_id = ? AND t.deleted = 0`,
+        );
+        const getSession = cliWrite.prepare(
+          'SELECT title, title_source, time_updated FROM session WHERE id = ?',
+        );
         const updateTask = appWrite.prepare(
           `UPDATE tasks
               SET title = ?, title_overridden = 1,
@@ -666,42 +771,70 @@ async function boot(): Promise<SessionCuratorApi> {
           'UPDATE task_group_members SET sort_order = ?, updated_at = ? WHERE workspace_key = ? AND task_id = ?',
         );
 
-        for (const choice of choices) {
-          const candidate = sessionByTask.get(choice.id);
-          if (!candidate || !allowed.has(choice.group_id)) continue;
-          const task = candidate.task;
+        for (const choice of pending.choices) {
+          if (!allowed.has(choice.group_id)) {
+            skipped += 1;
+            continue;
+          }
+          const task = getTask.get(choice.workspace_key, choice.id) as Record<string, unknown> | undefined;
+          if (!task) {
+            skipped += 1;
+            if (reason === 'recover') log(`skipped missing task: ${choice.id}`);
+            continue;
+          }
+          const session = getSession.get(choice.id) as Record<string, unknown> | undefined;
+          if (!session) {
+            skipped += 1;
+            if (reason === 'recover') log(`skipped missing session: ${choice.id}`);
+            continue;
+          }
+          const currentTitle = str(session.title);
+          const currentSource = str(session.title_source);
+          const currentTime = num(session.time_updated);
+          const taskTitle = str(task.title);
+          const taskGroup = nullableStr(task.group_id);
+          const titleApplied = currentTitle === choice.title && currentSource === 'custom';
+          const taskApplied = taskTitle === choice.title && taskGroup === choice.group_id;
+          const sessionUnchanged =
+            currentTitle === choice.base_title &&
+            currentSource === choice.base_title_source &&
+            currentTime === choice.base_time_updated;
+          const taskUnchanged = taskTitle === choice.base_task_title && taskGroup === choice.base_group_id;
+          if (!titleApplied && !sessionUnchanged) {
+            skipped += 1;
+            log(`skipped changed session: ${choice.id}`);
+            continue;
+          }
+          if (!taskApplied && !taskUnchanged) {
+            skipped += 1;
+            log(`skipped changed task: ${choice.id}`);
+            continue;
+          }
           updateTask.run(
             choice.title,
             choice.title,
-            metaWithTitle(task.meta_json, choice.title),
-            task.workspace_key,
-            task.task_id,
+            metaWithTitle(str(task.meta_json), choice.title),
+            str(task.workspace_key),
+            choice.id,
           );
-          const currentCustom =
-            candidate.session.title_source === 'custom' && candidate.session.title === choice.title;
-          if (!currentCustom) {
-            updateTitle.run(choice.title, now, choice.id);
-          }
-          if (task.group_id !== choice.group_id) {
+          if (!titleApplied) updateTitle.run(choice.title, choice.reviewed_at, choice.id);
+          if (taskGroup !== choice.group_id) {
             upsertMember.run(
               choice.group_id,
-              task.workspace_key,
-              task.workspace_path,
-              task.workspace_identity,
-              task.task_id,
+              str(task.workspace_key),
+              str(task.workspace_path),
+              nullableStr(task.workspace_identity),
+              choice.id,
               1000,
               now,
               now,
               now,
             );
-            touched.add(`${task.workspace_key}\u0000${choice.group_id}`);
+            touched.add(`${str(task.workspace_key)}\u0000${choice.group_id}`);
           }
-          upsertBootstrap.run(task.workspace_key, now, now);
-          clearNodeOrder.run(`${task.workspace_key}\u0000${task.task_id}`);
-          state.reviewed[task.task_id] = {
-            reviewed_at: Math.max(candidate.session.time_updated, candidate.baseline ?? 0, now),
-            title: choice.title,
-          };
+          upsertBootstrap.run(str(task.workspace_key), now, now);
+          clearNodeOrder.run(JSON.stringify([str(task.workspace_key), choice.id]));
+          state.reviewed[choice.id] = { reviewed_at: choice.reviewed_at, title: choice.title };
           applied += 1;
         }
 
@@ -720,21 +853,29 @@ async function boot(): Promise<SessionCuratorApi> {
           });
         }
         runSql(cliWrite, 'COMMIT');
+        cliCommitted = true;
         runSql(appWrite, 'COMMIT');
+        appCommitted = true;
       } catch (error) {
-        try {
-          runSql(cliWrite, 'ROLLBACK');
-        } catch {
-          // already rolled back
+        if (!cliCommitted) {
+          try {
+            runSql(cliWrite, 'ROLLBACK');
+          } catch {
+            // already rolled back
+          }
         }
-        try {
-          runSql(appWrite, 'ROLLBACK');
-        } catch {
-          // already rolled back
+        if (!appCommitted) {
+          try {
+            runSql(appWrite, 'ROLLBACK');
+          } catch {
+            // already rolled back
+          }
         }
+        log(`${reason} failed; pending kept: ${error instanceof Error ? error.message : String(error)}`);
         throw error;
       }
-      saveState(fs, path, stateFile, state);
+      state.pending = undefined;
+      if (!saveState(fs, path, stateFile, state)) log('review state is not writable');
     } finally {
       try {
         appWrite.close();
@@ -747,23 +888,62 @@ async function boot(): Promise<SessionCuratorApi> {
         // Same.
       }
     }
-    // Ask db-watch to re-read both databases and re-emit the list-changed event.
-    try {
-      const watch = globalThis.__zcodePatchesDbWatch as
-        { refreshAll?: () => Promise<number> | number } | undefined;
-      if (watch?.refreshAll) await Promise.resolve(watch.refreshAll());
-    } catch {
-      // db-watch may be disabled; the mtime fallback below still wakes its poller.
-    }
-    for (const file of [appDb, cliDb]) {
+    if (applied > 0) {
+      // Ask db-watch to re-read both databases and re-emit the list-changed event.
       try {
-        const stamp = new Date();
-        fs.utimesSync(file, stamp, stamp);
+        const watch = globalThis.__zcodePatchesDbWatch as
+          { refreshAll?: () => Promise<number> | number } | undefined;
+        if (watch?.refreshAll) await Promise.resolve(watch.refreshAll());
       } catch {
-        // A missing database file has nothing to touch.
+        // db-watch may be disabled; the mtime fallback below still wakes its poller.
+      }
+      for (const file of [appDb, cliDb]) {
+        try {
+          const stamp = new Date();
+          fs.utimesSync(file, stamp, stamp);
+        } catch {
+          // A missing database file has nothing to touch.
+        }
       }
     }
-    return applied;
+    return { applied, skipped };
+  }
+
+  async function applyChoices(
+    choices: CuratorChoice[],
+    sessionByTask: Map<string, Candidate>,
+    groups: readonly GroupInfo[],
+    state: ReviewState,
+  ): Promise<number> {
+    const allowed = new Set(groups.map((group) => group.group_id));
+    const now = Date.now();
+    const pendingChoices: PendingChoice[] = [];
+    for (const choice of choices) {
+      const candidate = sessionByTask.get(choice.id);
+      if (!candidate || !allowed.has(choice.group_id)) continue;
+      const task = candidate.task;
+      pendingChoices.push({
+        id: task.task_id,
+        title: choice.title,
+        group_id: choice.group_id,
+        workspace_key: task.workspace_key,
+        base_title: candidate.session.title,
+        base_title_source: candidate.session.title_source,
+        base_time_updated: candidate.session.time_updated,
+        base_task_title: task.title,
+        base_group_id: task.group_id,
+        reviewed_at: Math.max(candidate.session.time_updated, candidate.baseline ?? 0, now),
+      });
+    }
+    if (!pendingChoices.length) return 0;
+    state.pending = { started_at: now, choices: pendingChoices };
+    if (!saveState(fs, path, stateFile, state)) {
+      log('review state is not writable; apply aborted');
+      state.pending = undefined;
+      return 0;
+    }
+    const result = await applyPending(state, Date.now(), 'apply');
+    return result.applied;
   }
 
   function schedule(): void {

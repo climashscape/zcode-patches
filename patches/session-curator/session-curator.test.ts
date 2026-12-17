@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -188,6 +188,13 @@ function createData(): TempData {
        VALUES ('sess_new_curator', ?, ?, NULL, 'first input', '{}', 1, 2, 0, 2)`,
     )
     .run('/work', '/work');
+  appDb
+    .prepare(
+      `INSERT INTO task_group_view_node_orders
+         (node_type, node_key, sort_order, created_at, updated_at)
+       VALUES ('task', ?, 7, 1, 1)`,
+    )
+    .run(JSON.stringify(['/work', 'sess_new_curator']));
   appDb.close();
 
   const cliDb = new DatabaseSync(cli);
@@ -215,6 +222,9 @@ function createData(): TempData {
   cliDb
     .prepare('INSERT INTO part VALUES (?, ?, ?, ?)')
     .run('p2', 'm2', 2, JSON.stringify({ type: 'text', text: '已处理完成' }));
+  cliDb
+    .prepare('INSERT INTO session_runtime_presence VALUES (?, ?, ?)')
+    .run('sess_new_curator', 'test-owner', 999999);
   cliDb.close();
   return { home, data, app, cli, cache };
 }
@@ -294,6 +304,11 @@ describe('session-curator payload', () => {
       .get('sess_new_curator') as Record<string, unknown>;
     expect(member.group_id).toBe('g1');
     expect(member.sort_order).toBe(1000);
+    expect(
+      appDb
+        .prepare("SELECT 1 FROM task_group_view_node_orders WHERE node_type = 'task' AND node_key = ?")
+        .get(JSON.stringify(['/work', 'sess_new_curator'])),
+    ).toBeUndefined();
     appDb.close();
 
     const cliDb = new DatabaseSync(temp.cli);
@@ -333,5 +348,201 @@ describe('session-curator payload', () => {
     expect(task.title).toBe('first input');
     expect(task.title_overridden).toBe(0);
     appDb.close();
+  });
+
+  it('retries once with rejection feedback before applying a valid title', async () => {
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+    });
+    const prompts: string[] = [];
+    globalThis.__zcodePatchesSessionCuratorGen!.service.options.textGenerator.generateText = (input) => {
+      prompts.push(input.prompt);
+      if (prompts.length === 1) {
+        return Promise.resolve({
+          text: JSON.stringify({
+            items: [{ id: 'sess_new_curator', title: '太短', group_id: 'g1' }],
+          }),
+        });
+      }
+      return Promise.resolve({
+        text: JSON.stringify({
+          items: [{ id: 'sess_new_curator', title: '测试会话命名归组完成', group_id: 'g1' }],
+        }),
+      });
+    };
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    const summary = await api.runOnce();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('上一次输出未通过校验');
+    expect(summary).toMatchObject({ candidates: 1, chosen: 1, applied: 1 });
+  });
+
+  it('skips a choice when the session changes while the model is running', async () => {
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+    });
+    globalThis.__zcodePatchesSessionCuratorGen!.service.options.textGenerator.generateText = () => {
+      const cliDb = new DatabaseSync(temp.cli);
+      cliDb
+        .prepare('UPDATE session SET time_updated = time_updated + 1000 WHERE id = ?')
+        .run('sess_new_curator');
+      cliDb.close();
+      return Promise.resolve({
+        text: JSON.stringify({
+          items: [{ id: 'sess_new_curator', title: '测试会话命名归组完成', group_id: 'g1' }],
+        }),
+      });
+    };
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    const summary = await api.runOnce();
+    expect(summary).toMatchObject({ candidates: 1, chosen: 1, applied: 0 });
+    const appDb = new DatabaseSync(temp.app);
+    const task = appDb
+      .prepare("SELECT title, title_overridden FROM tasks WHERE task_id = 'sess_new_curator'")
+      .get() as Record<string, unknown>;
+    expect(task.title).toBe('first input');
+    expect(task.title_overridden).toBe(0);
+    appDb.close();
+    const state = JSON.parse(readFileSync(join(temp.cache, 'session-curator-state.json'), 'utf8')) as {
+      pending?: unknown;
+      reviewed?: Record<string, unknown>;
+    };
+    expect(state.pending).toBeUndefined();
+    expect(state.reviewed?.sess_new_curator).toBeUndefined();
+  });
+
+  it('recovers a pending dual-database apply from the review state file', async () => {
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+    });
+    const cliSeed = new DatabaseSync(temp.cli);
+    const seeded = cliSeed
+      .prepare("SELECT time_updated FROM session WHERE id = 'sess_new_curator'")
+      .get() as Record<string, unknown>;
+    cliSeed.close();
+    const now = Date.now();
+    const pendingChoice = {
+      id: 'sess_new_curator',
+      title: '测试会话命名归组完成',
+      group_id: 'g1',
+      workspace_key: '/work',
+      base_title: 'first input',
+      base_title_source: 'first_input',
+      base_time_updated: Number(seeded.time_updated),
+      base_task_title: 'first input',
+      base_group_id: null,
+      reviewed_at: now,
+    };
+    writeFileSync(
+      join(temp.cache, 'session-curator-state.json'),
+      JSON.stringify({
+        version: 1,
+        reviewed: {},
+        pending: { started_at: now, choices: [pendingChoice] },
+      }),
+    );
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    const summary = await api.runOnce();
+    expect(summary.applied).toBe(1);
+    const appDb = new DatabaseSync(temp.app);
+    const task = appDb
+      .prepare("SELECT title, title_overridden FROM tasks WHERE task_id = 'sess_new_curator'")
+      .get() as Record<string, unknown>;
+    expect(task.title).toBe('测试会话命名归组完成');
+    expect(task.title_overridden).toBe(1);
+    appDb.close();
+    const cliDb = new DatabaseSync(temp.cli);
+    const session = cliDb
+      .prepare("SELECT title, title_source FROM session WHERE id = 'sess_new_curator'")
+      .get() as Record<string, unknown>;
+    expect(session.title).toBe('测试会话命名归组完成');
+    expect(session.title_source).toBe('custom');
+    cliDb.close();
+    const state = JSON.parse(readFileSync(join(temp.cache, 'session-curator-state.json'), 'utf8')) as {
+      pending?: unknown;
+      reviewed?: Record<string, { title?: string }>;
+    };
+    expect(state.pending).toBeUndefined();
+    expect(state.reviewed?.sess_new_curator?.title).toBe('测试会话命名归组完成');
+  });
+
+  it('keeps a batch within one workspace so the model selection matches', async () => {
+    const appDb = new DatabaseSync(temp.app);
+    appDb
+      .prepare(
+        `INSERT INTO tasks (task_id, workspace_key, workspace_path, workspace_identity, title, meta_json,
+           created_at, updated_at, deleted, handoff_pending)
+         VALUES ('sess_other_ws', '/work-b', '/work-b', NULL, 'old text', '{}', 1, 2, 0, 0)`,
+      )
+      .run();
+    appDb.close();
+    const cliDb = new DatabaseSync(temp.cli);
+    cliDb
+      .prepare(
+        `INSERT INTO session (id, title, title_source, time_created, time_updated, time_title_updated, parent_id)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+      )
+      .run('sess_other_ws', 'old text', 'first_input', 1, Date.now() - 20 * 60 * 1000);
+    cliDb
+      .prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+      .run('m3', 'sess_other_ws', 1, JSON.stringify({ role: 'user' }));
+    cliDb
+      .prepare('INSERT INTO part VALUES (?, ?, ?, ?)')
+      .run('p3', 'm3', 1, JSON.stringify({ type: 'text', text: '另一个工作区会话' }));
+    cliDb.close();
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+    });
+    const seenPaths: string[] = [];
+    globalThis.__zcodePatchesSessionCuratorGen!.service.options.textGenerator.generateText = (input) => {
+      seenPaths.push(input.workspacePath);
+      return Promise.resolve({
+        text: JSON.stringify({
+          items: [{ id: 'sess_other_ws', title: '另一个工作区命名完成', group_id: 'g1' }],
+        }),
+      });
+    };
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    const summary = await api.runOnce();
+    expect(seenPaths).toEqual(['/work-b']);
+    expect(summary).toMatchObject({ candidates: 1, chosen: 1, applied: 1 });
+    const verifyApp = new DatabaseSync(temp.app);
+    const first = verifyApp
+      .prepare("SELECT title FROM tasks WHERE task_id = 'sess_new_curator'")
+      .get() as Record<string, unknown>;
+    const other = verifyApp
+      .prepare("SELECT title FROM tasks WHERE task_id = 'sess_other_ws'")
+      .get() as Record<string, unknown>;
+    expect(first.title).toBe('first input');
+    expect(other.title).toBe('另一个工作区命名完成');
+    verifyApp.close();
   });
 });
