@@ -636,4 +636,34 @@ describe('conversation-window main payload', () => {
       0,
     );
   });
+
+  it('forwards side pane tab deltas without inventing an active tab', () => {
+    const harness = setup();
+    const api = mainApi();
+    const mainWin = harness.electron.createWindow();
+    api.registerWindow(mainWin, mainWin.webContents.id, mainWin.id);
+    harness.hostMap.set(mainWin.webContents.id, harness.child);
+    const opened = harness.electron.invoke('zp:detach:open', senderEvent(mainWin), validPayload) as {
+      ok: boolean;
+      key: string;
+    };
+    const smallWin = harness.created[0]!.win;
+    mainWin.webContents.sent.length = 0;
+    harness.electron.dispatchOn('zp:detach:side-pane', senderEvent(smallWin), {
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [],
+      removedIds: ['tab-1', 'tab-1'],
+      reveal: true,
+    });
+    const delivered = mainWin.webContents.sent.find((entry) => entry.channel === 'zp:detach:side-pane');
+    expect(delivered?.args[0]).toEqual({
+      key: opened.key,
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [],
+      removedIds: ['tab-1'],
+      reveal: true,
+    });
+  });
 });

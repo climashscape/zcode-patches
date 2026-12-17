@@ -79,6 +79,7 @@ describe('conversation-window build', () => {
     expect(renderer).toContain('data-zp-titlebar-pin');
     expect(renderer).toContain('reportSidePane?.({...oe(),activeTabId');
     expect(renderer).toContain('registerSidePaneApplier?.((payload)=>{');
+    expect(renderer).toContain('const removed=Array.isArray(payload.removedIds)');
 
     const entry = build.files.get(ENTRY)!;
     expect(entry).toContain('zpdC=V===`conversation`');

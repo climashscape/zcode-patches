@@ -237,22 +237,42 @@ function cleanSidePanePush(value: unknown): {
   workspaceKey: string;
   ownerTaskId: string;
   tabs: Record<string, unknown>[];
-  activeTabId: string | null;
+  removedIds: string[];
+  activeTabId?: string | null;
   reveal: boolean;
 } | null {
   if (!isObject(value)) return null;
   const workspaceKey = cleanText(value.workspaceKey, 4096);
   const ownerTaskId = cleanText(value.ownerTaskId, 256);
-  if (!workspaceKey || !ownerTaskId || !Array.isArray(value.tabs) || value.tabs.length === 0) return null;
+  if (!workspaceKey || !ownerTaskId) return null;
+  if (value.tabs !== undefined && !Array.isArray(value.tabs)) return null;
   const tabs: Record<string, unknown>[] = [];
-  for (const raw of value.tabs.slice(0, 64)) {
-    if (!isObject(raw)) continue;
-    if (!cleanText(raw.id, 512) || !cleanText(raw.type, 128)) continue;
-    tabs.push(raw);
+  if (Array.isArray(value.tabs)) {
+    for (const raw of value.tabs.slice(0, 64)) {
+      if (!isObject(raw)) continue;
+      if (!cleanText(raw.id, 512) || !cleanText(raw.type, 128)) continue;
+      tabs.push(raw);
+    }
   }
-  if (tabs.length === 0) return null;
-  const activeTabId = activeTabIdOf(value.activeTabId);
-  return { workspaceKey, ownerTaskId, tabs, activeTabId, reveal: value.reveal !== false };
+  const removedIds: string[] = [];
+  if (Array.isArray(value.removedIds)) {
+    for (const raw of value.removedIds.slice(0, 64)) {
+      const id = cleanText(raw, 512);
+      if (id && !removedIds.includes(id)) removedIds.push(id);
+    }
+  }
+  const hasActive =
+    Object.prototype.hasOwnProperty.call(value, 'activeTabId') && value.activeTabId !== undefined;
+  const activeTabId = hasActive ? activeTabIdOf(value.activeTabId) : undefined;
+  if (tabs.length === 0 && removedIds.length === 0 && !activeTabId) return null;
+  return {
+    workspaceKey,
+    ownerTaskId,
+    tabs,
+    removedIds,
+    ...(activeTabId !== undefined ? { activeTabId } : {}),
+    reveal: value.reveal !== false,
+  };
 }
 
 function activeTabIdOf(value: unknown): string | null {
@@ -911,7 +931,8 @@ export default (host: MainHost): void => {
         workspaceKey: payload.workspaceKey,
         ownerTaskId: payload.ownerTaskId,
         tabs: payload.tabs,
-        activeTabId: payload.activeTabId,
+        ...(payload.removedIds.length > 0 ? { removedIds: payload.removedIds } : {}),
+        ...(payload.activeTabId !== undefined ? { activeTabId: payload.activeTabId } : {}),
         reveal: payload.reveal,
       });
     } catch {

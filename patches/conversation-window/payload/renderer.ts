@@ -59,6 +59,15 @@ interface SidePanePayload {
   workspaceKey: string;
   ownerTaskId: string;
   tabs: Record<string, unknown>[];
+  removedIds?: string[];
+  activeTabId?: string | null;
+  reveal: boolean;
+}
+
+interface SidePaneReport {
+  workspaceKey: string;
+  ownerTaskId: string;
+  tabs: Record<string, unknown>[];
   activeTabId: string | null;
   reveal: boolean;
 }
@@ -152,26 +161,63 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function cleanSidePanePayload(value: unknown): SidePanePayload | null {
-  if (!isObject(value)) return null;
-  const workspaceKey = typeof value.workspaceKey === 'string' ? value.workspaceKey : '';
-  const ownerTaskId = typeof value.ownerTaskId === 'string' ? value.ownerTaskId : '';
-  if (!workspaceKey || !ownerTaskId || !Array.isArray(value.tabs)) return null;
-  const tabs = value.tabs
+function cleanTabs(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value
     .filter(
       (tab): tab is Record<string, unknown> =>
         isObject(tab) && typeof tab.id === 'string' && typeof tab.type === 'string',
     )
     .slice(0, 64);
-  if (tabs.length === 0) return null;
-  const activeTabId = typeof value.activeTabId === 'string' && value.activeTabId ? value.activeTabId : null;
+}
+
+function cleanRemovedIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const raw of value.slice(0, 64)) {
+    if (typeof raw === 'string' && raw && raw.length <= 512 && !ids.includes(raw)) ids.push(raw);
+  }
+  return ids;
+}
+
+/** Full scoped snapshot as reported by the small window before it is diffed. */
+function cleanSidePaneReport(value: unknown): SidePaneReport | null {
+  if (!isObject(value)) return null;
+  const workspaceKey = typeof value.workspaceKey === 'string' ? value.workspaceKey : '';
+  const ownerTaskId = typeof value.ownerTaskId === 'string' ? value.ownerTaskId : '';
+  if (!workspaceKey || !ownerTaskId || !Array.isArray(value.tabs)) return null;
+  return {
+    workspaceKey,
+    ownerTaskId,
+    tabs: cleanTabs(value.tabs),
+    activeTabId: typeof value.activeTabId === 'string' && value.activeTabId ? value.activeTabId : null,
+    reveal: value.reveal !== false,
+  };
+}
+
+/** Delta payload carried from the small window to the main window. */
+function cleanSidePanePayload(value: unknown): SidePanePayload | null {
+  if (!isObject(value)) return null;
+  const workspaceKey = typeof value.workspaceKey === 'string' ? value.workspaceKey : '';
+  const ownerTaskId = typeof value.ownerTaskId === 'string' ? value.ownerTaskId : '';
+  if (!workspaceKey || !ownerTaskId) return null;
+  const tabs = cleanTabs(value.tabs);
+  const removedIds = cleanRemovedIds(value.removedIds);
+  const hasActive =
+    Object.prototype.hasOwnProperty.call(value, 'activeTabId') && value.activeTabId !== undefined;
+  let activeTabId: string | null | undefined;
+  if (hasActive) {
+    activeTabId = typeof value.activeTabId === 'string' && value.activeTabId ? value.activeTabId : null;
+  }
+  if (tabs.length === 0 && removedIds.length === 0 && !activeTabId) return null;
   const key = typeof value.key === 'string' && value.key ? value.key : undefined;
   return {
     ...(key ? { key } : {}),
     workspaceKey,
     ownerTaskId,
     tabs,
-    activeTabId,
+    ...(removedIds.length > 0 ? { removedIds } : {}),
+    ...(activeTabId !== undefined ? { activeTabId } : {}),
     reveal: value.reveal !== false,
   };
 }
@@ -207,6 +253,7 @@ export default (host: RendererHost): void => {
   const pendingOpenKeys = new Set<string>();
   const sidePaneAppliers = new Set<(payload: SidePanePayload) => boolean>();
   const pendingSidePane: SidePanePayload[] = [];
+  const lastSidePaneReports = new Map<string, { tabs: Map<string, string>; activeTabId: string | null }>();
 
   const flushPendingSidePane = (): void => {
     if (!isMain) return;
@@ -511,14 +558,45 @@ export default (host: RendererHost): void => {
     },
     reportSidePane(payload) {
       if (!flagEnabled() || !isSmall) return;
-      const data = cleanSidePanePayload(payload);
+      const data = cleanSidePaneReport(payload);
       if (!data) return;
+      // Forward changed/removed tabs for this scope, plus the active tab on
+      // every report. The main window can close tabs independently, so an
+      // unchanged non-active tab must not be resent, but clicking the active
+      // tab again has to reopen it there even when the local state is equal.
+      const scopeKey = JSON.stringify([data.workspaceKey, data.ownerTaskId]);
+      const previous = lastSidePaneReports.get(scopeKey);
+      const currentTabs = new Map<string, { tab: Record<string, unknown>; signature: string }>();
+      for (const tab of data.tabs) {
+        const id = tab.id;
+        if (typeof id !== 'string') continue;
+        currentTabs.set(id, { tab, signature: JSON.stringify(tab) });
+      }
+      const tabs: Record<string, unknown>[] = [];
+      for (const [id, entry] of currentTabs) {
+        if (previous?.tabs.get(id) !== entry.signature) tabs.push(entry.tab);
+      }
+      const removedIds: string[] = [];
+      if (previous) {
+        for (const id of previous.tabs.keys()) {
+          if (!currentTabs.has(id)) removedIds.push(id);
+        }
+      }
+      const activeTabId = data.activeTabId;
+      const activeTab = activeTabId ? currentTabs.get(activeTabId) : undefined;
+      if (activeTab && !tabs.some((tab) => tab.id === activeTabId)) tabs.push(activeTab.tab);
+      lastSidePaneReports.set(scopeKey, {
+        tabs: new Map([...currentTabs].map(([id, entry]) => [id, entry.signature])),
+        activeTabId,
+      });
+      if (tabs.length === 0 && removedIds.length === 0 && !activeTabId) return;
       try {
         bridge.pushSidePane?.({
           workspaceKey: data.workspaceKey,
           ownerTaskId: data.ownerTaskId,
-          tabs: data.tabs,
-          activeTabId: data.activeTabId,
+          tabs,
+          ...(removedIds.length > 0 ? { removedIds } : {}),
+          ...(activeTabId ? { activeTabId } : {}),
           reveal: data.reveal,
         });
       } catch {

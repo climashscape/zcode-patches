@@ -598,19 +598,24 @@ export const conversationWindow: PatchUnit = {
       "if(!payload||typeof payload!=='object')return false;" +
       'if(payload.workspaceKey!==scope.workspaceKey||payload.ownerTaskId!==scope.ownerTaskId)return false;' +
       "const incoming=Array.isArray(payload.tabs)?payload.tabs.filter(t=>t&&typeof t.id==='string'):[];" +
-      'if(incoming.length===0)return false;' +
+      "const removed=Array.isArray(payload.removedIds)?payload.removedIds.filter(id=>typeof id==='string'):[];" +
+      "const wanted=typeof payload.activeTabId==='string'&&payload.activeTabId?payload.activeTabId:null;" +
+      'if(incoming.length===0&&removed.length===0&&!wanted)return false;' +
       'if(payload.reveal!==false)ae(!1);' +
       'se(prev=>{' +
-      'const tabs=[...(prev?.tabs??[])];' +
+      'let tabs=[...(prev?.tabs??[])];' +
+      'if(removed.length>0){const gone=new Set(removed);tabs=tabs.filter(t=>!(t&&gone.has(t.id)));}' +
       'for(const tab of incoming){' +
       'const idx=tabs.findIndex(x=>x&&x.id===tab.id);' +
       'if(idx>=0)tabs[idx]=tab;' +
       'else tabs.push(tab);' +
       '}' +
       'let active=prev?.activeTabId;' +
-      "const wanted=typeof payload.activeTabId==='string'?payload.activeTabId:null;" +
       'if(wanted&&tabs.some(x=>x&&x.id===wanted))active=wanted;' +
-      'else if(!active||!tabs.some(x=>x&&x.id===active))active=incoming[incoming.length-1].id;' +
+      'else if(!active||!tabs.some(x=>x&&x.id===active)){' +
+      'const scoped=tabs.filter(x=>x&&typeof x.id==="string"&&(x.workspaceKey==null||x.workspaceKey===payload.workspaceKey)&&(x.ownerTaskId==null||x.ownerTaskId===payload.ownerTaskId));' +
+      'active=scoped.length>0?scoped[scoped.length-1].id:(incoming.length>0?incoming[incoming.length-1].id:"");' +
+      '}' +
       "return{...prev,tabs,activeTabId:active??''};" +
       '});' +
       'return true;' +

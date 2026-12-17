@@ -18,7 +18,9 @@
 import { spawn } from 'node:child_process';
 import {
   accessSync,
+  chmodSync,
   constants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -27,7 +29,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { onProcessExitCleanup, trackProcessGroup } from './ui-test-process-guard.mjs';
@@ -190,6 +192,40 @@ try {
   mkdirSync(join(dir, 'home'), { recursive: true });
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'cache'), { recursive: true });
+  mkdirSync(profile, { recursive: true });
+  // The renderer gates the workspace behind the client's login and onboarding
+  // state. Copy only the small bootstrap files so the isolated data root can
+  // mount the workspace without sharing the user's databases.
+  const realDataBase = process.env.ZCODE_DATA_BASE_DIR?.trim() || process.env.HOME?.trim() || homedir();
+  const realV2 = join(realDataBase, '.zcode', 'v2');
+  const isolatedV2 = join(dir, 'home', '.zcode', 'v2');
+  mkdirSync(isolatedV2, { recursive: true });
+  for (const file of ['credentials.json', 'setting.json', 'provider_config.json', 'onboarding-record.json']) {
+    const source = join(realV2, file);
+    if (!existsSync(source)) continue;
+    const target = join(isolatedV2, file);
+    copyFileSync(source, target);
+    chmodSync(target, 0o600);
+  }
+  const onboardingFile = join(isolatedV2, 'onboarding-record.json');
+  if (existsSync(onboardingFile)) {
+    try {
+      const record = JSON.parse(readFileSync(onboardingFile, 'utf8'));
+      const decisions = Array.isArray(record.decisions) ? record.decisions : [];
+      if (!decisions.some((decision) => decision && decision.status === 'dismissed')) {
+        decisions.push({
+          userId: null,
+          status: 'dismissed',
+          reason: 'self-check',
+          decidedAt: new Date().toISOString(),
+        });
+        record.decisions = decisions;
+        writeFileSync(onboardingFile, JSON.stringify(record), { mode: 0o600 });
+      }
+    } catch {
+      // A malformed record only costs the onboarding shortcut; the page still opens.
+    }
+  }
   mkdirSync(join(profile, 'session'), { recursive: true });
   mkdirSync(join(dir, 'data', 'zcode-patches'), { recursive: true });
   const workspace = join(dir, 'workspace');
@@ -234,6 +270,11 @@ try {
         ZCODE_DESKTOP_USER_DATA_DIR: profile,
         ZCODE_DESKTOP_SESSION_DATA_DIR: join(profile, 'session'),
         ZCODE_DESKTOP_HOME_DIR: join(dir, 'home'),
+        // The client's storage root follows ZCODE_DATA_BASE_DIR or HOME, not
+        // ZCODE_DATA_DIR; without these the self-check writes its temporary
+        // workspace into the user's real tasks-index.sqlite.
+        HOME: join(dir, 'home'),
+        ZCODE_DATA_BASE_DIR: join(dir, 'home'),
         ZCODE_DATA_DIR: join(dir, 'data'),
         XDG_CACHE_HOME: join(dir, 'cache'),
         ZCODE_PATCHES_HOME: join(dir, 'cache', 'zcode-patches'),
@@ -268,9 +309,26 @@ try {
   cdp = new Cdp(page.webSocketDebuggerUrl);
   await cdp.open();
 
-  await waitFor('workspace', START_TIMEOUT, async () =>
-    cdp.evaluate(`Boolean(document.querySelector('[data-testid="task-settings-button"]'))`),
-  );
+  let workspaceReadySince = 0;
+  await waitFor('workspace', START_TIMEOUT, async () => {
+    const probe = await cdp.evaluate(`(() => {
+      if (document.querySelector('[data-testid="onboarding-page"]')) {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }),
+        );
+        return 'onboarding';
+      }
+      return document.querySelector('[data-testid="task-settings-button"]') ? 'ready' : 'wait';
+    })()`);
+    if (probe !== 'ready') {
+      workspaceReadySince = 0;
+      return false;
+    }
+    if (!workspaceReadySince) workspaceReadySince = Date.now();
+    // The onboarding decision resolves asynchronously and may mount the page
+    // after the workspace shell first appears; require a quiet window.
+    return Date.now() - workspaceReadySince >= 1500;
+  });
   await cdp.evaluate(`document.querySelector('[data-testid="task-settings-button"]').click(); true`);
 
   let state = await waitFor('settings page', STEP_TIMEOUT, async () => {

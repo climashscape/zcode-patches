@@ -479,6 +479,58 @@ describe('conversation-window renderer payload', () => {
     });
   });
 
+  it('forwards only side pane deltas so tabs closed in the main window stay closed', () => {
+    document.body.innerHTML = '';
+    const { bridge } = fakeBridge({
+      role: 'conversation',
+      windowId: 2,
+      record: mainRecord,
+      records: [mainRecord],
+    });
+    setBridge(bridge);
+    rendererPayload(rendererHost().host);
+    const api = (globalThis as unknown as { __zcodeDetach?: { reportSidePane?: (value: unknown) => void } })
+      .__zcodeDetach!;
+    const tab1 = { id: 'tab-1', type: 'code-viewer' };
+    const tab2 = { id: 'tab-2', type: 'code-viewer' };
+    api.reportSidePane!({ workspaceKey: '/proj', ownerTaskId: 's1', tabs: [tab1], activeTabId: 'tab-1' });
+    bridge.pushSidePane.mockClear();
+    api.reportSidePane!({
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [tab1, tab2],
+      activeTabId: 'tab-2',
+    });
+    expect(bridge.pushSidePane).toHaveBeenCalledWith({
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [tab2],
+      activeTabId: 'tab-2',
+      reveal: true,
+    });
+    bridge.pushSidePane.mockClear();
+    api.reportSidePane!({ workspaceKey: '/proj', ownerTaskId: 's1', tabs: [tab2], activeTabId: 'tab-2' });
+    expect(bridge.pushSidePane).toHaveBeenCalledWith({
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [tab2],
+      removedIds: ['tab-1'],
+      activeTabId: 'tab-2',
+      reveal: true,
+    });
+    // Clicking the same active file again must re-send it so the main window
+    // can reopen it after having closed that tab in the meantime.
+    bridge.pushSidePane.mockClear();
+    api.reportSidePane!({ workspaceKey: '/proj', ownerTaskId: 's1', tabs: [tab2], activeTabId: 'tab-2' });
+    expect(bridge.pushSidePane).toHaveBeenCalledWith({
+      workspaceKey: '/proj',
+      ownerTaskId: 's1',
+      tabs: [tab2],
+      activeTabId: 'tab-2',
+      reveal: true,
+    });
+  });
+
   it('queues side pane tabs in the main window until its panel registers', () => {
     document.body.innerHTML = '';
     const { bridge, sidePane } = fakeBridge({
