@@ -151,6 +151,8 @@ const OPTION_MOUSE =
   /onMouseDown:(?<ev>[\w$]+)=>\{\k<ev>\.preventDefault\(\),!(?<dis>[\w$]+)&&(?<onSel>[\w$]+)\((?<flat>[\w$]+)\)\}/;
 const CONFIRM_COMMAND =
   /registerCommand\((?<command>[\w$]+),e=>(?<select>[\w$]+)\((?<index>[\w$]+)\)\?\(e\?\.preventDefault\(\),e\?\.stopPropagation\(\),!0\):!1/;
+const TRIGGER_PARSER =
+  /function (?<fn>[\w$]+)\((?<text>[\w$]+)\)\{let (?<match>[\w$]+)=(?<at>[\w$]+)\.exec\(\k<text>\)\?\?(?<base>[\w$]+)\.exec\(\k<text>\);return!\k<match>\|\|(?<han>[\w$]+)\.test\(\k<match>\[1\]\?\?``\)&&(?<dot>[\w$]+)\.test\(\k<match>\[3\]\?\?``\)\?null:\{trigger:(?<map>[\w$]+)\(\k<match>\[2\]\?\?``\),query:\k<match>\[3\]\?\?``\}\}/;
 
 /** Keep only identifier-to-count pairs; a damaged reader can never smuggle message text into the build. */
 export function sanitizeUsage(raw: unknown): UsageCounts {
@@ -213,6 +215,26 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
       };
 
       const component = one(COMPONENT_SIGNATURE, 'picker component signature');
+      const triggerParser = one(TRIGGER_PARSER, 'picker trigger parser');
+      const triggerFn = triggerParser.groups.fn!;
+      const triggerText = triggerParser.groups.text!;
+      const triggerMatch = triggerParser.groups.match!;
+      const triggerMap = triggerParser.groups.map!;
+      ctx.replace(
+        entry,
+        triggerParser,
+        `function ${triggerFn}(${triggerText}){` +
+          `let ${triggerMatch}=/(^|[^/@$#¥￥])([/@$#¥￥])([^\\s/@$#¥￥]*)$/.exec(${triggerText});` +
+          `if(!${triggerMatch})return null;` +
+          `let zcPrev=${triggerMatch}[1]??\`\`,zcTrigger=${triggerMatch}[2]??\`\`,zcQuery=${triggerMatch}[3]??\`\`;` +
+          `if(/\\p{Script=Han}/u.test(zcPrev)&&/\\S\\.\\S/.test(zcQuery))return null;` +
+          `if(zcTrigger===\`@\`&&/[A-Za-z0-9._%+-]/.test(zcPrev))return null;` +
+          `if(zcTrigger===\`/\`){let zcHead=${triggerText}.slice(0,${triggerMatch}.index+(${triggerMatch}[1]??\`\`).length),` +
+          `zcToken=zcHead.split(/\\s+/).pop()??\`\`;` +
+          `if(zcToken.indexOf(\`/\`)>=0||zcToken.indexOf(\`\\\\\`)>=0||zcToken.charAt(0)===\`.\`||zcToken.indexOf(\`:\`)>=0)return null}` +
+          `return{trigger:${triggerMap}(zcTrigger),query:zcQuery}}`,
+        'picker trigger parser',
+      );
       const hint = text.indexOf('chat.slash.searchHint', component.start);
       const window = within(text, component.start, hint > 0 ? hint : text.length);
       const inComponent = (pattern: RegExp, label: string, expected = 1): Located[] => {

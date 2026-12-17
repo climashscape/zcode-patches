@@ -82,7 +82,38 @@ describe('picker unit build', () => {
     expect(renderer).toContain('n=c.registerCommand(CG,e=>zcConfirm(b)?');
     expect(renderer).toContain('r=c.registerCommand(EG,e=>F(b)?');
     expect(renderer).toContain('zc-picker-multi-count');
+    expect(renderer).toContain('zcPrev=t[1]??``');
+    expect(renderer).toContain('zcTrigger===`@`');
     expect(build.manifest.clientVersion).toBe('4.2.0');
+  });
+
+  it('triggers picker popups anywhere in the current input', async () => {
+    const build = await buildPicker();
+    const renderer = build.files.get(RENDERER_JS)!;
+    const start = renderer.indexOf('function _Z(');
+    const end = renderer.indexOf('function vZ(', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const context: Record<string, unknown> = {
+      q7t: (value: string) => (value === '¥' || value === '￥' ? '$' : value),
+    };
+    context.globalThis = context;
+    const parse = runInNewContext(`${renderer.slice(start, end)};_Z`, context) as (
+      text: string,
+    ) => { trigger: string; query: string } | null;
+    expect(parse('/goal')).toEqual({ trigger: '/', query: 'goal' });
+    expect(parse('帮我看看/技能')).toEqual({ trigger: '/', query: '技能' });
+    expect(parse('hello/world')).toEqual({ trigger: '/', query: 'world' });
+    expect(parse('请 @设计')).toEqual({ trigger: '@', query: '设计' });
+    expect(parse('请@设计师')).toEqual({ trigger: '@', query: '设计师' });
+    expect(parse('请#文件')).toEqual({ trigger: '#', query: '文件' });
+    expect(parse('请$金额')).toEqual({ trigger: '$', query: '金额' });
+    expect(parse('¥预算')).toEqual({ trigger: '$', query: '预算' });
+    expect(parse('https://example.com')).toBeNull();
+    expect(parse('https:/example')).toBeNull();
+    expect(parse('../../assets/og.png')).toBeNull();
+    expect(parse('name@example.com')).toBeNull();
+    expect(parse('请@example.com')).toBeNull();
   });
 
   it('toggles multi-select on Cmd/Ctrl+click and marks picked options', async () => {
