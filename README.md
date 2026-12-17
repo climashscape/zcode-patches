@@ -89,6 +89,7 @@ Every command accepts `--json`, and `--help` explains its options.
 | `git-session-scope`    | Per-session repository binding in a non-repository container workspace: nested-repo discovery, draft/session repo pickers, auto-follow and manual lock from native tool operations, git request remapping. Off by default, experimental.                                                                    |
 | `worktree-nested-repo` | Worktree creation, fork-to-worktree and start-ref listing consume the renderer's nested `repoRoot` while keeping the primary-root fallback. Off by default, experimental.                                                                                                                                   |
 | `worktree-context`     | CLI bundle patch: worktree sessions load only the global and home workspace AGENTS.md and get a short worktree-copy reminder in the environment context. Off by default, experimental.                                                                                                                      |
+| `cli-prompt`           | CLI bundle patch: align the built-in system prompt with request-boundary injection, clear product branding from built-in prompt templates and unify language guidance; the official text stays while the switch is off. Off by default, experimental.                                                       |
 
 `zcode-patches list` shows the same information from the installed version, plus each unit's targets and dependencies.
 

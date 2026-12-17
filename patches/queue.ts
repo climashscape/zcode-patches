@@ -22,6 +22,7 @@ import { sidebarAppearance } from './sidebar-appearance/patch.js';
 import { startupCache } from './startup-cache/patch.js';
 import { toolGroupsExpanded } from './tool-groups-expanded/patch.js';
 import { usage } from './usage/patch.js';
+import { cliPrompt } from './cli-prompt/patch.js';
 import { worktreeContext } from './worktree-context/patch.js';
 import { worktreeNestedRepo } from './worktree-nested-repo/patch.js';
 
@@ -58,4 +59,5 @@ export const QUEUE: PatchUnit[] = [
   gitSessionScope,
   worktreeNestedRepo,
   worktreeContext,
+  cliPrompt,
 ];

@@ -88,6 +88,7 @@ zcode-patches rollback
 | `git-session-scope`    | 非仓库容器工作区按会话绑定当前 Git 仓库：嵌套仓库发现、草稿/会话选仓、按原生工具操作自动跟随与手动锁定、git 请求路径适配；默认关，实验性。                                                                           |
 | `worktree-nested-repo` | worktree 创建、fork 到 worktree 与分支候选列表读取渲染层传入的嵌套仓库 `repoRoot`，缺省保持项目主根回退；默认关，实验性。                                                                                            |
 | `worktree-context`     | CLI 补丁单元：worktree 会话只加载全局与 home 顶层 AGENTS.md，并在环境上下文追加只改当前 worktree 副本的提醒；默认关，实验性。                                                                                        |
+| `cli-prompt`           | CLI 补丁单元：消除内置系统提示词与请求边界注入的冲突，清除内置提示模板中的品牌字样并统一语言口径；开关关闭或回滚时保持官方原文；默认关，实验性。                                                                     |
 
 `zcode-patches list` 从已安装版本给出同样信息，并列出每个单元的目标与依赖。
 
