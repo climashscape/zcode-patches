@@ -268,7 +268,7 @@ describe('conversation-window renderer payload', () => {
     expect(saveFull).toHaveBeenCalledWith('/proj', 's1', mainRecord.snapshot.fullView);
     expect(saveCollapsedPref).toHaveBeenCalledWith('/proj', 's1', false);
 
-    expect(api.interceptSelect!('/proj', 's1', undefined)).toBe(true);
+    expect(api.interceptSelect!('/proj', 's1', undefined)).toBe(false);
     expect(bridge.focus).toHaveBeenCalledWith(mainRecord.key);
     expect(api.interceptSelect!('/other', 's1', undefined)).toBe(false);
     expect(api.forceSidePaneOpen!('/proj', undefined, 's1')).toBe(true);
@@ -308,16 +308,33 @@ describe('conversation-window renderer payload', () => {
     api.reportMainView!({ workspacePath: '/proj', taskId: 's1', detachedKey: mainRecord.key });
     api.reportMainView!({ workspacePath: '/proj', taskId: 's1', detachedKey: mainRecord.key });
     expect(bridge.reportView).toHaveBeenCalledTimes(1);
+    // Once the main window shows the detached full-view surface, selecting the
+    // same conversation only focuses the small window.
+    expect(api.interceptSelect!('/proj', 's1', undefined)).toBe(true);
+    // After switching to another conversation, selecting it again lets the host
+    // switch back so the main window re-enters the detached full-view surface.
+    api.reportMainView!({ workspacePath: '/proj', taskId: 's2', detachedKey: null });
+    expect(api.interceptSelect!('/proj', 's1', undefined)).toBe(false);
+    api.reportMainView!({ workspacePath: '/proj', taskId: 's1', detachedKey: mainRecord.key });
 
     const selected: unknown[][] = [];
     api.registerSelectTask!((workspacePath: string, taskId: string, identity?: string) => {
       selected.push([workspacePath, taskId, identity]);
     });
 
-    // Existing records are focused instead of opening a duplicate.
+    // Existing records are focused instead of opening a duplicate while the
+    // main window already shows that conversation's detached surface.
     await api.openDetach!(meta('/proj', 's1', 'Chat'));
     expect(bridge.focus).toHaveBeenCalledWith(mainRecord.key);
     expect(bridge.open).not.toHaveBeenCalled();
+    expect(selected).toEqual([]);
+
+    // Re-entering an existing detached conversation from another one also asks
+    // the main window to show its detached full-view surface again.
+    api.reportMainView!({ workspacePath: '/proj', taskId: 's2', detachedKey: null });
+    await api.openDetach!(meta('/proj', 's1', 'Chat'));
+    expect(selected).toEqual([['/proj', 's1', undefined]]);
+    selected.length = 0;
 
     await api.openDetach!(meta('/proj', 's2', 'New chat'));
     expect(bridge.open).toHaveBeenCalledWith({

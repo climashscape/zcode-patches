@@ -89,9 +89,11 @@ describe('conversation-window build', () => {
     expect(css).toContain(`/*${MARKER}:begin*/`);
     expect(css).toContain('data-zp-conversation-window');
     expect(css).toContain('zp-detach-recall');
-    expect(css).toContain('clip-path: inset(0 round 0 0 16px 16px) !important');
-    expect(css).toContain('border-radius: 16px 16px 0 0;');
-    expect(css).toContain('height: calc(100dvh - 40px) !important');
+    expect(css).toContain('padding: 44px 4px 4px');
+    expect(css).toContain('background: var(--color-background-win-alt, #2b2b2b)');
+    expect(css).toContain('clip-path: inset(0 round 0 0 12px 12px) !important');
+    expect(css).toContain('border-radius: 12px 12px 0 0;');
+    expect(css).toContain('height: 100% !important');
   }, 60_000);
 
   it('reports missing targets and missing or duplicated anchors', async () => {

@@ -87,6 +87,13 @@ interface RendererHost {
   saveCollapsedPref(key: string | null, ownerId: string | null | undefined, collapsed: boolean): void;
 }
 
+interface MainViewRecord {
+  workspacePath: string;
+  workspaceIdentity?: string;
+  taskId: string | null;
+  detachedKey: string | null;
+}
+
 interface TaskLike {
   taskId?: unknown;
   workspacePath?: unknown;
@@ -120,12 +127,7 @@ interface DetachApi {
   openDetach(meta: RowMeta): Promise<void>;
   takeBack(key: string): void;
   subscribe(listener: () => void): () => void;
-  reportMainView(view: {
-    workspacePath: string;
-    workspaceIdentity?: string;
-    taskId: string | null;
-    detachedKey: string | null;
-  }): void;
+  reportMainView(view: MainViewRecord): void;
   reportSidePane(payload: unknown): void;
   registerSidePaneApplier(fn: (payload: SidePanePayload) => boolean): () => void;
   shouldHandleUnread(target: {
@@ -201,6 +203,7 @@ export default (host: RendererHost): void => {
   let selector: ((workspacePath: string, taskId: string, identity?: string) => void) | null = null;
   let selectBypass = 0;
   let lastReportedView = '';
+  let lastMainView: MainViewRecord | null = null;
   const pendingOpenKeys = new Set<string>();
   const sidePaneAppliers = new Set<(payload: SidePanePayload) => boolean>();
   const pendingSidePane: SidePanePayload[] = [];
@@ -332,6 +335,13 @@ export default (host: RendererHost): void => {
     return null;
   };
 
+  const isViewingDetached = (record: PublicRecord): boolean => {
+    const view = lastMainView;
+    if (!view || view.detachedKey !== record.key || view.taskId !== record.sessionId) return false;
+    const viewWorkspaceKey = view.workspaceIdentity?.trim() || view.workspacePath;
+    return viewWorkspaceKey === record.workspaceKey;
+  };
+
   const eligibleMeta = (meta: RowMeta | null | undefined): meta is RowMeta => {
     if (!meta || typeof meta !== 'object') return false;
     if (typeof meta.workspacePath !== 'string' || !meta.workspacePath.trim()) return false;
@@ -396,6 +406,9 @@ export default (host: RendererHost): void => {
     const existing = activeRecordFor(workspaceKey, meta.sessionId);
     if (existing) {
       void bridge.focus(existing.key);
+      // Re-entering from another conversation must show the same detached full-view
+      // surface as the initial open, not just bring the small window forward.
+      if (!isViewingDetached(existing)) selectTaskForDetach(meta);
       return;
     }
     const pendingKey = JSON.stringify([workspaceKey, meta.sessionId]);
@@ -461,7 +474,10 @@ export default (host: RendererHost): void => {
       const record = activeRecordFor(workspaceKey, taskId);
       if (!record) return false;
       void bridge.focus(record.key);
-      return true;
+      // Only swallow the selection when the main window already shows this
+      // record's detached full-view surface. Otherwise let the host complete
+      // the switch so the main window re-enters that surface.
+      return isViewingDetached(record);
     },
     registerSelectTask(fn) {
       if (typeof fn === 'function') selector = fn;
@@ -485,6 +501,7 @@ export default (host: RendererHost): void => {
       const serialized = JSON.stringify(normalized);
       if (serialized === lastReportedView) return;
       lastReportedView = serialized;
+      lastMainView = normalized;
       try {
         bridge.reportView(normalized);
       } catch {

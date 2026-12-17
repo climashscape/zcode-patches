@@ -68,32 +68,46 @@ export default `
   opacity: 0.55;
 }
 
-/* ---- Small conversation window ------------------------------------------- */
+/* ---- Small conversation window -------------------------------------------
+   Mirror the main window's shell: a 16px-rounded gray window surface with a
+   4px ring around the inset 12px titlebar/content panel. */
 html[data-zp-conversation-window] #root {
   box-sizing: border-box;
-  padding-top: 40px;
+  height: 100dvh;
+  /* 4px outer ring + 40px titlebar; the frame fills the remaining area. */
+  padding: 44px 4px 4px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--color-background-win-alt, #2b2b2b) !important;
+}
+
+html[data-zp-conversation-window] #root > div.relative {
+  /* The host nests a h-dvh shell wrapper; keep it inside the padded #root. */
+  height: 100% !important;
+  max-height: 100% !important;
+}
+
+html[data-zp-conversation-window].window-transforming:not(.window-maximized) #root {
+  clip-path: inset(0 round 16px);
+  -webkit-clip-path: inset(0 round 16px);
+}
+
+html[data-zp-conversation-window].window-maximized #root {
+  border-radius: 0;
 }
 
 html[data-zp-conversation-window] [data-desktop-window-frame="true"] {
-  /* Host frame is h-dvh; subtract the 40px titlebar so the bottom is not cut. */
-  height: calc(100dvh - 40px) !important;
-  max-height: calc(100dvh - 40px) !important;
-  /* 16px ZCode radius on the bottom; titlebar rounds the top corners. */
-  border-radius: 0 0 16px 16px !important;
-  clip-path: inset(0 round 0 0 16px 16px) !important;
-  -webkit-clip-path: inset(0 round 0 0 16px 16px) !important;
-}
-
-html[data-zp-conversation-window].window-maximized [data-desktop-window-frame="true"] {
-  border-radius: 0 !important;
-  clip-path: none !important;
-  -webkit-clip-path: none !important;
-}
-
-html[data-zp-conversation-window].window-maximized #zp-conversation-titlebar {
-  border-radius: 0;
-  clip-path: none;
-  -webkit-clip-path: none;
+  /* The host frame (h-dvh) is the inset panel below the self-drawn titlebar. */
+  box-sizing: border-box;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)) !important;
+  border-top: 0 !important;
+  border-radius: 0 0 12px 12px !important;
+  clip-path: inset(0 round 0 0 12px 12px) !important;
+  -webkit-clip-path: inset(0 round 0 0 12px 12px) !important;
+  background: var(--color-background, #161616) !important;
 }
 
 html[data-zp-conversation-window] [data-workspace-sidebar-panel],
@@ -132,9 +146,9 @@ html[data-zp-conversation-window] [data-workspace-conversation-frame] {
 
 #zp-conversation-titlebar {
   position: fixed;
-  top: 0;
-  right: 0;
-  left: 0;
+  top: 4px;
+  right: 4px;
+  left: 4px;
   z-index: 2147483646;
   display: flex;
   box-sizing: border-box;
@@ -142,10 +156,10 @@ html[data-zp-conversation-window] [data-workspace-conversation-frame] {
   align-items: center;
   gap: 4px;
   padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--color-border, rgba(127, 127, 127, 0.25));
-  border-radius: 16px 16px 0 0;
-  clip-path: inset(0 round 16px 16px 0 0);
-  -webkit-clip-path: inset(0 round 16px 16px 0 0);
+  border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25));
+  border-radius: 12px 12px 0 0;
+  clip-path: inset(0 round 12px 12px 0 0);
+  -webkit-clip-path: inset(0 round 12px 12px 0 0);
   background: var(--color-background, var(--color-background-win-alt, #111));
   color: var(--color-foreground, #e6e6e6);
   -webkit-app-region: drag;
