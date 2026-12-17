@@ -232,6 +232,20 @@ try {
   mkdirSync(join(workspace, 'src'), { recursive: true });
   mkdirSync(join(workspace, 'docs'), { recursive: true });
   writeFileSync(join(workspace, 'package.json'), '{"name":"self-check-workspace","private":true}\n');
+  writeFileSync(join(workspace, 'LICENSE'), 'Apache-2.0\n');
+  writeFileSync(
+    join(workspace, 'README.md'),
+    [
+      '# zcode-patches',
+      '',
+      '[![CI](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml/badge.svg)](https://github.com/climashscape/zcode-patches/actions/workflows/ci.yml)',
+      '[![npm](https://img.shields.io/npm/v/zcode-patches)](https://www.npmjs.com/package/zcode-patches)',
+      '[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)',
+      '',
+      'A patch queue.',
+      '',
+    ].join('\n'),
+  );
   writeFileSync(join(workspace, 'src', 'a.ts'), 'export const alpha = 1;\nexport const label = "a";\n');
   writeFileSync(join(workspace, 'src', 'b.ts'), 'export const beta = 2;\n');
   writeFileSync(join(workspace, 'docs', 'c.md'), '# C\n\nSelf-check document.\n');
@@ -799,6 +813,40 @@ try {
     }
     pass('code preview highlights the current line');
 
+    await cdp.evaluate(`document.querySelector('[data-zp-fnb-collapse-all]')?.click(); true`);
+    await waitFor('collapse all directories', STEP_TIMEOUT, () =>
+      cdp.evaluate(
+        `document.querySelector(${rowSelector('src')})?.getAttribute('aria-expanded') === 'false'`,
+      ),
+    );
+    pass('collapse-all button folds every expanded directory');
+
+    await clickRow('README.md');
+    const markdown = await waitFor('markdown badge preview', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const preview = document.querySelector('[data-file-manager-pane] [data-testid="preview-pane"]');
+        if (!preview) return null;
+        const badges = [...preview.querySelectorAll('[data-zp-md-badge]')];
+        if (badges.length < 3) return null;
+        const text = preview.textContent || '';
+        const interactive = badges.map((badge) => Boolean(badge.closest('a,button')));
+        return {
+          count: badges.length,
+          blocked: text.includes('[blocked]'),
+          styles: badges.map((badge) => getComputedStyle(badge).display),
+          interactive,
+        };
+      })()`),
+    );
+    if (markdown.blocked) fail('markdown badge preview', 'blocked URL placeholder is visible');
+    if (!markdown.styles.every((display) => display === 'inline-block')) {
+      fail('markdown badge preview', JSON.stringify(markdown.styles));
+    }
+    if (!markdown.interactive.every(Boolean)) {
+      fail('markdown badge preview', JSON.stringify(markdown.interactive));
+    }
+    pass('README badges stay inline and relative links are not blocked', `count=${markdown.count}`);
+
     const persisted = await cdp.evaluate(`(() => {
       const key = Object.keys(localStorage).find((item) => item.startsWith('zcode-file-nav-workbench.v1:'));
       if (!key) return null;
@@ -811,14 +859,13 @@ try {
       !persisted.tabs.some((tab) => tab.pinned) ||
       !Array.isArray(persisted.history) ||
       persisted.history.length < 3 ||
-      !Array.isArray(persisted.expandedDirs) ||
-      persisted.expandedDirs.length < 1 ||
+      'expandedDirs' in persisted ||
       typeof persisted.directoryWidthPx !== 'number'
     ) {
       fail('workspace persistence payload', JSON.stringify(persisted));
     }
     pass(
-      'workspace persistence stores tabs, history, expansion and width',
+      'workspace persistence stores tabs, history and width without expansion state',
       `tabs=${persisted.tabs.length} history=${persisted.history.length} width=${persisted.directoryWidthPx}`,
     );
   }
