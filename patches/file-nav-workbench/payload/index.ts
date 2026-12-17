@@ -3,8 +3,6 @@ import {
   ancestorDirectories,
   directoryChildDepth,
   directoryClosure,
-  loadPersistedState,
-  patchPersistedState,
   pathsEqual,
   relativePathOf,
   type KeyValueStorage,
@@ -19,13 +17,6 @@ interface FileNavRuntimeApi {
   usePanel(args: PanelArgs): PanelResult;
   useTreeContext(args: TreeContextArgs): void;
   registerWorkspaceService(workspaceKey: string, service: unknown): void;
-  expandedSet(workspaceKey: string, workspacePath: string): Set<string> | undefined;
-  saveExpanded(workspaceKey: string, workspacePath: string, directories: Set<string>): void;
-  restoreExpanded(
-    load: (path: string) => Promise<unknown>,
-    workspaceKey: string,
-    workspacePath: string,
-  ): Promise<void>;
   previewDefaultWrap(inPanel: boolean): boolean | undefined;
   previewSettings(settings: unknown, inPanel: boolean): unknown;
   readonly directoryDefaultSize: string | undefined;
@@ -157,6 +148,11 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
           }
           return true;
         },
+        collapseAll: () => {
+          latest.current.treeData.setExpandedPaths(() => new Set());
+          pendingReveal.current = null;
+          setTick((value) => value + 1);
+        },
       };
       treeControllers.set(args.workspaceKey, controller);
       return () => {
@@ -175,36 +171,6 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
       current.virtualizer.scrollToIndex(index, { align: 'center' });
       pendingReveal.current = null;
     }, [args.rows, enabled, tick]);
-  };
-
-  const expandedSet = (workspaceKey: string, workspacePath: string): Set<string> | undefined => {
-    if (!isEnabled() || !persistEnabled()) return undefined;
-    const state = loadPersistedState(storage(), workspaceKey, true);
-    return new Set(directoryClosure(workspacePath, state.expandedDirs));
-  };
-
-  const saveExpanded = (workspaceKey: string, workspacePath: string, directories: Set<string>): void => {
-    if (!isEnabled() || !persistEnabled()) return;
-    patchPersistedState(
-      storage(),
-      workspaceKey,
-      { expandedDirs: directoryClosure(workspacePath, [...directories]) },
-      true,
-    );
-  };
-
-  const restoreExpanded = async (
-    load: (path: string) => Promise<unknown>,
-    workspaceKey: string,
-    workspacePath: string,
-  ): Promise<void> => {
-    if (!isEnabled() || !persistEnabled()) return;
-    const state = loadPersistedState(storage(), workspaceKey, true);
-    const directories = directoryClosure(workspacePath, state.expandedDirs);
-    for (const directory of directories) {
-      const result = await load(directory);
-      if (result === 'stale') break;
-    }
   };
 
   const previewDefaultWrap = (inPanel: boolean): boolean | undefined => {
@@ -230,9 +196,6 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
     usePanel,
     useTreeContext,
     registerWorkspaceService,
-    expandedSet,
-    saveExpanded,
-    restoreExpanded,
     previewDefaultWrap,
     previewSettings,
     get directoryDefaultSize(): string | undefined {

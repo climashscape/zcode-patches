@@ -147,10 +147,16 @@ function key(target: EventTarget, value: string, modifiers: Partial<KeyboardEven
   );
 }
 
-let testStorage: { clear(): void };
+let testStorage: {
+  clear(): void;
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+let testStorageMap: Map<string, string>;
 
 beforeEach(() => {
   const map = new Map<string, string>();
+  testStorageMap = map;
   const storage = {
     getItem: (key: string) => map.get(key) ?? null,
     setItem: (key: string, value: string) => void map.set(key, value),
@@ -191,12 +197,6 @@ describe('file navigation workbench payload', () => {
     expect(api.directoryDefaultSize).toBe('160px');
     expect(api.sidePaneDefaultSize).toBe('45%');
     api.registerWorkspaceService('/w/project', { marker: 1 });
-
-    api.saveExpanded('workspace:one', '/w/project', new Set(['/w/project/src/ui']));
-    expect([...(api.expandedSet('workspace:one', '/w/project') ?? [])]).toEqual([
-      '/w/project/src',
-      '/w/project/src/ui',
-    ]);
 
     installRuntime('test', CATALOG, {
       flags: { 'file-nav-workbench': true },
@@ -316,7 +316,14 @@ describe('file navigation workbench payload', () => {
     });
     expect(container.querySelector<HTMLButtonElement>('button[title="Forward"]')!.disabled).toBe(false);
 
-    // Remount restores persisted tabs and expansion/width helpers.
+    // Remount restores persisted tabs but stores no directory expansion state.
+    const storedKey = [...testStorageMap.keys()].find((key) =>
+      key.startsWith('zcode-file-nav-workbench.v1:'),
+    );
+    expect(storedKey).toBeDefined();
+    const stored = JSON.parse(testStorageMap.get(storedKey!) ?? 'null') as Record<string, unknown>;
+    expect(Array.isArray(stored.tabs)).toBe(true);
+    expect('expandedDirs' in stored).toBe(false);
     await act(async () => {
       root.unmount();
     });
@@ -343,7 +350,7 @@ describe('file navigation workbench payload', () => {
       values: {},
     });
     installWorkbench(createHost());
-    const expanded = new Set<string>();
+    const expanded = new Set<string>(['/w/project/src']);
     const loaded: Array<[string, number]> = [];
     const scrolled: Array<[number, string | undefined]> = [];
     const selected: string[] = [];
@@ -374,17 +381,45 @@ describe('file navigation workbench payload', () => {
       changedOnly: true,
       setChangedOnly: () => undefined,
     };
-    const container = document.createElement('div');
-    document.body.append(container);
-    const root = createRoot(container);
+    const treeContainer = document.createElement('div');
+    document.body.append(treeContainer);
+    const panelContainer = document.createElement('div');
+    panelContainer.setAttribute('data-file-manager-pane', 'true');
+    document.body.append(panelContainer);
+    const treeRoot = createRoot(treeContainer);
+    const panelRoot = createRoot(panelContainer);
     await act(async () => {
-      root.render(React.createElement(TreeHarness, { args }));
+      treeRoot.render(React.createElement(TreeHarness, { args }));
+      panelRoot.render(
+        React.createElement(Harness, {
+          source: { type: 'file', path: '/w/project/src/a.ts', title: 'a.ts' },
+          onNavigate: () => undefined,
+        }),
+      );
     });
-    // The controller is held by the module registry; reveal through the panel
-    // helper is not exposed directly here, so assert the tree hook mounted.
     expect(globalThis.__zcodePatchesFileNavWb).toBeDefined();
+
+    const collapse = panelContainer.querySelector<HTMLButtonElement>('[data-zp-fnb-collapse-all]');
+    expect(collapse).not.toBeNull();
     await act(async () => {
-      root.unmount();
+      collapse!.click();
+    });
+    expect([...expanded]).toEqual([]);
+
+    const reveal = panelContainer.querySelector<HTMLButtonElement>('[data-zp-fnb-reveal-action]');
+    expect(reveal).not.toBeNull();
+    await act(async () => {
+      reveal!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect([...expanded]).toEqual(['/w/project/src']);
+    expect(loaded).toEqual([['/w/project/src', 1]]);
+    expect(scrolled).toEqual([[0, 'center']]);
+    expect(selected).toEqual(['/w/project/src/a.ts']);
+
+    await act(async () => {
+      panelRoot.unmount();
+      treeRoot.unmount();
     });
   });
 });

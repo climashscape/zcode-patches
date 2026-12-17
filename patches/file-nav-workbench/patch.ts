@@ -193,42 +193,6 @@ export const fileNavWorkbench: PatchUnit = {
       ctx,
       entry,
       text,
-      '[v,y]=(0,Q.useState)(new Set),[b,x]',
-      '[v,y]=(0,Q.useState)(globalThis.__zcodePatchesFileNavWb?.expandedSet(t?.trim()||e,e)??new Set),[b,x]',
-      'tree expanded initial state',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'y(new Set),x(new Set),C(new Set),T(new Map),D(new Map),k(!1),j(new Set),',
-      'y(globalThis.__zcodePatchesFileNavWb?.expandedSet(__zpKey,e)??new Set),x(new Set),C(new Set),T(new Map),D(new Map),k(!1),j(new Set),',
-      'tree expanded reset state',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      '[A,j]=(0,Q.useState)(new Set),[M,N]=(0,Q.useState)(!1),P=(0,Q.useRef)(!1);',
-      '[A,j]=(0,Q.useState)(new Set),[M,N]=(0,Q.useState)(!1),P=(0,Q.useRef)(!1);let __zpKey=t?.trim()||e,__zpExpKey=(0,Q.useRef)(e);(0,Q.useEffect)(()=>{if(__zpExpKey.current!==e){__zpExpKey.current=e;return}globalThis.__zcodePatchesFileNavWb?.saveExpanded?.(__zpKey,e,v)},[v,e,t]);',
-      'tree expanded persistence',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'B(e,0,{force:!0,workspaceGeneration:t}),V({workspaceGeneration:t}),',
-      'B(e,0,{force:!0,workspaceGeneration:t}),V({workspaceGeneration:t}),void globalThis.__zcodePatchesFileNavWb?.restoreExpanded?.((p)=>B(p,aj(e,p),{workspaceGeneration:t}),__zpKey,e),',
-      'tree expanded restore',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
       'te=md({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});',
       'te=md({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});globalThis.__zcodePatchesFileNavWb?.useTreeContext({workspacePath:e,workspaceIdentity:n,workspaceKey:n?.trim()||e,activePath:s,rows:ee,virtualizer:te,treeData:D,selectedPath:_,setSelectedPath:v,searchQuery:y,setSearchQuery:b,changedOnly:x,setChangedOnly:S});',
       'tree workbench context',

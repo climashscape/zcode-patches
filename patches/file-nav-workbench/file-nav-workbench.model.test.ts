@@ -111,7 +111,6 @@ describe('file navigation workbench model', () => {
         activeTabPath: '/w/a.ts',
         history: ['/w/a.ts', '/w/a.ts', '/w/b.ts'],
         historyIndex: 1,
-        expandedDirs: ['/w/src/ui', '/w/src'],
         directoryWidthPx: 260,
       },
       true,
@@ -120,6 +119,7 @@ describe('file navigation workbench model', () => {
     expect(loaded.tabs).toHaveLength(2);
     expect(loaded.history).toEqual(['/w/a.ts', '/w/b.ts']);
     expect(loaded.directoryWidthPx).toBe(260);
+    expect('expandedDirs' in loaded).toBe(false);
     expect(loadPersistedState(storage, 'workspace:two', true)).toEqual(emptyWorkbenchState());
     expect(loadPersistedState(storage, 'workspace:one', false)).toEqual(emptyWorkbenchState());
 
@@ -139,7 +139,7 @@ describe('file navigation workbench model', () => {
     expect(legacy.version).toBe(2);
     expect(legacy.directoryWidthPx).toBeNull();
     expect(legacy.tabs).toHaveLength(1);
-    expect(legacy.expandedDirs).toEqual(['/w/src']);
+    expect('expandedDirs' in legacy).toBe(false);
   });
 
   it('orders directory closure and resolves ancestors and relative widths', () => {

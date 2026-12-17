@@ -98,9 +98,11 @@ describe(`${ID} unit build`, () => {
     expect(js).toContain('directoryDefaultSize??`192px`');
     expect(js).toContain('conversationColumnDefaultSize??`52%`');
     expect(js).toContain('sidePaneDefaultSize??`45%`');
-    expect(js).toContain('expandedSet(t?.trim()||e,e)');
-    expect(js).toContain('saveExpanded?.(__zpKey,e,v)');
-    expect(js).toContain('restoreExpanded?.((p)=>B(p,aj(e,p)');
+    expect(js).toContain('[v,y]=(0,Q.useState)(new Set),[b,x]');
+    expect(js).toContain('y(new Set),x(new Set),C(new Set),T(new Map),D(new Map),k(!1),j(new Set),');
+    expect(js).not.toContain('expandedSet');
+    expect(js).not.toContain('saveExpanded');
+    expect(js).not.toContain('restoreExpanded');
 
     // Disabled-by-default stylesheet is guarded by the runtime CSS switch.
     expect(css).toContain('html[data-zp-on~="file-nav-workbench"]');

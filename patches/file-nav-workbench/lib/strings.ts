@@ -7,6 +7,7 @@ const ZH = {
   historyCount: '导航历史（{count}）',
   historyEmpty: '暂无导航历史',
   reveal: '定位当前文件',
+  collapseAll: '折叠全部目录',
   quickOpen: '快速打开文件',
   quickOpenPlaceholder: '输入文件名或路径搜索',
   recent: '最近打开',
@@ -37,6 +38,7 @@ const EN: Record<keyof typeof ZH, string> = {
   historyCount: 'Navigation history ({count})',
   historyEmpty: 'No navigation history',
   reveal: 'Reveal active file',
+  collapseAll: 'Collapse all directories',
   quickOpen: 'Quick open file',
   quickOpenPlaceholder: 'Search by file name or path',
   recent: 'Recent',
@@ -67,6 +69,7 @@ export interface WorkbenchStrings {
   historyCount: (count: number) => string;
   historyEmpty: string;
   reveal: string;
+  collapseAll: string;
   quickOpen: string;
   quickOpenPlaceholder: string;
   recent: string;

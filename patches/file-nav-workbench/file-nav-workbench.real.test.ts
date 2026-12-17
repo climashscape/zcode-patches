@@ -21,8 +21,8 @@ real(`${ID} unit on the installed client`, () => {
     const renderer = build.entries.get(rendererEntry!.path)!;
     const css = build.entries.get(cssEntry!.path)!;
 
-    // Sixteen anchor edits plus the begin/end markers of the appended payload.
-    expect(renderer.split(`zcode-patches:${ID}`).length - 1).toBe(18);
+    // Twelve anchor edits plus the begin/end markers of the appended payload.
+    expect(renderer.split(`zcode-patches:${ID}`).length - 1).toBe(14);
     expect(css.split(`zcode-patches:${ID}`).length - 1).toBe(2);
 
     expect(renderer).toContain('__zpFN=globalThis.__zcodePatchesFileNavWb?.usePanel(');
@@ -39,9 +39,9 @@ real(`${ID} unit on the installed client`, () => {
     expect(renderer).toContain('directoryDefaultSize??`192px`');
     expect(renderer).toContain('conversationColumnDefaultSize??`52%`');
     expect(renderer).toContain('sidePaneDefaultSize??`45%`');
-    expect(renderer).toContain('expandedSet(t?.trim()||e,e)');
-    expect(renderer).toContain('saveExpanded?.(__zpKey,e,v)');
-    expect(renderer).toContain('restoreExpanded?.((p)=>B(p,aj(e,p)');
+    expect(renderer).not.toContain('expandedSet');
+    expect(renderer).not.toContain('saveExpanded');
+    expect(renderer).not.toContain('restoreExpanded');
     expect(renderer).toContain('globalThis.__zcodePatchesFileNavWb=');
 
     expect(css).toContain('html[data-zp-on~="file-nav-workbench"]');

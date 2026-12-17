@@ -122,4 +122,5 @@ export interface TreeContextArgs {
 
 export interface TreeController {
   reveal: (path: string, options?: { directory?: boolean }) => Promise<boolean>;
+  collapseAll: () => void;
 }

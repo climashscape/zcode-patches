@@ -25,7 +25,6 @@ export interface WorkbenchState {
   activeTabPath: string | null;
   history: string[];
   historyIndex: number;
-  expandedDirs: string[];
   directoryWidthPx: number | null;
 }
 
@@ -64,7 +63,6 @@ export function emptyWorkbenchState(): WorkbenchState {
     activeTabPath: null,
     history: [],
     historyIndex: -1,
-    expandedDirs: [],
     directoryWidthPx: null,
   };
 }
@@ -218,20 +216,6 @@ export function normalizeWorkbenchState(raw: unknown): WorkbenchState {
     historyIndex = Math.min(history.length - 1, Math.max(0, rawIndex));
   }
 
-  const expandedDirs: string[] = [];
-  const seenDirs = new Set<string>();
-  if (Array.isArray(raw.expandedDirs)) {
-    for (const item of raw.expandedDirs) {
-      if (typeof item !== 'string') continue;
-      const path = item.trim();
-      if (!path) continue;
-      const key = comparablePath(path);
-      if (seenDirs.has(key)) continue;
-      seenDirs.add(key);
-      expandedDirs.push(path);
-    }
-  }
-
   const directoryWidthPx =
     raw.version === STATE_VERSION &&
     typeof raw.directoryWidthPx === 'number' &&
@@ -246,7 +230,6 @@ export function normalizeWorkbenchState(raw: unknown): WorkbenchState {
     activeTabPath,
     history,
     historyIndex,
-    expandedDirs,
     directoryWidthPx,
   };
 }

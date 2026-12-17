@@ -49,6 +49,7 @@ interface PanelActions {
   moveHistory(delta: number): void;
   jumpHistory(index: number): void;
   revealPath(path: string, options?: { directory?: boolean }): Promise<boolean>;
+  collapseAll(): void;
   resizeDirectory(delta: number): void;
   openQuickOpen(): void;
   closeQuickOpen(): void;
@@ -296,6 +297,11 @@ export function createPanelHook(
         if (fallback) return fallback.revealInDom(path, options);
         return false;
       },
+      collapseAll: () => {
+        const current = latestRef.current;
+        if (!current.enabled) return;
+        helpers.controllers.get(current.workspaceKey)?.collapseAll();
+      },
       resizeDirectory: (delta) => {
         const current = latestRef.current;
         if (!current.enabled) return;
@@ -451,6 +457,7 @@ export function createPanelHook(
               const path = latestRef.current.args.source?.path;
               if (path) void actionsRef.current?.revealPath(path, { directory: false });
             },
+            onCollapseAll: () => actionsRef.current?.collapseAll(),
           })
         : null;
 

@@ -51,8 +51,8 @@ export const FILE_NAV_WORKBENCH_SETTINGS: SettingDef[] = [
     kind: 'toggle',
     label: { zh: '按工作区持久化状态', en: 'Persist workspace state' },
     description: {
-      zh: '跨重开与重启保存打开标签、固定标签、历史、目录展开和面板宽度。',
-      en: 'Persist open and pinned tabs, history, expanded directories and panel width across reloads.',
+      zh: '跨重开与重启保存打开标签、固定标签、历史和面板宽度；目录展开状态始终不保存。',
+      en: 'Persist open and pinned tabs, history and panel width across reloads; directory expansion is never saved.',
     },
     default: SETTING_DEFAULTS.persistWorkspaceState,
   },

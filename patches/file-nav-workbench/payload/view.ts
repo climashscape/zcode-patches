@@ -7,6 +7,7 @@ export interface ViewKit {
   ForwardIcon: unknown;
   HistoryIcon: unknown;
   RevealIcon: unknown;
+  CollapseAllIcon: unknown;
   PinIcon: unknown;
   CloseIcon: unknown;
   HeaderNav: unknown;
@@ -74,6 +75,7 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
     'M18 12h4',
     'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
   ]);
+  const CollapseAllIcon = makeIcon(['m7 20 5-5 5 5', 'm7 4 5 5 5-5']);
   const PinIcon = makeIcon(['M12 17v5', 'M9 3h6l1 7 3 3H5l3-3 1-7Z']);
   const CloseIcon = makeIcon(['M18 6 6 18', 'm6 6 12 12']);
 
@@ -126,6 +128,7 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
     onForward: () => void;
     onJumpHistory: (index: number) => void;
     onReveal: () => void;
+    onCollapseAll: () => void;
   }): Element => {
     const [open, setOpen] = React.useState(false);
     const [position, setPosition] = React.useState({ left: 16, top: 48 });
@@ -274,6 +277,12 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
           disabled: !props.canReveal,
           data: { 'data-zp-fnb-reveal-action': 'true' },
         }),
+        renderButton({
+          label: strings.collapseAll,
+          icon: CollapseAllIcon,
+          onClick: props.onCollapseAll,
+          data: { 'data-zp-fnb-collapse-all': 'true' },
+        }),
       ],
     });
   };
@@ -404,6 +413,7 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
     ForwardIcon,
     HistoryIcon,
     RevealIcon,
+    CollapseAllIcon,
     PinIcon,
     CloseIcon,
     HeaderNav,
