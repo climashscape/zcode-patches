@@ -67,6 +67,7 @@ zcode-patches rollback
 | `patch-settings`       | 官方设置页里的「补丁」分区。                                                                                                                                                   |
 | `open-with`            | 「用其他应用打开」，应用清单按本机 XDG 桌面项运行期探测。                                                                                                                      |
 | `db-watch`             | 外部程序写库后几十毫秒内重读会话列表。                                                                                                                                         |
+| `session-curator`      | 在应用内监听闲置会话，用当前模型生成中文标题并归入已有分组，再刷新侧栏；替代外部的会话重命名定时任务。默认关，实验性。                                                         |
 | `startup-cache`        | 每进程首次的工作区呈现与客户端场景走本地副本。                                                                                                                                 |
 | `open-probe`           | 会话打开先于账号配置屏障，并记录各阶段耗时。                                                                                                                                   |
 | `sidebar-appearance`   | 侧栏对齐与间距，像素偏移做成设置项。                                                                                                                                           |

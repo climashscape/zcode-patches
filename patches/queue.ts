@@ -16,6 +16,7 @@ import { patchSettings } from './patch-settings/patch.js';
 import { picker } from './picker/patch.js';
 import { pinnedFirst } from './pinned-first/patch.js';
 import { runtime } from './runtime/patch.js';
+import { sessionCurator } from './session-curator/patch.js';
 import { sidebarAppearance } from './sidebar-appearance/patch.js';
 import { startupCache } from './startup-cache/patch.js';
 import { toolGroupsExpanded } from './tool-groups-expanded/patch.js';
@@ -33,6 +34,7 @@ export const QUEUE: PatchUnit[] = [
   patchSettings,
   openWith,
   dbWatch,
+  sessionCurator,
   startupCache,
   openProbe,
   sidebarAppearance,
