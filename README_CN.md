@@ -85,6 +85,9 @@ zcode-patches rollback
 | `icon-fill`            | 构建期从官方图标生成满格窗口与托盘图标。                                                                                                                                                                             |
 | `conversation-window`  | 把本地项目的普通对话从任务列表拖出（或用行菜单「在独立窗口打开」）放进独立顶层小窗；主窗口保留任务列表与「对话已摘出」全视图占位，可收回或关闭后恢复原布局。                                                         |
 | `custom-css`           | 设置页里写一小段 CSS，实时生效；默认关，实验性。                                                                                                                                                                     |
+| `git-session-scope`    | 非仓库容器工作区按会话绑定当前 Git 仓库：嵌套仓库发现、草稿/会话选仓、按原生工具操作自动跟随与手动锁定、git 请求路径适配；默认关，实验性。                                                                           |
+| `worktree-nested-repo` | worktree 创建、fork 到 worktree 与分支候选列表读取渲染层传入的嵌套仓库 `repoRoot`，缺省保持项目主根回退；默认关，实验性。                                                                                            |
+| `worktree-context`     | CLI 补丁单元：worktree 会话只加载全局与 home 顶层 AGENTS.md，并在环境上下文追加只改当前 worktree 副本的提醒；默认关，实验性。                                                                                        |
 
 `zcode-patches list` 从已安装版本给出同样信息，并列出每个单元的目标与依赖。
 

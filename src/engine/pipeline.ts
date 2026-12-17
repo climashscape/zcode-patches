@@ -75,7 +75,7 @@ export function runPatches(
   session: BuildSession,
   options: { checkSyntax?: boolean; checkScope?: boolean } = {},
 ): PatchResult {
-  const targets = resolveTargets(session.archive);
+  const targets = resolveTargets(session.archive, session.inputs.cliText !== undefined);
   for (const unit of session.selected) {
     if (!unit.compat.includes(session.inputs.clientVersion)) {
       return fail(

@@ -1,7 +1,8 @@
-import { assertParses } from './js-analysis.js';
+import { assertParses, introducedGlobals, RUNTIME_GLOBALS, unresolvedGlobals } from './js-analysis.js';
+import { sha256 } from './asar/integrity.js';
 import type { AsarReader } from './asar/archive.js';
-import { LEGACY_MARKERS } from './build.js';
-import type { BuildManifest } from './manifest.js';
+import { LEGACY_MARKERS, OWN_MARKER } from './build.js';
+import type { BuildManifest, CliManifest } from './manifest.js';
 
 export interface Check {
   name: string;
@@ -143,4 +144,57 @@ export function verifyBuiltArchive(
   manifest: BuildManifest,
 ): Check[] {
   return verifyArchive(built, manifest, original, { deep: true });
+}
+
+/** Verify the patched Node CLI bundle against its build record and (when supplied) its pristine source. */
+export function verifyCliText(built: string, manifest: CliManifest, original?: string | null): Check[] {
+  const checks: Check[] = [];
+  const add = (name: string, ok: boolean, detail?: string): void => {
+    checks.push(ok ? { name, ok } : { name, ok, detail });
+  };
+  const entry = manifest.entries[0];
+  add('cli: build record carries one entry', manifest.entries.length === 1 && entry?.path === manifest.path);
+  if (entry) {
+    const digest = sha256Text(built);
+    add('cli: bytes match the build', digest === entry.sha256);
+    add('cli: artifact hash matches the build', digest === manifest.artifactSha256);
+  }
+  for (const unit of manifest.units) {
+    const expected = unit.markers[manifest.path] ?? 0;
+    add(
+      `cli: marker of ${unit.id} occurs ${expected} times`,
+      count(built, `zcode-patches:${unit.id}`) === expected,
+    );
+  }
+  const parsed = parses(built, 'script');
+  add('cli: parses as script', parsed.ok, parsed.ok ? undefined : parsed.error);
+  if (original !== undefined && original !== null) {
+    const before = unresolvedGlobals(original, 'script');
+    const after = unresolvedGlobals(built, 'script');
+    const introduced = introducedGlobals(before, after, RUNTIME_GLOBALS);
+    add(
+      'cli: references no undefined globals introduced by patching',
+      introduced.length === 0,
+      introduced.slice(0, 20).join(', '),
+    );
+    add('cli: official source carries no patch marker', !original.includes(OWN_MARKER));
+    add(
+      'cli: source bytes match the build record',
+      sha256Text(original) === manifest.sourceSha256,
+      sha256Text(original),
+    );
+  }
+  const known = new Set(manifest.units.map((unit) => unit.id));
+  const foreign = new Set<string>();
+  for (const match of built.matchAll(/zcode-patches:([a-z0-9-]+)/g)) {
+    if (!known.has(match[1]!)) foreign.add(match[1]!);
+  }
+  add('cli: no markers of units outside the manifest', foreign.size === 0, [...foreign].join(', '));
+  const legacy = LEGACY_MARKERS.find((marker) => built.includes(marker));
+  add('cli: free of predecessor markers', legacy === undefined, legacy);
+  return checks;
+}
+
+function sha256Text(text: string): string {
+  return sha256(Buffer.from(text, 'utf8'));
 }

@@ -19,6 +19,7 @@ interface Edit {
 export class FileEdits {
   private readonly edits: Edit[] = [];
   private readonly appended: Array<{ unit: string; code: string }> = [];
+  private readonly prepended: Array<{ unit: string; code: string }> = [];
 
   constructor(readonly original: string) {}
 
@@ -40,16 +41,29 @@ export class FileEdits {
     this.appended.push({ unit, code });
   }
 
+  /** Insert code at the top of the script, after a shebang and any directive prologue. */
+  prepend(code: string, unit: string): void {
+    this.prepended.push({ unit, code });
+  }
+
   /** Every unit that touched this file, in first-touch order. */
   units(): string[] {
     const seen = new Set<string>();
     for (const edit of this.edits) seen.add(edit.unit);
     for (const item of this.appended) seen.add(item.unit);
+    for (const item of this.prepended) seen.add(item.unit);
     return [...seen];
   }
 
   apply(): string {
-    const sorted = [...this.edits].sort((a, b) => a.start - b.start || a.end - b.end);
+    const edits = [...this.edits];
+    if (this.prepended.length > 0) {
+      const at = topInsertionOffset(this.original);
+      for (const item of this.prepended) {
+        edits.push({ unit: item.unit, start: at, end: at, replacement: item.code, label: 'prepend' });
+      }
+    }
+    const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
     for (let index = 1; index < sorted.length; index += 1) {
       const previous = sorted[index - 1]!;
       const current = sorted[index]!;
@@ -79,6 +93,24 @@ export class FileEdits {
     for (const item of this.appended) out += item.code;
     return out;
   }
+}
+
+/**
+ * Where prepended code may land without breaking the script's header: after a
+ * shebang line and after a `"use strict"` directive, so strict mode still
+ * applies to the host module. Everywhere else that is simply offset zero.
+ */
+function topInsertionOffset(text: string): number {
+  let offset = 0;
+  if (text.startsWith('#!')) {
+    const newline = text.indexOf('\n');
+    offset = newline < 0 ? text.length : newline + 1;
+  }
+  const head = text.slice(offset);
+  const directive = head.match(
+    /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:"use strict"|'use strict')\s*;?/,
+  );
+  return offset + (directive ? directive[0].length : 0);
 }
 
 /** Assert that a replacement string mentions no identifier the host file never declares. */

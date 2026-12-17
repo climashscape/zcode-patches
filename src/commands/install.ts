@@ -57,6 +57,10 @@ export interface InstallBuildOptions {
   sourcePath?: string;
   /** Move a stale official copy here in the same privileged step, before the new one is kept. */
   archiveBackup?: { path: string; sha256: string };
+  /** Build the CLI bundle from this copy instead of the kept official one. */
+  cliSourcePath?: string;
+  /** Move a stale official CLI copy here before installing, as for the archive backup. */
+  cliArchiveBackup?: { path: string; sha256: string };
 }
 
 /** Build the queue and put it in place. Shared with `reinstall`, which calls it after restoring the official archive. */
@@ -69,7 +73,7 @@ export function installBuild(
   if (readInstalled(paths.stateFile)) {
     return fail('already-patched', 'this tool already installed a build; run zcode-patches rollback first');
   }
-  const staged = buildStaged(selection, args, undefined, options.sourcePath);
+  const staged = buildStaged(selection, args, undefined, options.sourcePath, options.cliSourcePath);
   const live = join(staged.client.resourcesDir, 'app.asar');
   const plan: ApplyPlan = {
     action: 'install',
@@ -78,7 +82,20 @@ export function installBuild(
     currentSha256: staged.manifest.sourceSha256,
     artifactSha256: staged.manifest.artifactSha256,
     ...(options.archiveBackup ? { archiveBackup: options.archiveBackup } : {}),
+    ...(staged.manifest.cli
+      ? {
+          cli: {
+            staged: staged.cliArtifact ?? join(staged.client.resourcesDir, 'unused'),
+            currentSha256: staged.manifest.cli.sourceSha256,
+            artifactSha256: staged.manifest.cli.artifactSha256,
+            ...(options.cliArchiveBackup ? { archiveBackup: options.cliArchiveBackup } : {}),
+          },
+        }
+      : {}),
   };
+  if (staged.manifest.cli && !staged.cliArtifact) {
+    return fail('no-staged', 'the CLI bundle was built but no staged CLI artifact is available');
+  }
   const planFile = writePlan(paths.cacheDir, plan);
   const { privileged } = applyPlan(plan, process.argv[1] ?? process.execPath, planFile);
   writeInstalled(paths.stateFile, {

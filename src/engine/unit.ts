@@ -5,13 +5,17 @@ import type { LocalizedText, SettingDef } from '../payload-kit/settings.js';
 import type { Symbols } from './symbols.js';
 
 /** Fixed injection points; every patch names the ones it touches. */
-export type TargetId = 'main' | 'host' | 'preload' | 'rendererJs' | 'rendererCss';
+export type TargetId = 'main' | 'host' | 'preload' | 'rendererJs' | 'rendererCss' | 'cli';
 
 export const MAIN: TargetId = 'main';
 export const HOST: TargetId = 'host';
 export const PRELOAD: TargetId = 'preload';
 export const RENDERER_JS: TargetId = 'rendererJs';
 export const RENDERER_CSS: TargetId = 'rendererCss';
+/** The Node CLI bundle shipped beside the archive (`resources/glm/zcode.cjs`). */
+export const CLI: TargetId = 'cli';
+/** Manifest/entry path for the CLI bundle, relative to the resources directory. */
+export const CLI_ENTRY = 'glm/zcode.cjs';
 
 export type {
   LocalizedText,
@@ -50,6 +54,8 @@ export interface BuildInputs {
   skillUsage: Record<string, number>;
   /** Directory holding app.asar, for client resources that live outside the archive; absent in fixture builds. */
   resourcesDir?: string;
+  /** Pristine text of the CLI bundle when the build includes CLI units; absent otherwise. */
+  cliText?: string;
 }
 
 export interface PayloadArgs {
@@ -76,6 +82,8 @@ export interface PatchContext {
   appendCode(entry: string, code: string): void;
   /** Append this unit's compiled payload `name`, wrapped so a throw cannot take the host module down. */
   appendPayload(entry: string, name: string, args?: PayloadArgs): void;
+  /** Run this unit's compiled payload `name` at the top of the file, after shebang and directives. */
+  prependPayload(entry: string, name: string, args?: PayloadArgs): void;
   /** Append CSS to the renderer stylesheet, guarded by this unit's runtime switch. */
   appendCss(css: string): void;
   /** The compiled payload expression, e.g. to inline it in a replacement. */

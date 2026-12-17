@@ -6,6 +6,15 @@ import type { PatchResult } from './pipeline.js';
  * answer "is this file patched, and with what" from this manifest plus the
  * markers it lists; none of them know any patch unit.
  */
+export interface CliManifest {
+  /** Live path relative to the resources directory. */
+  path: string;
+  sourceSha256: string;
+  artifactSha256: string;
+  units: Array<{ id: string; markers: Record<string, number> }>;
+  entries: Array<{ path: string; kind: 'script'; sha256: string }>;
+}
+
 export interface BuildManifest {
   tool: 'zcode-patches';
   toolVersion: string;
@@ -19,19 +28,38 @@ export interface BuildManifest {
   units: Array<{ id: string; markers: Record<string, number> }>;
   /** Per changed entry: its kind and the sha256 of its patched bytes. */
   entries: Array<{ path: string; kind: 'module' | 'script' | 'css'; sha256: string }>;
+  /** Present when the build also patched the Node CLI bundle beside the archive. */
+  cli?: CliManifest;
 }
 
 export function isManifest(value: unknown): value is BuildManifest {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Partial<BuildManifest>;
-  return (
+  if (!(
     candidate.tool === 'zcode-patches' &&
     typeof candidate.toolVersion === 'string' &&
     typeof candidate.clientVersion === 'string' &&
     typeof candidate.artifactSha256 === 'string' &&
     Array.isArray(candidate.units) &&
     Array.isArray(candidate.entries)
-  );
+  )) {
+    return false;
+  }
+  if (candidate.cli !== undefined) {
+    const cli = candidate.cli as Partial<CliManifest>;
+    if (
+      typeof cli !== 'object' ||
+      cli === null ||
+      typeof cli.path !== 'string' ||
+      typeof cli.sourceSha256 !== 'string' ||
+      typeof cli.artifactSha256 !== 'string' ||
+      !Array.isArray(cli.units) ||
+      !Array.isArray(cli.entries)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Marker counts per unit and entry, in queue order, for every unit that changed something. */

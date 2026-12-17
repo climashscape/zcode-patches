@@ -13,6 +13,12 @@ export interface Client {
   liveArchive: string;
   /** Pristine copy kept next to it once this tool has installed once, else undefined. */
   backupArchive?: string;
+  /** The Node CLI bundle beside the archive, when this client ships one. */
+  liveCli?: string;
+  /** Pristine copy of the CLI bundle kept on first CLI install. */
+  backupCli?: string;
+  /** Directory holding the CLI bundle (`resources/glm`). */
+  cliDir?: string;
 }
 
 const RESOURCE_CANDIDATES = [
@@ -67,7 +73,16 @@ function clientAt(resourcesDir: string): Client {
     return fail('client-not-found', `${resourcesDir} has no app.asar`);
   }
   const backupArchive = join(resourcesDir, 'app.asar.orig');
-  return { resourcesDir, liveArchive, ...(existsSync(backupArchive) ? { backupArchive } : {}) };
+  const cliDir = join(resourcesDir, 'glm');
+  const liveCli = join(cliDir, 'zcode.cjs');
+  const backupCli = join(cliDir, 'zcode.cjs.orig');
+  return {
+    resourcesDir,
+    liveArchive,
+    ...(existsSync(backupArchive) ? { backupArchive } : {}),
+    ...(existsSync(liveCli) ? { liveCli, cliDir } : {}),
+    ...(existsSync(liveCli) && existsSync(backupCli) ? { backupCli } : {}),
+  };
 }
 
 /**

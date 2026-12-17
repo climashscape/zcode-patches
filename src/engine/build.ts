@@ -8,8 +8,8 @@ import { fail } from './errors.js';
 import { type BuildManifest, unitMarkers } from './manifest.js';
 import { type PatchResult, runPatches, selectUnits, type SelectionOptions } from './pipeline.js';
 import { BuildSession, moduleKind, resolveTargets } from './session.js';
-import { type BuildInputs, type PatchUnit } from './unit.js';
-import { verifyBuiltArchive } from './verify.js';
+import { CLI, CLI_ENTRY, type BuildInputs, type PatchUnit } from './unit.js';
+import { verifyBuiltArchive, verifyCliText } from './verify.js';
 
 /** Markers left by the predecessor tool. Its patches must be rolled back before this one builds. */
 export const LEGACY_MARKERS = [
@@ -34,6 +34,13 @@ export const LEGACY_MARKERS = [
 export const OWN_MARKER = 'zcode-patches:';
 const PATCHABLE = /^\/out\/.*\.(?:js|cjs|mjs|css)$/;
 
+export interface CliBuildInput {
+  /** Pristine CLI bundle text. */
+  sourceText: string;
+  /** Path the verified patched CLI bundle is written to. */
+  outputPath: string;
+}
+
 export interface BuildOptions {
   sourcePath: string;
   outputPath: string;
@@ -45,6 +52,8 @@ export interface BuildOptions {
   payloadOf?: (unit: string, name: string) => string;
   /** Scope analysis is the slowest gate; tests of unrelated engine parts turn it off. */
   checkScope?: boolean;
+  /** Present when CLI units may be selected; rewritten beside the archive. */
+  cli?: CliBuildInput;
 }
 
 /** Read `version` from the client's package.json inside the archive. */
@@ -96,7 +105,11 @@ export function describeTargets(archive: AsarReader): Partial<Record<string, str
 }
 
 /** Build the patched archive in a staging file, verify it, then move it into place. */
-export function buildArchive(options: BuildOptions): { manifest: BuildManifest; result: PatchResult } {
+export function buildArchive(options: BuildOptions): {
+  manifest: BuildManifest;
+  result: PatchResult;
+  cliArtifact?: string;
+} {
   const archive = AsarReader.open(options.sourcePath);
   try {
     const shape = archive.intact();
@@ -106,17 +119,27 @@ export function buildArchive(options: BuildOptions): { manifest: BuildManifest; 
     const clientVersion = readClientVersion(archive);
     const units = selectUnits(options.queue, options.selection);
     if (units.length === 0) return fail('empty-selection', 'no patch units selected');
-    const inputs: BuildInputs = { ...options.inputs, clientVersion };
+    if (units.some((unit) => unit.targets.includes(CLI)) && !options.cli) {
+      return fail('target-missing', 'CLI patch units were selected but no CLI bundle source was supplied');
+    }
+    const inputs: BuildInputs = {
+      ...options.inputs,
+      clientVersion,
+      ...(options.cli ? { cliText: options.cli.sourceText } : {}),
+    };
     const session = new BuildSession(archive, inputs, units, options.payloadOf);
     const result = runPatches(session, { checkScope: options.checkScope });
+    const cliEntry = result.entries.find((entry) => entry.entry === CLI_ENTRY);
+    const asarEntries = result.entries.filter((entry) => entry.entry !== CLI_ENTRY);
     const overrides = new Map(
-      result.entries.map((entry) => [entry.entry, { content: Buffer.from(entry.after, 'utf8') }]),
+      asarEntries.map((entry) => [entry.entry, { content: Buffer.from(entry.after, 'utf8') }]),
     );
 
     const staging = `${options.outputPath}.building`;
     rmSync(staging, { force: true });
     rebuildArchive(archive, overrides, staging);
 
+    const allUnits = unitMarkers(result);
     const manifest: BuildManifest = {
       tool: 'zcode-patches',
       toolVersion: options.toolVersion,
@@ -124,13 +147,34 @@ export function buildArchive(options: BuildOptions): { manifest: BuildManifest; 
       builtAt: new Date().toISOString(),
       sourceSha256: sha256FileStreaming(options.sourcePath),
       artifactSha256: sha256FileStreaming(staging),
-      units: unitMarkers(result),
-      entries: result.entries.map((entry) => ({
+      units: allUnits,
+      entries: asarEntries.map((entry) => ({
         path: entry.entry,
         kind: moduleKind(entry.entry),
         sha256: sha256(Buffer.from(entry.after, 'utf8')),
       })),
     };
+    if (cliEntry) {
+      if (!options.cli) {
+        rmSync(staging, { force: true });
+        return fail('target-missing', 'the CLI bundle was patched without a CLI source or output path');
+      }
+      const cliHash = sha256(Buffer.from(cliEntry.after, 'utf8'));
+      const cliUnitIds = new Set(cliEntry.units);
+      manifest.cli = {
+        path: CLI_ENTRY,
+        sourceSha256: sha256(Buffer.from(options.cli.sourceText, 'utf8')),
+        artifactSha256: cliHash,
+        units: allUnits
+          .filter((record) => cliUnitIds.has(record.id))
+          .map((record) => ({
+            id: record.id,
+            markers: { [CLI_ENTRY]: record.markers[CLI_ENTRY] ?? 0 },
+          })),
+        entries: [{ path: CLI_ENTRY, kind: 'script', sha256: cliHash }],
+      };
+    }
+
     const built = AsarReader.open(staging);
     let failed;
     try {
@@ -146,11 +190,37 @@ export function buildArchive(options: BuildOptions): { manifest: BuildManifest; 
         failed,
       );
     }
+
+    let cliStaging: string | undefined;
+    if (cliEntry && options.cli && manifest.cli) {
+      cliStaging = `${options.cli.outputPath}.building`;
+      rmSync(cliStaging, { force: true });
+      mkdirSync(dirname(options.cli.outputPath), { recursive: true });
+      writeFileSync(cliStaging, cliEntry.after, { mode: 0o755 });
+      const cliFailed = verifyCliText(cliEntry.after, manifest.cli, options.cli.sourceText).filter(
+        (check) => !check.ok,
+      );
+      if (cliFailed.length > 0) {
+        rmSync(cliStaging, { force: true });
+        rmSync(staging, { force: true });
+        return fail(
+          'verify-failed',
+          `the built CLI bundle failed ${cliFailed.length} verification checks: ${cliFailed.map((check) => `${check.name} (${check.detail ?? 'no detail'})`).join('; ')}`,
+          cliFailed,
+        );
+      }
+    }
+
     mkdirSync(dirname(options.outputPath), { recursive: true });
     renameSync(staging, options.outputPath);
+    if (cliStaging && options.cli) renameSync(cliStaging, options.cli.outputPath);
     mkdirSync(dirname(options.manifestPath), { recursive: true });
     writeFileSync(options.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
-    return { manifest, result };
+    return {
+      manifest,
+      result,
+      ...(cliStaging && options.cli ? { cliArtifact: options.cli.outputPath } : {}),
+    };
   } finally {
     archive.close();
   }

@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
 import { findClient } from '../client.js';
 import { type Command, options } from '../command.js';
 import { AsarReader } from '../engine/asar/archive.js';
 import { isManifest, type BuildManifest } from '../engine/manifest.js';
-import { type Check, verifyArchive } from '../engine/verify.js';
+import { type Check, verifyArchive, verifyCliText } from '../engine/verify.js';
 import { fail, render } from '../output.js';
 import { toolHome } from '../paths.js';
 import { readInstalled } from '../state.js';
@@ -72,6 +72,17 @@ export const verify: Command = {
       const backup = args.source ? resolve(args.source) : client.backupArchive;
       if (backup && existsSync(backup) && backup !== target) original = AsarReader.open(backup);
       const checks: Check[] = verifyArchive(archive, manifest, original, { deep: !args.fast });
+      if (manifest.cli) {
+        const cliLive = join(client.resourcesDir, manifest.cli.path);
+        const cliBackup = `${cliLive}.orig`;
+        if (!existsSync(cliLive)) {
+          checks.push({ name: `cli ${manifest.cli.path}: present`, ok: false, detail: 'missing' });
+        } else {
+          const built = readFileSync(cliLive, 'utf8');
+          const source = existsSync(cliBackup) ? readFileSync(cliBackup, 'utf8') : null;
+          checks.push(...verifyCliText(built, manifest.cli, source));
+        }
+      }
       const failed = checks.filter((check) => !check.ok);
       const data = { archive: target, manifest: manifest.builtAt, total: checks.length, failed };
       render(data, (view: typeof data) =>

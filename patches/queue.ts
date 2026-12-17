@@ -5,6 +5,7 @@ import { dbWatch } from './db-watch/patch.js';
 import { diffWrap } from './diff-wrap/patch.js';
 import { fileNavCollapsed } from './file-nav-collapsed/patch.js';
 import { fileNavWorkbench } from './file-nav-workbench/patch.js';
+import { gitSessionScope } from './git-session-scope/patch.js';
 import { iconFill } from './icon-fill/patch.js';
 import { idleParticles } from './idle-particles/patch.js';
 import { linksInApp } from './links-in-app/patch.js';
@@ -21,6 +22,8 @@ import { sidebarAppearance } from './sidebar-appearance/patch.js';
 import { startupCache } from './startup-cache/patch.js';
 import { toolGroupsExpanded } from './tool-groups-expanded/patch.js';
 import { usage } from './usage/patch.js';
+import { worktreeContext } from './worktree-context/patch.js';
+import { worktreeNestedRepo } from './worktree-nested-repo/patch.js';
 
 /**
  * The patch queue. The order here is the order tail appends land in, so a unit
@@ -52,4 +55,7 @@ export const QUEUE: PatchUnit[] = [
   conversationWindow,
   fileNavWorkbench,
   customCss,
+  gitSessionScope,
+  worktreeNestedRepo,
+  worktreeContext,
 ];

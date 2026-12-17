@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
 import { clientPids, findClient } from '../client.js';
 import { type Command, options } from '../command.js';
@@ -46,6 +47,15 @@ function isPristine(path: string): boolean {
     return false;
   } finally {
     archive.close();
+  }
+}
+
+function isPristineCli(path: string): boolean {
+  if (!existsSync(path)) return false;
+  try {
+    return !readFileSync(path, 'utf8').includes('zcode-patches:');
+  } catch {
+    return false;
   }
 }
 
@@ -101,23 +111,42 @@ export const reinstall: Command = {
     const pristine = isPristine(client.liveArchive);
     const staleBackup = backupVersion !== undefined && backupVersion !== liveVersion;
     const staleRecord = installed !== undefined && installed.manifest.clientVersion !== liveVersion;
+    const cliPristine = client.liveCli ? isPristineCli(client.liveCli) : false;
+    const cliStaleBackup = Boolean(
+      client.liveCli &&
+      client.backupCli &&
+      cliPristine &&
+      sha256FileStreaming(client.backupCli) !== sha256FileStreaming(client.liveCli),
+    );
+    const cliStaleRecord = Boolean(client.liveCli && cliPristine && installed?.manifest.cli);
     // An official update replaced the patched archive with a new official one.
     // Adopt that archive; never restore the older copy over it.
-    const adopt = pristine && (staleBackup || staleRecord);
+    const adopt = (pristine && (staleBackup || staleRecord)) || cliStaleBackup || cliStaleRecord;
 
     if (adopt) {
       const archived =
         staleBackup && client.backupArchive
           ? `${client.backupArchive}.pre-upgrade-${backupVersion ?? 'unknown'}-${stamp()}`
           : null;
+      const archivedCli =
+        cliStaleBackup && client.backupCli ? `${client.backupCli}.pre-upgrade-${stamp()}` : null;
+      const asarSource = pristine ? client.liveArchive : undefined;
       if (installed) clearInstalled(paths.stateFile);
       const outcome = installBuild(
         { only: split(args.only), skip: split(args.skip) } satisfies SelectionOptions,
         args,
         {
-          sourcePath: client.liveArchive,
+          ...(asarSource ? { sourcePath: asarSource } : {}),
           ...(archived && client.backupArchive
             ? { archiveBackup: { path: archived, sha256: sha256FileStreaming(client.backupArchive) } }
+            : {}),
+          ...(cliStaleBackup || cliStaleRecord
+            ? client.liveCli
+              ? { cliSourcePath: client.liveCli }
+              : {}
+            : {}),
+          ...(archivedCli && client.backupCli
+            ? { cliArchiveBackup: { path: archivedCli, sha256: sha256FileStreaming(client.backupCli) } }
             : {}),
         },
       );
@@ -128,12 +157,14 @@ export const reinstall: Command = {
           units: outcome.units,
           adopted: true,
           archived,
+          archivedCli,
           clientVersion: liveVersion,
         },
         (view) =>
           [
             `adopted official ZCode ${view.clientVersion}`,
             view.archived ? `old official copy archived at ${view.archived}` : 'no stale official copy',
+            ...(view.archivedCli ? [`old official CLI copy archived at ${view.archivedCli}`] : []),
             `reinstalled ${view.reinstalled}${view.privileged ? ' (with administrator help)' : ''}`,
             `units ${view.units.join(', ')}`,
             'restart ZCode to load it',

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { type ApplyPlan, applyPlan, writePlan } from '../apply.js';
@@ -35,7 +36,17 @@ export function restoreOfficial(args: ArchiveArgs, force = false): RollbackOutco
       `ZCode is running (pid ${running.join(', ')}); quit it before rolling back`,
     );
   }
-  const plan: ApplyPlan = { action: 'rollback', resourcesDir: client.resourcesDir, force };
+  const cliRollback = installed?.manifest.cli
+    ? { backupSha256: installed.manifest.cli.sourceSha256 }
+    : force && existsSync(join(client.resourcesDir, 'glm', 'zcode.cjs.orig'))
+      ? {}
+      : undefined;
+  const plan: ApplyPlan = {
+    action: 'rollback',
+    resourcesDir: client.resourcesDir,
+    force,
+    ...(cliRollback ? { cliRollback } : {}),
+  };
   const planFile = writePlan(paths.cacheDir, plan);
   const { privileged } = applyPlan(plan, process.argv[1] ?? process.execPath, planFile);
   clearInstalled(paths.stateFile);

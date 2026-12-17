@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
@@ -7,7 +7,7 @@ import { findClient } from '../client.js';
 import { type Command, options } from '../command.js';
 import { AsarReader } from '../engine/asar/archive.js';
 import { readClientVersion } from '../engine/build.js';
-import { verifyArchive } from '../engine/verify.js';
+import { verifyArchive, verifyCliText } from '../engine/verify.js';
 import { render, table } from '../output.js';
 import { toolHome } from '../paths.js';
 import { readInstalled } from '../state.js';
@@ -92,6 +92,19 @@ export const doctor: Command = {
           for (const check of result.filter((item) => !item.ok)) add(check.name, false, check.detail);
           if (result.every((item) => item.ok)) add('installed: matches its build record', true);
           add('installed: units', true, installed.units.join(', ') || '(none)');
+          if (installed.manifest.cli) {
+            const cliLive = join(client.resourcesDir, installed.manifest.cli.path);
+            const cliBackup = `${cliLive}.orig`;
+            add('cli bundle: present', existsSync(cliLive), cliLive);
+            add('cli official copy: present beside the live bundle', existsSync(cliBackup), cliBackup);
+            if (existsSync(cliLive)) {
+              const built = readFileSync(cliLive, 'utf8');
+              const source = existsSync(cliBackup) ? readFileSync(cliBackup, 'utf8') : null;
+              const cliResult = verifyCliText(built, installed.manifest.cli, source);
+              for (const check of cliResult.filter((item) => !item.ok)) add(check.name, false, check.detail);
+              if (cliResult.every((item) => item.ok)) add('cli installed: matches its build record', true);
+            }
+          }
         }
       } finally {
         archive.close();
