@@ -79,6 +79,8 @@ export interface Api {
     homePath: unknown,
     basePath: string | undefined,
   ): unknown;
+  /** True when link children contain an image, so linked badges keep their image. */
+  hasImage(children: unknown): boolean;
   Media: Component;
   WikiLink: Component;
 }

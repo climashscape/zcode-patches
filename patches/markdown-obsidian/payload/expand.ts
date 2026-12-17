@@ -7,6 +7,7 @@ const VIDEO = /\.(?:mp4|mov|webm|m4v)$/i;
 const AUDIO = /\.(?:mp3|wav|m4a|ogg|opus|flac|weba)$/i;
 const IMAGE = /\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
 const WIKI_PREFIX = 'https://zcode-wikilink.invalid/';
+const LOCAL_LINK_PREFIX = 'https://zcode-local-link.invalid/?p=';
 const SCHEME = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
 
 export interface ExpandOptions {
@@ -127,7 +128,9 @@ export function candidates(source: unknown, workspacePath: unknown, basePath: un
   let path = local.replace(/\\/g, '/');
   const out: string[] = [];
   const add = (value: string | undefined): void => {
-    if (value && !out.includes(value)) out.push(value);
+    if (!value) return;
+    const normalized = normalizePath(value);
+    if (!out.includes(normalized)) out.push(normalized);
   };
   let dir = textOf(basePath).replace(/\\/g, '/');
   dir = dir.lastIndexOf('/') >= 0 ? dir.slice(0, dir.lastIndexOf('/')) : '';
@@ -167,6 +170,13 @@ export function resolveLink(
   basePath: unknown,
 ): unknown {
   let target = textOf(href);
+  const localHref = parseLocalLink(target);
+  if (localHref !== null) {
+    const decoded = decodePath(localHref);
+    return host.resolveLink(workspacePath, basePath && decoded ? joinPath(basePath, decoded) : decoded, {
+      homePath,
+    });
+  }
   if (!SCHEME.test(target) && target.slice(0, 2) !== '//') target = decodePath(target);
   if (
     basePath &&
@@ -183,7 +193,117 @@ export function resolveLink(
   return host.resolveLink(workspacePath, target, { homePath });
 }
 
-/** `![[media]]` and `<video|audio>` become markdown images; other wiki links become sentinel links. */
+/** Decode the sentinel href that carries a note-relative local link past the URL sanitizer. */
+export function parseLocalLink(href: unknown): string | null {
+  const text = textOf(href);
+  if (text.indexOf(LOCAL_LINK_PREFIX) !== 0) return null;
+  try {
+    return decodeURIComponent(text.slice(LOCAL_LINK_PREFIX.length));
+  } catch {
+    return null;
+  }
+}
+
+/** True when a markdown link target is a bare or dot-relative path rather than a URL or absolute path. */
+function isRelativeLink(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    Boolean(value) &&
+    value.charAt(0) !== '#' &&
+    value.charAt(0) !== '/' &&
+    value.slice(0, 2) !== '//' &&
+    !SCHEME.test(value)
+  );
+}
+
+/** Rewrite relative markdown link destinations to an https sentinel the sanitizer leaves intact. */
+function rewriteRelativeLinks(line: string): string {
+  let out = '';
+  let index = 0;
+  while (index < line.length) {
+    const ch = line.charAt(index);
+    if (ch === '[' && (index === 0 || line.charAt(index - 1) !== '!')) {
+      let depth = 0;
+      let close = -1;
+      for (let cursor = index; cursor < line.length; cursor += 1) {
+        const current = line.charAt(cursor);
+        if (current === '\\') {
+          cursor += 1;
+          continue;
+        }
+        if (current === '[') depth += 1;
+        else if (current === ']') {
+          depth -= 1;
+          if (depth === 0) {
+            close = cursor;
+            break;
+          }
+        }
+      }
+      if (close >= 0 && line.charAt(close + 1) === '(') {
+        let parens = 0;
+        let end = -1;
+        for (let cursor = close + 1; cursor < line.length; cursor += 1) {
+          const current = line.charAt(cursor);
+          if (current === '\\') {
+            cursor += 1;
+            continue;
+          }
+          if (current === '(') parens += 1;
+          else if (current === ')') {
+            parens -= 1;
+            if (parens === 0) {
+              end = cursor;
+              break;
+            }
+          }
+        }
+        if (end > close + 2) {
+          const inner = line.slice(close + 2, end).trimStart();
+          let dest = '';
+          let rest = '';
+          if (inner.charAt(0) === '<') {
+            const gt = inner.indexOf('>');
+            if (gt > 0) {
+              dest = inner.slice(1, gt);
+              rest = inner.slice(gt + 1);
+            }
+          } else {
+            const space = inner.search(/\s/);
+            dest = space < 0 ? inner : inner.slice(0, space);
+            rest = space < 0 ? '' : inner.slice(space);
+          }
+          if (dest && isRelativeLink(dest)) {
+            out += `${line.slice(index, close + 1)}(${LOCAL_LINK_PREFIX}${encodeURIComponent(
+              decodePath(dest),
+            )}${rest})`;
+          } else {
+            out += line.slice(index, end + 1);
+          }
+          index = end + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    index += 1;
+  }
+  return out;
+}
+
+/** True when React children contain an image element (used to keep linked badges visual). */
+export function hasImageChildren(children: unknown): boolean {
+  if (Array.isArray(children)) return children.some(hasImageChildren);
+  if (!children || typeof children !== 'object') return false;
+  const props = (children as { props?: Record<string, unknown> }).props;
+  if (!props) return false;
+  const node = props.node as { tagName?: unknown } | undefined;
+  if (node && node.tagName === 'img') return true;
+  if (typeof props.src === 'string' && typeof props.alt === 'string') return true;
+  return hasImageChildren(props.children);
+}
+
+/** `![[media]]`, `<video|audio>` and raw `<img>` become markdown images; other wiki links become sentinel links. */
 export function expandEmbeds(source: string, options: ExpandOptions): string {
   let text = source;
   if (options.media) {
@@ -208,15 +328,16 @@ export function expandEmbeds(source: string, options: ExpandOptions): string {
         return src ? `![${kind}](${src.charAt(0) === '<' ? src : `<${src}>`})` : match;
       },
     );
-    text = text.replace(/<img\b[^>]*>/gi, (tag) =>
-      tag.replace(
-        /(\bsrc\s*=\s*)(["'])([^"']*)\2/gi,
-        (original, prefix: string, quote: string, src: string) =>
-          src && !/^(?:[a-zA-Z][a-zA-Z\d+.-]*:|\/|\.{1,2}\/|#)/.test(src)
-            ? `${prefix}${quote}./${src}${quote}`
-            : original,
-      ),
-    );
+    text = text.replace(/<img\b[^>]*>/gi, (tag) => {
+      const srcMatch = tag.match(/(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/i);
+      const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? '').trim();
+      if (!src) return tag;
+      const altMatch = tag.match(/(?:^|\s)alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/i);
+      const alt = (altMatch?.[1] ?? altMatch?.[2] ?? altMatch?.[3] ?? '').replace(/[[\]\r\n|]/g, ' ').trim();
+      const target = src.replace(/[<>\r\n]/g, '').trim();
+      if (!target) return tag;
+      return `![${alt}](<${target}>)`;
+    });
   }
   if (options.wiki) {
     text = text.replace(/!\[\[([^\]\n]+)\]\]/g, (match, body: string) => wikiMarkdown(body) ?? match);
@@ -224,7 +345,7 @@ export function expandEmbeds(source: string, options: ExpandOptions): string {
   }
   if (options.media) text = text.replace(/<\/(?:video|audio)\s*>/gi, '');
   if (options.markup) text = text.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
-  return text;
+  return rewriteRelativeLinks(text);
 }
 
 /** Expand one line while leaving inline code spans untouched. */
@@ -327,7 +448,9 @@ export function wikiCandidates(
   if (/\.md$/i.test(raw)) names.push(raw.replace(/\.md$/i, ''));
   const out: string[] = [];
   const add = (value: string | undefined): void => {
-    if (value && !out.includes(value)) out.push(value);
+    if (!value) return;
+    const normalized = normalizePath(value);
+    if (!out.includes(normalized)) out.push(normalized);
   };
   const dirs: string[] = [];
   if (basePath) {
@@ -359,6 +482,7 @@ export function expandWith(source: string, preview: boolean, options: ExpandOpti
   if (preview && options.markup) text = previewText(text);
   if (
     text.indexOf('[[') < 0 &&
+    text.indexOf('](') < 0 &&
     !/<(?:video|audio|img)\b/i.test(text) &&
     text.indexOf('==') < 0 &&
     text.indexOf('> [!') < 0 &&

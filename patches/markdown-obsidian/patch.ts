@@ -275,7 +275,15 @@ export const markdownObsidian: PatchUnit = {
         `if(${WIKI})return(0,${i.jsx}.jsx)(${API}.WikiLink,{...${WIKI},className:${l.className},` +
         `children:${l.children},onOpen:${b.openViewer},onOpenFile:${b.openFile},` +
         `workspacePath:${l.workspace},workspaceIdentity:${b.identity},` +
-        `workspaceRemoteSessionId:${b.remote},markdownBasePath:${BASE}});`,
+        `workspaceRemoteSessionId:${b.remote},markdownBasePath:${BASE}});` +
+        `if(${API}?.hasImage?.(${l.children})&&${l.local}){` +
+        `let zcRef=${l.local},zcPath=zcRef.path,zcName=typeof zcPath===\`string\`?zcPath.split(\`/\`).pop()||zcPath:\`\`,` +
+        `zcLink={path:zcPath,label:zcName,relativePath:zcName,workspacePath:${l.workspace},` +
+        `workspaceIdentity:${b.identity},workspaceRemoteSessionId:${b.remote}};` +
+        `return(0,${i.jsx}.jsx)(\`a\`,{href:\`#\`,className:${l.className},title:zcPath,onClick:e=>{e.preventDefault();` +
+        `${b.openViewer}?${b.openViewer}(zcLink):${b.openFile}?.({type:\`file\`,title:zcName,path:zcPath,` +
+        `workspacePath:${l.workspace},workspaceIdentity:${b.identity},workspaceRemoteSessionId:${b.remote}})},` +
+        `children:${l.children}})}`,
       'markdown link mapping',
     );
     const aqnText = aqn.text.replace(
