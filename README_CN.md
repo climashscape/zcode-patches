@@ -8,7 +8,7 @@ ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补
 
 每个补丁是独立单元，有自己的运行期开关和设置项。开关与设置都在应用自带设置页新增的「补丁」分区里，不需要手改任何配置文件。
 
-> 状态：实验性。各单元对 ZCode `4.2.0` 验证过；客户端升级后通常要更新锚点才能重新构建成功。
+> 状态：实验性。默认启用单元支持 ZCode `4.2.1`；逐单元兼容矩阵见 `zcode-patches list --json`。客户端升级后通常要更新锚点才能重新构建成功。
 
 源码：<https://github.com/climashscape/zcode-patches>
 
@@ -22,19 +22,24 @@ ZCode 桌面端（Linux）的补丁队列。从官方 `app.asar` 构建打过补
 ## 快速开始
 
 ```bash
+# 安装 CLI。从仓库使用时改为先构建：npm ci && npm run build
+npm install -g zcode-patches
+
 # 查看队列内容
-npx zcode-patches list
+zcode-patches list
 
 # 构建并安装；--defer 在终端里等待 ZCode 退出后再装
-npx zcode-patches install --defer
+zcode-patches install --defer
 
 # 重启 ZCode。设置 → 补丁 里有每个单元的开关。
 ```
 
+从仓库构建时，把下面的 `zcode-patches` 换成 `node dist/src/cli.js`。
+
 应用升级后，先让官方升级完成，再运行一次 `zcode-patches install`。要替换本工具当前的补丁构建（非官方升级），运行 `zcode-patches reinstall --defer`。如果官方升级留下了旧版 `app.asar.orig`，`reinstall` 会接管新的 live 官方包而不是降级，并把旧副本归档为 `app.asar.orig.pre-upgrade-<版本>-<时间>`。想回到官方版本：
 
 ```bash
-npx zcode-patches rollback
+zcode-patches rollback
 ```
 
 ## 命令
@@ -54,29 +59,40 @@ npx zcode-patches rollback
 
 所有命令支持 `--json`，`--help` 给出该命令的选项。
 
+`install`、`reinstall` 与 `rollback` 共用单实例锁：一个 `--defer` 等待期间，其他写入安装的操作直接报 `install-busy`，避免并发写 live 归档与安装记录。
+
 ## 队列内容
 
-| 单元                   | 作用                                                      |
-| ---------------------- | --------------------------------------------------------- |
-| `runtime`              | 各单元开关、设置存储，以及设置页与各进程之间的通道。      |
-| `patch-settings`       | 官方设置页里的「补丁」分区。                              |
-| `open-with`            | 「用其他应用打开」，应用清单按本机 XDG 桌面项运行期探测。 |
-| `db-watch`             | 外部程序写库后几十毫秒内重读会话列表。                    |
-| `startup-cache`        | 每进程首次的工作区呈现与客户端场景走本地副本。            |
-| `open-probe`           | 会话打开先于账号配置屏障，并记录各阶段耗时。              |
-| `sidebar-appearance`   | 侧栏对齐与间距，像素偏移做成设置项。                      |
-| `usage`                | 各渠道用量面板；凭据在设置页填写。                        |
-| `longshot`             | 把会话导出为一张长截图，存文件或写剪贴板。                |
-| `tool-groups-expanded` | 连续工具调用默认展开。                                    |
-| `file-nav-collapsed`   | 文件树默认收起，预览占满宽度。                            |
-| `pinned-first`         | 置顶会话单独成组排最前。                                  |
-| `links-in-app`         | 左键链接在应用内打开，不走系统浏览器。                    |
-| `idle-particles`       | 窗口隐藏时暂停粒子动画。                                  |
-| `diff-wrap`            | 完整 diff 跟随内置的「长行换行」设置。                    |
-| `picker`               | `@` / `/` 选择弹层的卡片轨道、板块栏与频率排序。          |
-| `markdown-obsidian`    | Markdown 渲染里的 Obsidian 嵌入与媒体增强。               |
-| `icon-fill`            | 构建期从官方图标生成满格窗口与托盘图标。                  |
-| `custom-css`           | 设置页里写一小段 CSS，实时生效；默认关，实验性。          |
+| 单元                   | 作用                                                                                                                                                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime`              | 各单元开关、设置存储，以及设置页与各进程之间的通道。                                                                                                                                                                 |
+| `patch-settings`       | 官方设置页里的「补丁」分区。                                                                                                                                                                                         |
+| `open-with`            | 「用其他应用打开」，应用清单按本机 XDG 桌面项运行期探测。                                                                                                                                                            |
+| `db-watch`             | 外部程序写库后几十毫秒内重读会话列表。                                                                                                                                                                               |
+| `session-curator`      | 在应用内监听闲置会话，用当前模型生成中文标题并归入已有分组，再刷新侧栏；替代外部的会话重命名定时任务。默认关，实验性。                                                                                               |
+| `startup-cache`        | 每进程首次的工作区呈现与客户端场景走本地副本。                                                                                                                                                                       |
+| `open-probe`           | 会话打开先于账号配置屏障，并记录各阶段耗时。                                                                                                                                                                         |
+| `sidebar-appearance`   | 侧栏对齐与间距，像素偏移做成设置项。                                                                                                                                                                                 |
+| `usage`                | 各渠道用量面板；Start Plan 与本机用量自动读取本地凭据，OpenCode Go 与 CommandCode 在设置页填写。                                                                                                                     |
+| `longshot`             | 把会话导出为一张长截图，存文件或写剪贴板。                                                                                                                                                                           |
+| `tool-groups-expanded` | 连续工具调用默认展开。                                                                                                                                                                                               |
+| `file-nav-collapsed`   | 仅在从未保存偏好时默认收起文件树；已保存的展开/收起状态跨挂载与重启保持。                                                                                                                                            |
+| `file-nav-workbench`   | 文件导航工作台：WAI-ARIA 目录树与键盘语义、fuzzy 过滤快捷键、Quick Open、临时/固定文件标签、有界 Back/Forward 历史、可点击面包屑、一键折叠全部目录、预览状态栏与按工作区持久化（不含目录展开状态）；默认关，实验性。 |
+| `pinned-first`         | 置顶会话单独成组排最前。                                                                                                                                                                                             |
+| `links-in-app`         | 左键链接在应用内打开，不走系统浏览器。                                                                                                                                                                               |
+| `idle-particles`       | 窗口隐藏时暂停粒子动画。                                                                                                                                                                                             |
+| `diff-wrap`            | 完整 diff 跟随内置的「长行换行」设置。                                                                                                                                                                               |
+| `picker`               | `@` / `/` / `#` 等选择弹层的卡片轨道、板块栏、多选、频率排序与任意输入位置触发。                                                                                                                                     |
+| `markdown-obsidian`    | Markdown 渲染里的 Obsidian 嵌入与媒体增强：`![[…]]`、raw `<img>`、内联徽章、本地媒体与笔记相对链接。                                                                                                                 |
+| `icon-fill`            | 构建期从官方图标生成满格窗口与托盘图标。                                                                                                                                                                             |
+| `conversation-window`  | 把本地项目的普通对话从任务列表拖出（或用行菜单「在独立窗口打开」）放进独立顶层小窗；主窗口保留任务列表与「对话已摘出」全视图占位，可收回或关闭后恢复原布局。                                                         |
+| `custom-css`           | 设置页里写一小段 CSS，实时生效；默认关，实验性。                                                                                                                                                                     |
+| `dialog-layer`         | 模态对话框打开时把底部状态胶囊的 Git 状态浮层压到遮罩之下，避免 Git 图谱等弹窗被浮层盖住；默认关，实验性。                                                                                                           |
+| `git-session-scope`    | 非仓库容器工作区按会话绑定当前 Git 仓库：嵌套仓库发现、草稿/会话选仓、按原生工具操作自动跟随与手动锁定、git 请求路径适配；默认关，实验性。                                                                           |
+| `worktree-nested-repo` | worktree 创建、fork 到 worktree 与分支候选列表读取渲染层传入的嵌套仓库 `repoRoot`，缺省保持项目主根回退；默认关，实验性。                                                                                            |
+| `worktree-context`     | CLI 补丁单元：worktree 会话只加载全局与 home 顶层 AGENTS.md，并在环境上下文追加只改当前 worktree 副本的提醒；默认关，实验性。                                                                                        |
+| `worktree-file-tree`   | 受管 worktree 会话里，文件预览左侧的目录树跟随任务 cwd（worktree），不再落回项目主目录；默认关，实验性。                                                                                                             |
+| `cli-prompt`           | CLI 补丁单元：消除内置系统提示词与请求边界注入的冲突，清除内置提示模板中的品牌字样并统一语言口径；开关关闭或回滚时保持官方原文；默认关，实验性。                                                                     |
 
 `zcode-patches list` 从已安装版本给出同样信息，并列出每个单元的目标与依赖。
 
@@ -87,7 +103,15 @@ npx zcode-patches rollback
 - **先校验再落盘。** 构建检查被改条目能解析、没有引入未定义全局、标记次数正确、与官方归档的差异恰好是队列声明的条目。任一检查失败，不留下任何产物。
 - **一次文件替换。** 安装把校验过的归档复制到 `app.asar` 旁再原子替换；官方归档保留为 `app.asar.orig`。回滚再换回来。
 - **运行期开关。** 各进程里的单元从 `globalThis.__zcodePatches` 读开关；设置分区写主进程正在监听的那份存储。
-- **凭据不出本机。** 机密设置在设置页输入，存放在用户数据目录、仅本人可读，只有应用主进程会读回。
+- **凭据不出本机。** OpenCode Go 与 CommandCode 的机密设置在设置页输入，存放在用户数据目录、仅本人可读，只有应用主进程会读回；Start Plan 与本机用量的凭据由主进程直接从本机已有配置读取。
+
+## 版本与兼容
+
+- 工具版本遵循 SemVer，发布 tag 为 `main` 上的 `vX.Y.Z`。`package.json` 是唯一版本源，构建把版本注入 CLI 与载荷数据。
+- 每个补丁单元声明自己验证过的 ZCode 精确版本。构建生成随 npm 包分发的 `dist/compat.json`：默认启用单元及其依赖全部支持的客户端进入包级支持列表，可选实验单元按客户端单列；`zcode-patches list --json` 给出同一矩阵。
+- 工具或 ZCode 客户端升级后运行 `zcode-patches reinstall --defer`。`zcode-patches doctor` 对比安装记录的 `toolVersion`、客户端版本与 schema 版本，把不一致列为失败项并给出修复命令；`doctor` 自身只读。
+- `settings.json`、`secrets.json`、构建清单与安装记录都带 `schemaVersion`。读取旧版本时在内存迁移，首次写入前备份一次为 `<file>.v<旧版本>.bak`（权限 `0600`）；遇到比当前工具更新的 schema 明确报错并拒绝写入。
+- 打 tag 的发布在 Node 22/24 上跑校验，创建带 tarball 与 SHA-256 的 GitHub Release 草稿，并在人工发布该 Release 后把包发布到 npm。不设预发布渠道。
 
 ## 仓库结构
 
@@ -104,7 +128,9 @@ patches/queue.ts 队列：次序与依赖
 ```bash
 npm ci
 npm run check        # 类型、规范、测试
-npm run build        # dist/ 与编译后的载荷表
+npm run build        # dist/、dist/compat.json 与编译后的载荷表
+npm run smoke:pack   # 在临时目录打包、安装并冒烟检查 npm tarball
+node scripts/release-check.mjs --tag vX.Y.Z   # 校验发布提交与 tag
 ```
 
 测试跑在合成归档上。`*.real.test.ts` 对已安装的客户端构建，未设置 `ZCODE_PATCHES_REAL=1` 时自动跳过。

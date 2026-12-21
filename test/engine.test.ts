@@ -179,6 +179,25 @@ describe('edits', () => {
     edits.replace(anchor, 'y', 'two');
     expect(() => edits.apply()).toThrow(/both rewrite the same code/);
   });
+
+  it('prepends after a shebang and strict directive, in call order', () => {
+    const scripts = [
+      '#!/usr/bin/env node\n"use strict";var a=1;',
+      '#!/usr/bin/env node\nvar a=1;',
+      '"use strict";var a=1;',
+    ];
+    const expected = [
+      '#!/usr/bin/env node\n"use strict";;one();;two();var a=1;',
+      '#!/usr/bin/env node\n;one();;two();var a=1;',
+      '"use strict";;one();;two();var a=1;',
+    ];
+    scripts.forEach((text, index) => {
+      const edits = new FileEdits(text);
+      edits.prepend(';one();', 'one');
+      edits.prepend(';two();', 'two');
+      expect(edits.apply()).toBe(expected[index]);
+    });
+  });
 });
 
 describe('css guards', () => {
@@ -274,6 +293,7 @@ describe('pipeline', () => {
     const out = join(dir, 'verify-out.asar');
     rebuildArchive(source, new Map([[MAIN, { content: Buffer.from(result.entries[0]!.after) }]]), out);
     const manifest: BuildManifest = {
+      schemaVersion: 1,
       tool: 'zcode-patches',
       toolVersion: 'test',
       clientVersion: '1.2.3',

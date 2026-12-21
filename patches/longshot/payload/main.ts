@@ -245,7 +245,7 @@ export function installCapture(deps: CaptureDeps): () => void {
 /** Runs once in the main process: loads Electron and the file system and starts listening. */
 export default (host: MainHost): (() => void) => {
   const fs = host.require<MainFs>('node:fs');
-  const paths = resolveToolPaths((id) => host.require(id), process.env);
+  const paths = resolveToolPaths((id) => host.require(id));
   try {
     fs.mkdirSync(paths.logDir, { recursive: true, mode: 0o700 });
   } catch {

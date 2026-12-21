@@ -13,6 +13,12 @@ export interface Client {
   liveArchive: string;
   /** Pristine copy kept next to it once this tool has installed once, else undefined. */
   backupArchive?: string;
+  /** The Node CLI bundle beside the archive, when this client ships one. */
+  liveCli?: string;
+  /** Pristine copy of the CLI bundle kept on first CLI install. */
+  backupCli?: string;
+  /** Directory holding the CLI bundle (`resources/glm`). */
+  cliDir?: string;
 }
 
 const RESOURCE_CANDIDATES = [
@@ -23,14 +29,27 @@ const RESOURCE_CANDIDATES = [
   '/usr/local/share/zcode/resources',
 ];
 
-function resourceCandidates(env: Record<string, string | undefined>): string[] {
-  const fromPath = (env.XDG_DATA_DIRS ?? '/usr/local/share:/usr/share')
+/** Accept an absolute directory without `..`; anything else is ignored. */
+function envDir(value: string | undefined): string | undefined {
+  const raw = value?.trim();
+  if (!raw || !raw.startsWith('/') || raw.split('/').includes('..')) return undefined;
+  return raw;
+}
+
+function resourceCandidates(): string[] {
+  const dataDirs = (process.env.XDG_DATA_DIRS ?? '/usr/local/share:/usr/share')
     .split(delimiter)
-    .filter(Boolean)
-    .flatMap((dir) => [join(dir, 'zcode', 'resources'), join(dir, 'ZCode', 'resources')]);
+    .map((dir) => envDir(dir))
+    .filter((dir): dir is string => dir !== undefined);
+  const fromPath = (dataDirs.length > 0 ? dataDirs : ['/usr/local/share', '/usr/share']).flatMap((dir) => [
+    join(dir, 'zcode', 'resources'),
+    join(dir, 'ZCode', 'resources'),
+  ]);
+  const resources = envDir(process.env.ZCODE_RESOURCES);
+  const home = envDir(process.env.ZCODE_HOME);
   return [
-    ...(env.ZCODE_RESOURCES ? [env.ZCODE_RESOURCES] : []),
-    ...(env.ZCODE_HOME ? [join(env.ZCODE_HOME, 'resources')] : []),
+    ...(resources ? [resources] : []),
+    ...(home ? [join(home, 'resources')] : []),
     ...RESOURCE_CANDIDATES,
     ...fromPath,
   ].map((dir) => resolve(dir));
@@ -39,7 +58,7 @@ function resourceCandidates(env: Record<string, string | undefined>): string[] {
 /** Find the installed client; an explicit directory wins over detection. */
 export function findClient(explicit?: string): Client {
   if (explicit) return clientAt(resolve(explicit));
-  for (const dir of resourceCandidates(process.env)) {
+  for (const dir of resourceCandidates()) {
     if (existsSync(join(dir, 'app.asar'))) return clientAt(dir);
   }
   return fail(
@@ -54,7 +73,16 @@ function clientAt(resourcesDir: string): Client {
     return fail('client-not-found', `${resourcesDir} has no app.asar`);
   }
   const backupArchive = join(resourcesDir, 'app.asar.orig');
-  return { resourcesDir, liveArchive, ...(existsSync(backupArchive) ? { backupArchive } : {}) };
+  const cliDir = join(resourcesDir, 'glm');
+  const liveCli = join(cliDir, 'zcode.cjs');
+  const backupCli = join(cliDir, 'zcode.cjs.orig');
+  return {
+    resourcesDir,
+    liveArchive,
+    ...(existsSync(backupArchive) ? { backupArchive } : {}),
+    ...(existsSync(liveCli) ? { liveCli, cliDir } : {}),
+    ...(existsSync(liveCli) && existsSync(backupCli) ? { backupCli } : {}),
+  };
 }
 
 /**

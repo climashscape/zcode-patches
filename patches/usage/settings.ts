@@ -8,9 +8,9 @@ const SECRET_HINT = {
 };
 
 /**
- * Everything the user can tune. Credentials are plain settings of kind
- * `secret`: the user enters them on the settings page and no code ever reads
- * a credential file or a browser cookie database.
+ * Everything the user can tune. Only OpenCode Go and CommandCode credentials
+ * are settings (the user enters them on the settings page); Start Plan and
+ * VibeCafe credentials are read from the local files by the main process.
  */
 export const USAGE_SETTINGS: SettingDef[] = [
   {
@@ -49,12 +49,22 @@ export const USAGE_SETTINGS: SettingDef[] = [
     options: POSITION_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
   },
   {
+    key: KEYS.channelLocal,
+    kind: 'toggle',
+    label: { zh: '渠道：本机用量', en: 'Channel: local usage' },
+    description: {
+      zh: '显示 VibeCafe 汇总接口给出的本机用量与近 7 天花费（自动读取 ~/.vibe-usage/config.json）。',
+      en: 'Show local usage and the last seven days of spend from the VibeCafe summary API (reads ~/.vibe-usage/config.json).',
+    },
+    default: DEFAULTS.channel.local,
+  },
+  {
     key: KEYS.channelStartPlan,
     kind: 'toggle',
     label: { zh: '渠道：Start Plan', en: 'Channel: Start Plan' },
     description: {
-      zh: '显示 Start Plan 各模型的额度与到期时间。',
-      en: 'Show the Start Plan quota and expiry of every model.',
+      zh: '显示 Start Plan 各模型的额度与到期时间（自动读取本机 ZCode 登录凭据）。',
+      en: 'Show the Start Plan quota and expiry of every model (reads the local ZCode credentials).',
     },
     default: DEFAULTS.channel.startPlan,
   },
@@ -69,16 +79,6 @@ export const USAGE_SETTINGS: SettingDef[] = [
     default: DEFAULTS.channel.openCode,
   },
   {
-    key: KEYS.channelLocal,
-    kind: 'toggle',
-    label: { zh: '渠道：本机用量', en: 'Channel: local usage' },
-    description: {
-      zh: '显示 VibeCafe 汇总接口给出的本机用量与近 7 天花费。',
-      en: 'Show local usage and the last seven days of spend from the VibeCafe summary API.',
-    },
-    default: DEFAULTS.channel.local,
-  },
-  {
     key: KEYS.channelCommandCode,
     kind: 'toggle',
     label: { zh: '渠道：CommandCode', en: 'Channel: CommandCode' },
@@ -89,14 +89,15 @@ export const USAGE_SETTINGS: SettingDef[] = [
     default: DEFAULTS.channel.commandCode,
   },
   {
-    key: KEYS.startPlanSecret,
-    kind: 'secret',
-    label: { zh: 'Start Plan Token', en: 'Start Plan token' },
+    key: KEYS.localBaseUrl,
+    kind: 'text',
+    label: { zh: 'VibeCafe 基地址', en: 'VibeCafe base URL' },
     description: {
-      zh: '后台返回的 zcode JWT（Billing 接口的 Bearer Token）。' + SECRET_HINT.zh,
-      en: 'The zcode JWT the backend issued (Bearer token for the billing endpoint). ' + SECRET_HINT.en,
+      zh: '汇总接口所在的源，默认官方地址；自建实例时改成自己的。',
+      en: 'Origin of the summary API; the official one by default, change it for a self-hosted instance.',
     },
-    placeholder: 'eyJ…',
+    default: DEFAULTS.url.local,
+    placeholder: DEFAULTS.url.local,
   },
   {
     key: KEYS.startPlanBaseUrl,
@@ -108,16 +109,6 @@ export const USAGE_SETTINGS: SettingDef[] = [
     },
     default: DEFAULTS.url.startPlan,
     placeholder: DEFAULTS.url.startPlan,
-  },
-  {
-    key: KEYS.startPlanDeviceMid,
-    kind: 'text',
-    label: { zh: '设备标识（X-Device-Mid）', en: 'Device id (X-Device-Mid)' },
-    description: {
-      zh: '可选。服务端要求时填写本机的设备标识 deviceMid。',
-      en: 'Optional deviceMid; fill it in when the server asks for it.',
-    },
-    placeholder: 'device-mid',
   },
   {
     key: KEYS.openCodeSecret,
@@ -151,27 +142,6 @@ export const USAGE_SETTINGS: SettingDef[] = [
     },
     default: DEFAULTS.url.openCode,
     placeholder: DEFAULTS.url.openCode,
-  },
-  {
-    key: KEYS.localSecret,
-    kind: 'secret',
-    label: { zh: 'VibeCafe API Key', en: 'VibeCafe API key' },
-    description: {
-      zh: 'VibeCafe 汇总接口的 Bearer Key。' + SECRET_HINT.zh,
-      en: 'Bearer key of the VibeCafe summary API. ' + SECRET_HINT.en,
-    },
-    placeholder: 'sk-…',
-  },
-  {
-    key: KEYS.localBaseUrl,
-    kind: 'text',
-    label: { zh: 'VibeCafe 基地址', en: 'VibeCafe base URL' },
-    description: {
-      zh: '汇总接口所在的源，默认官方地址；自建实例时改成自己的。',
-      en: 'Origin of the summary API; the official one by default, change it for a self-hosted instance.',
-    },
-    default: DEFAULTS.url.local,
-    placeholder: DEFAULTS.url.local,
   },
   {
     key: KEYS.commandCodeSecret,

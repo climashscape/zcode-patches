@@ -20,7 +20,7 @@ export const customCss: PatchUnit = {
   targets: [RENDERER_JS],
   defaultEnabled: false,
   experimental: true,
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   requires: ['runtime'],
   settings: CUSTOM_CSS_SETTINGS,
   apply(ctx) {

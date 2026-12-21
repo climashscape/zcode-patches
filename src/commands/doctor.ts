@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
@@ -7,9 +7,10 @@ import { findClient } from '../client.js';
 import { type Command, options } from '../command.js';
 import { AsarReader } from '../engine/asar/archive.js';
 import { readClientVersion } from '../engine/build.js';
-import { verifyArchive } from '../engine/verify.js';
+import { verifyArchive, verifyCliText } from '../engine/verify.js';
 import { render, table } from '../output.js';
-import { toolHome } from '../paths.js';
+import { nodeFs, toolHome } from '../paths.js';
+import { loadStore } from '../payload-kit/store.js';
 import { readInstalled } from '../state.js';
 import { TOOL_VERSION } from '../version.js';
 
@@ -43,6 +44,15 @@ export const doctor: Command = {
       process.versions.node,
     );
     add('tool: version', true, TOOL_VERSION);
+    const paths = toolHome();
+    const store = loadStore(nodeFs, paths);
+    const storeDetail =
+      store.problems.length > 0
+        ? store.problems.join('; ')
+        : `settings v${store.schemas.settings}, secrets v${store.schemas.secrets}${
+            store.migrations.length > 0 ? `; ${store.migrations.join('; ')}` : ''
+          }`;
+    add('store: schemaVersion supported', !store.blocked && store.problems.length === 0, storeDetail);
 
     let client: ReturnType<typeof findClient> | undefined;
     try {
@@ -59,12 +69,24 @@ export const doctor: Command = {
         Boolean(backup),
         backup ?? 'missing (created on first install)',
       );
-      const paths = toolHome();
-      const installed = readInstalled(paths.stateFile);
+      const installed = (() => {
+        try {
+          return readInstalled(paths.stateFile);
+        } catch (error) {
+          add('install record: readable', false, (error as Error).message);
+          return undefined;
+        }
+      })();
       add('install record: present', Boolean(installed), paths.stateFile);
       const archive = AsarReader.open(client.liveArchive);
+      let liveVersion: string | undefined;
       try {
-        add('client: version readable', true, safeVersion(archive));
+        try {
+          liveVersion = readClientVersion(archive);
+          add('client: version readable', true, liveVersion);
+        } catch (error) {
+          add('client: version readable', false, (error as Error).message);
+        }
         if (backup) {
           try {
             const official = AsarReader.open(backup);
@@ -86,12 +108,42 @@ export const doctor: Command = {
           }
         }
         if (installed) {
+          add(
+            'install record: tool version matches',
+            installed.toolVersion === TOOL_VERSION,
+            installed.toolVersion === TOOL_VERSION
+              ? TOOL_VERSION
+              : `${installed.toolVersion} installed, current tool is ${TOOL_VERSION} (run zcode-patches reinstall)`,
+          );
+          add('install record: schemaVersion', true, `schemaVersion ${installed.schemaVersion}`);
+          if (liveVersion !== undefined) {
+            add(
+              'install record: client version matches live archive',
+              installed.manifest.clientVersion === liveVersion,
+              installed.manifest.clientVersion === liveVersion
+                ? liveVersion
+                : `${installed.manifest.clientVersion} recorded, live client is ${liveVersion} (run zcode-patches reinstall)`,
+            );
+          }
           const result = verifyArchive(archive, installed.manifest, backup ? AsarReader.open(backup) : null, {
             deep: !args.fast,
           });
           for (const check of result.filter((item) => !item.ok)) add(check.name, false, check.detail);
           if (result.every((item) => item.ok)) add('installed: matches its build record', true);
           add('installed: units', true, installed.units.join(', ') || '(none)');
+          if (installed.manifest.cli) {
+            const cliLive = join(client.resourcesDir, installed.manifest.cli.path);
+            const cliBackup = `${cliLive}.orig`;
+            add('cli bundle: present', existsSync(cliLive), cliLive);
+            add('cli official copy: present beside the live bundle', existsSync(cliBackup), cliBackup);
+            if (existsSync(cliLive)) {
+              const built = readFileSync(cliLive, 'utf8');
+              const source = existsSync(cliBackup) ? readFileSync(cliBackup, 'utf8') : null;
+              const cliResult = verifyCliText(built, installed.manifest.cli, source);
+              for (const check of cliResult.filter((item) => !item.ok)) add(check.name, false, check.detail);
+              if (cliResult.every((item) => item.ok)) add('cli installed: matches its build record', true);
+            }
+          }
         }
       } finally {
         archive.close();

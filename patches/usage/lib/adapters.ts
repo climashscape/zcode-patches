@@ -17,9 +17,9 @@ export interface AdapterSettings {
   appVersion: string;
   platform: string;
   arch: string;
+  local: { apiKey: string; baseUrl: string };
   startPlan: { token: string; baseUrl: string; deviceMid: string };
   openCode: { cookie: string; orgId: string; baseUrl: string };
-  local: { apiKey: string; baseUrl: string };
   commandCode: { token: string; baseUrl: string };
 }
 
@@ -52,21 +52,19 @@ export async function runChannel(
   settings: AdapterSettings,
 ): Promise<ChannelSnapshot> {
   switch (id) {
+    case 'local':
+      return runLocal(host, settings);
     case 'startPlan':
       return runStartPlan(host, settings);
     case 'openCode':
       return runOpenCode(host, settings);
-    case 'local':
-      return runLocal(host, settings);
     case 'commandCode':
       return runCommandCode(host, settings);
   }
 }
 
 export function failedSnapshot(id: ChannelId, error: unknown, fetchedAt: number): ChannelSnapshot {
-  const failure = error instanceof UsageError ? error : new UsageError('network');
-  const channelError: ChannelError =
-    failure.status === undefined ? { code: failure.code } : { code: failure.code, status: failure.status };
+  const channelError = toChannelError(error);
   return {
     id,
     configured: true,
@@ -81,6 +79,18 @@ export function failedSnapshot(id: ChannelId, error: unknown, fetchedAt: number)
     rows: [],
     fetchedAt,
   };
+}
+
+/** Keep the last good snapshot on screen and report the failed refresh alongside it. */
+export function staleSnapshot(cached: ChannelSnapshot, error: unknown): ChannelSnapshot {
+  return { ...cached, error: toChannelError(error) };
+}
+
+function toChannelError(error: unknown): ChannelError {
+  const failure = error instanceof UsageError ? error : new UsageError('network');
+  return failure.status === undefined
+    ? { code: failure.code }
+    : { code: failure.code, status: failure.status };
 }
 
 function unconfigured(id: ChannelId, fetchedAt: number): ChannelSnapshot {

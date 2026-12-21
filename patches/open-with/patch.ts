@@ -47,7 +47,7 @@ export const openWith: PatchUnit = {
   targets: [MAIN],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   settings: OPEN_WITH_SETTINGS,
   apply(ctx: PatchContext): void {
     const main = resolveTargets(ctx.archive)[MAIN];

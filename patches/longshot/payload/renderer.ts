@@ -25,10 +25,10 @@ const MIN_TIMELINE_SIDE_PX = 40;
 /** The unit's switch; without the runtime the unit is on. */
 export const isEnabled = (): boolean => flag(UNIT_ID, true);
 
-/** The timeline of `header`'s conversation; when there are several, the one the user is looking at. */
-function timelineOf(header: HTMLElement | null): HTMLElement | null {
-  const frame = header?.closest<HTMLElement>(FRAME);
-  const list = frame ? [...frame.querySelectorAll<HTMLElement>(TIMELINE)] : [];
+/** The timeline of the conversation `anchor` belongs to; when there are several, the one the user is looking at. */
+function timelineOf(anchor: HTMLElement | null): HTMLElement | null {
+  const frame = anchor?.closest<HTMLElement>(FRAME);
+  const list = [...(frame ?? document).querySelectorAll<HTMLElement>(TIMELINE)];
   let largest: HTMLElement | null = null;
   let largestArea = 0;
   for (const el of list) {
@@ -85,8 +85,8 @@ export function startLongshot(bridge: LongshotBridge, runtime: Pick<RuntimeApi, 
   const surface = createCaptureSurface({ selection, toast, strings, setCapturing });
   refs.surface = surface;
 
-  const buttons = createHeaderButtons((header) => {
-    const el = timelineOf(header);
+  const buttons = createHeaderButtons((anchor) => {
+    const el = timelineOf(anchor);
     if (!el) {
       toast.show(strings().noTimeline, infoToastMs(), false);
       return;
@@ -126,6 +126,9 @@ export function startLongshot(bridge: LongshotBridge, runtime: Pick<RuntimeApi, 
         return null;
       case 'done':
         if (typeof first === 'string') toast.done(first);
+        // A finished export needs no outer range left marked; failures and
+        // canceled save dialogs keep the toolbar for a retry.
+        selection.exit();
         return null;
       case 'fail':
         if (typeof first === 'string') toast.fail(first);

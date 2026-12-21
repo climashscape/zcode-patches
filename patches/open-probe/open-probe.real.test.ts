@@ -15,15 +15,19 @@ real('open-probe on the installed client', () => {
         `\\.then\\(async\\(\\)=>\\{let __zpReadAt=performance\\.now\\(\\),\\w+=await \\w+\\.read\\(\\),__zpReadMs=Math\\.round\\(performance\\.now\\(\\)-__zpReadAt\\);${escapeRegex(guard)}\\?\\.read\\?\\.\\(__zpReadMs,\\w+\\.reason\\);`,
       ),
     );
-    expect(text).toContain(
-      `${guard}?.refresh?.(y.client,()=>y.client.request(je.providerRefreshRegistry,{reason:y.reason},EK)))!==!0&&await y.client.request(je.providerRefreshRegistry,{reason:y.reason},EK)`,
-    );
-    expect(text).toContain(
-      `(await ${guard}?.defer?.(y))!==!0&&await De({client:Ze,reason:"conversation_subscribe",workspace:y,refreshRegistry:!0});`,
+    expect(text).toMatch(
+      new RegExp(
+        `${escapeRegex(guard)}\\?\\.refresh\\?\\.\\((?<client>\\w+)\\.client,\\(\\)=>\\k<client>\\.client\\.request\\((?<registry>\\w+\\.providerRefreshRegistry),\\{reason:\\k<client>\\.reason\\},(?<id>\\w+)\\)\\)\\)!==!0&&await \\k<client>\\.client\\.request\\(\\k<registry>,\\{reason:\\k<client>\\.reason\\},\\k<id>\\)`,
+      ),
     );
     expect(text).toMatch(
       new RegExp(
-        `,cliRequestMs:\\w+\\};${escapeRegex(guard)}\\?\\.after\\?\\.\\(\\{sessionId:y\\.sessionId,workspacePath:y\\.workspacePath,\\.\\.\\.\\w+\\},y,`,
+        `\\(await ${escapeRegex(guard)}\\?\\.defer\\?\\.\\((?<workspace>\\w+)\\)\\)!==!0&&await \\w+\\(\\{client:\\w+,reason:"conversation_subscribe",workspace:\\k<workspace>,refreshRegistry:!0\\}\\);`,
+      ),
+    );
+    expect(text).toMatch(
+      new RegExp(
+        `,cliRequestMs:\\w+\\};${escapeRegex(guard)}\\?\\.after\\?\\.\\(\\{sessionId:(?<session>\\w+)\\.sessionId,workspacePath:\\k<session>\\.workspacePath,\\.\\.\\.\\w+\\},\\k<session>,`,
       ),
     );
     expect(text).toContain('/*zcode-patches:open-probe:begin*/');

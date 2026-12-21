@@ -149,24 +149,25 @@ export function createCaptureSurface(host: CaptureHost): CaptureSurface {
   };
 
   /** Stop the user's wheel and touch from moving the timeline while it is captured. */
-  const blockInput = (el: HTMLElement, on: boolean): void => {
-    if (!state) return;
+  const blockInput = (current: CaptureState, on: boolean): void => {
+    const el = current.el;
     if (on) {
       const prevented = (event: Event): void => {
         if (event.cancelable) event.preventDefault();
       };
-      state.prevented = prevented;
+      current.prevented = prevented;
       el.addEventListener('wheel', prevented, { passive: false, capture: true });
       el.addEventListener('touchmove', prevented, { passive: false, capture: true });
-      state.previousPointerEvents = el.style.pointerEvents;
+      current.previousPointerEvents = el.style.pointerEvents;
       el.style.pointerEvents = 'none';
       return;
     }
-    if (state.prevented) {
-      el.removeEventListener('wheel', state.prevented, true);
-      el.removeEventListener('touchmove', state.prevented, true);
+    if (current.prevented) {
+      el.removeEventListener('wheel', current.prevented, true);
+      el.removeEventListener('touchmove', current.prevented, true);
+      current.prevented = null;
     }
-    el.style.pointerEvents = state.previousPointerEvents;
+    el.style.pointerEvents = current.previousPointerEvents;
   };
 
   const finish = (): { restored: boolean } => {
@@ -175,7 +176,7 @@ export function createCaptureSurface(host: CaptureHost): CaptureSurface {
     state = null;
     host.setCapturing(false);
     try {
-      blockInput(current.el, false);
+      blockInput(current, false);
     } catch {
       // The element may be gone; nothing left to restore on it.
     }
@@ -207,7 +208,7 @@ export function createCaptureSurface(host: CaptureHost): CaptureSurface {
       const from = clamp(Math.min(sel.start, sel.end), 0, total);
       const to = clamp(Math.max(sel.start, sel.end), 0, total);
       if (to - from < minRange) throw new Error(host.strings().rangeTooShort);
-      state = {
+      const current: CaptureState = {
         el,
         top: el.scrollTop,
         focus: document.activeElement,
@@ -216,6 +217,7 @@ export function createCaptureSurface(host: CaptureHost): CaptureSurface {
         rangeStart: from,
         rangeEnd: to,
       };
+      state = current;
       cancelRequested = false;
       const cancelMessage = (): Error | undefined =>
         cancelRequested ? new Error(host.strings().canceled) : undefined;
@@ -233,7 +235,7 @@ export function createCaptureSurface(host: CaptureHost): CaptureSurface {
       if (!canceled) {
         host.selection.setToolbarVisible(false);
         host.setCapturing(true);
-        blockInput(el, true);
+        blockInput(current, true);
         await raf2();
         // Writing scrollTop directly would be undone by the follow-bottom effect;
         // positionAt releases that state first and verifies where the timeline landed.

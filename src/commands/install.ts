@@ -4,10 +4,11 @@ import { type ApplyPlan, applyPlan, writePlan } from '../apply.js';
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
 import { clientPids, findClient } from '../client.js';
 import { type Command, options } from '../command.js';
+import { acquireInstallLock } from '../install-lock.js';
 import { fail, render } from '../output.js';
 import { toolHome } from '../paths.js';
 import { type SelectionOptions } from '../engine/pipeline.js';
-import { readInstalled, writeInstalled } from '../state.js';
+import { INSTALLED_SCHEMA_VERSION, readInstalled, writeInstalled } from '../state.js';
 import { TOOL_VERSION } from '../version.js';
 import { buildStaged } from './build.js';
 
@@ -57,6 +58,10 @@ export interface InstallBuildOptions {
   sourcePath?: string;
   /** Move a stale official copy here in the same privileged step, before the new one is kept. */
   archiveBackup?: { path: string; sha256: string };
+  /** Build the CLI bundle from this copy instead of the kept official one. */
+  cliSourcePath?: string;
+  /** Move a stale official CLI copy here before installing, as for the archive backup. */
+  cliArchiveBackup?: { path: string; sha256: string };
 }
 
 /** Build the queue and put it in place. Shared with `reinstall`, which calls it after restoring the official archive. */
@@ -69,7 +74,7 @@ export function installBuild(
   if (readInstalled(paths.stateFile)) {
     return fail('already-patched', 'this tool already installed a build; run zcode-patches rollback first');
   }
-  const staged = buildStaged(selection, args, undefined, options.sourcePath);
+  const staged = buildStaged(selection, args, undefined, options.sourcePath, options.cliSourcePath);
   const live = join(staged.client.resourcesDir, 'app.asar');
   const plan: ApplyPlan = {
     action: 'install',
@@ -78,10 +83,24 @@ export function installBuild(
     currentSha256: staged.manifest.sourceSha256,
     artifactSha256: staged.manifest.artifactSha256,
     ...(options.archiveBackup ? { archiveBackup: options.archiveBackup } : {}),
+    ...(staged.manifest.cli
+      ? {
+          cli: {
+            staged: staged.cliArtifact ?? join(staged.client.resourcesDir, 'unused'),
+            currentSha256: staged.manifest.cli.sourceSha256,
+            artifactSha256: staged.manifest.cli.artifactSha256,
+            ...(options.cliArchiveBackup ? { archiveBackup: options.cliArchiveBackup } : {}),
+          },
+        }
+      : {}),
   };
+  if (staged.manifest.cli && !staged.cliArtifact) {
+    return fail('no-staged', 'the CLI bundle was built but no staged CLI artifact is available');
+  }
   const planFile = writePlan(paths.cacheDir, plan);
   const { privileged } = applyPlan(plan, process.argv[1] ?? process.execPath, planFile);
   writeInstalled(paths.stateFile, {
+    schemaVersion: INSTALLED_SCHEMA_VERSION,
     tool: 'zcode-patches',
     toolVersion: TOOL_VERSION,
     installedAt: new Date().toISOString(),
@@ -116,35 +135,43 @@ export const install: Command = {
   run: async (parsed) => {
     const args = options<Options>(parsed);
     const paths = toolHome();
-    if (readInstalled(paths.stateFile)) {
-      return fail('already-patched', 'this tool already installed a build; run zcode-patches rollback first');
-    }
-    const client = findClient(args.resources);
-    const hours = Number(args['max-wait'] ?? 6);
-    const running = clientPids(client.resourcesDir);
-    if (running.length > 0 && !args.defer) {
-      process.stderr.write(
-        `error [client-running] ZCode is running (pid ${running.join(', ')}); quit it first or pass --defer\n`,
-      );
-      return 1;
-    }
-    if (args.defer) await waitForExit(client.resourcesDir, hours);
+    const lock = acquireInstallLock(paths, 'install');
+    try {
+      if (readInstalled(paths.stateFile)) {
+        return fail(
+          'already-patched',
+          'this tool already installed a build; run zcode-patches rollback first',
+        );
+      }
+      const client = findClient(args.resources);
+      const hours = Number(args['max-wait'] ?? 6);
+      const running = clientPids(client.resourcesDir);
+      if (running.length > 0 && !args.defer) {
+        process.stderr.write(
+          `error [client-running] ZCode is running (pid ${running.join(', ')}); quit it first or pass --defer\n`,
+        );
+        return 1;
+      }
+      if (args.defer) await waitForExit(client.resourcesDir, hours);
 
-    const outcome = installBuild({ only: split(args.only), skip: split(args.skip) }, args);
-    render(
-      {
-        installed: outcome.installed,
-        privileged: outcome.privileged,
-        deferred: args.defer === true,
-        units: outcome.units,
-      },
-      (view) =>
-        [
-          `installed ${view.installed}${view.privileged ? ' (with administrator help)' : ''}`,
-          `units ${view.units.join(', ')}`,
-          'restart ZCode to load it; zcode-patches rollback restores the official archive',
-        ].join('\n'),
-    );
-    return 0;
+      const outcome = installBuild({ only: split(args.only), skip: split(args.skip) }, args);
+      render(
+        {
+          installed: outcome.installed,
+          privileged: outcome.privileged,
+          deferred: args.defer === true,
+          units: outcome.units,
+        },
+        (view) =>
+          [
+            `installed ${view.installed}${view.privileged ? ' (with administrator help)' : ''}`,
+            `units ${view.units.join(', ')}`,
+            'restart ZCode to load it; zcode-patches rollback restores the official archive',
+          ].join('\n'),
+      );
+      return 0;
+    } finally {
+      lock.release();
+    }
   },
 };

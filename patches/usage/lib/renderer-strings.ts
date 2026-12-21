@@ -19,7 +19,7 @@ export interface RendererStrings {
   noteConsole: string;
   noteLocal(minutes: number | null): string;
   pendingAt(time: string, duration: string): string;
-  settingsHint: string;
+  stale(error: string, time: string): string;
 }
 
 const ZH: RendererStrings = {
@@ -33,9 +33,9 @@ const ZH: RendererStrings = {
     commandCode: 'CommandCode',
   },
   configure: {
-    startPlan: '在「设置 → 补丁 → 用量」填写 Start Plan Token。',
+    startPlan: '未读取到本机 ZCode 凭据，请确认 ZCode 已登录。',
     openCode: '在「设置 → 补丁 → 用量」填写 OpenCode 控制台 Cookie（含 __Host-console_session 与 auth）。',
-    local: '在「设置 → 补丁 → 用量」填写 VibeCafe API Key。',
+    local: '未读取到 VibeCafe 配置（~/.vibe-usage/config.json）。',
     commandCode: '在「设置 → 补丁 → 用量」填写 CommandCode 会话 Token 或整段 Cookie。',
   },
   loading: '正在获取…',
@@ -75,7 +75,7 @@ const ZH: RendererStrings = {
   noteLocal: (minutes) =>
     minutes === null ? 'VibeCafe 本机汇总' : `${minutes} 分钟前同步 VibeCafe 本机汇总`,
   pendingAt: (time, duration) => `${time} 生效 · 还有 ${duration}`,
-  settingsHint: '可在「设置 → 补丁 → 用量」调整显示位置、刷新间隔与渠道开关。',
+  stale: (error, time) => `刷新失败：${error} · 显示 ${time} 的数据`,
 };
 
 const EN: RendererStrings = {
@@ -89,9 +89,9 @@ const EN: RendererStrings = {
     commandCode: 'CommandCode',
   },
   configure: {
-    startPlan: 'Enter a Start Plan token under Settings → Patches → Usage.',
+    startPlan: 'Local ZCode credentials were not found; make sure ZCode is signed in.',
     openCode: 'Enter the OpenCode console cookie (it must include __Host-console_session and auth).',
-    local: 'Enter a VibeCafe API key under Settings → Patches → Usage.',
+    local: 'VibeCafe config (~/.vibe-usage/config.json) was not found.',
     commandCode: 'Enter the CommandCode session token or the whole cookie header.',
   },
   loading: 'Fetching…',
@@ -131,7 +131,7 @@ const EN: RendererStrings = {
   noteLocal: (minutes) =>
     minutes === null ? 'VibeCafe local summary' : `VibeCafe summary synced ${minutes}m ago`,
   pendingAt: (time, duration) => `activates at ${time} · ${duration} left`,
-  settingsHint: 'Adjust placement, refresh interval and channels under Settings → Patches → Usage.',
+  stale: (error, time) => `Refresh failed: ${error} · showing data from ${time}`,
 };
 
 export function stringsFor(locale: 'zh' | 'en'): RendererStrings {

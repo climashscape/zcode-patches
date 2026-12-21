@@ -232,31 +232,50 @@ export default (): UsageRendererController => {
     return button;
   }
 
-  function maxPct(snapshot: UsageSnapshot | null): number | null {
-    if (!snapshot) return null;
+  function channelPct(channel: ChannelSnapshot): number | null {
+    const mini = channel.mini;
+    if (mini && Number.isFinite(mini.pct)) return mini.pct;
     let max: number | null = null;
-    for (const channel of snapshot.channels) {
-      const mini = channel.mini;
-      if (mini && Number.isFinite(mini.pct)) {
-        max = max === null ? mini.pct : Math.max(max, mini.pct);
-        continue;
-      }
-      for (const row of channel.rows) {
-        if (row.type === 'meter' && Number.isFinite(row.pct)) {
-          max = max === null ? row.pct : Math.max(max, row.pct);
-        }
+    for (const row of channel.rows) {
+      if (row.type === 'meter' && Number.isFinite(row.pct)) {
+        max = max === null ? row.pct : Math.max(max, row.pct);
       }
     }
     return max;
   }
 
+  /** A channel counts as recently used only when its 5h/week windows show consumption. */
+  function recentlyUsed(channel: ChannelSnapshot): boolean {
+    const windowRows = channel.rows.filter(
+      (row): row is MeterRow =>
+        row.type === 'meter' && (row.label.key === 'fiveHour' || row.label.key === 'weekly'),
+    );
+    if (windowRows.length > 0) return windowRows.some((row) => row.pct > 0);
+    return channel.rows.some((row) => row.type === 'meter' && row.pct > 0);
+  }
+
+  /** Capsule number: the tightest quota among recently used channels, ignoring idle full quotas. */
+  function activePct(snapshot: UsageSnapshot | null): { pct: number; channel: ChannelSnapshot } | null {
+    if (!snapshot) return null;
+    let best: { pct: number; channel: ChannelSnapshot } | null = null;
+    for (const channel of snapshot.channels) {
+      if (channel.id === 'local' || !recentlyUsed(channel)) continue;
+      const pct = channelPct(channel);
+      if (pct === null) continue;
+      if (!best || pct > best.pct) best = { pct, channel };
+    }
+    return best;
+  }
+
   function updateCapsule(): void {
     if (!capsule) return;
     const target = capsule.querySelector<HTMLElement>('.zp-usage-capsule-pct');
-    const pct = maxPct(last);
+    const active = activePct(last);
+    const pct = active ? active.pct : null;
     const text = pct === null ? '' : `${Math.round(pct)}%`;
     if (target && target.textContent !== text) target.textContent = text;
     capsule.dataset.warn = pct !== null && pct >= 80 ? '1' : '0';
+    capsule.title = active ? `${strings.channel[active.channel.id]} ${Math.round(active.pct)}%` : '';
     capsule.setAttribute('aria-expanded', open ? 'true' : 'false');
     capsule.setAttribute('data-open', open ? '1' : '0');
   }
@@ -462,19 +481,26 @@ export default (): UsageRendererController => {
   function channelSection(channel: ChannelSnapshot): HTMLElement {
     const section = div('zp-usage-chan');
     section.dataset.channel = channel.id;
+    // Local usage is always expanded and listed first; only the subscription
+    // channels use the persisted collapse/expand disclosure state.
+    const collapsible = channel.id !== 'local';
     const map = readOpenMap();
-    const expanded = map[channel.id] === true;
+    const expanded = !collapsible || map[channel.id] === true;
     if (expanded) section.classList.add('zp-usage-chan-open');
 
-    const header = element('button', 'zp-usage-chan-hd');
-    header.type = 'button';
-    header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const button = collapsible ? element('button', 'zp-usage-chan-hd') : null;
+    const header: HTMLElement = button ?? div('zp-usage-chan-hd zp-usage-chan-static');
+    if (button) {
+      button.type = 'button';
+      button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
     const line = div('zp-usage-chan-line');
     line.append(span('zp-usage-chan-name', strings.channel[channel.id]));
     line.append(span('zp-usage-spacer'));
     if (channel.state === 'error') {
       line.append(span('zp-usage-headline zp-usage-warn', '⚠'));
     } else if (channel.headline) {
+      if (channel.error) line.append(span('zp-usage-headline zp-usage-warn', '⚠'));
       line.append(span('zp-usage-headline', formatValue(channel.headline, strings, locale)));
     } else if (channel.state === 'unconfigured') {
       line.append(span('zp-usage-headline zp-usage-muted', strings.unconfigured));
@@ -484,31 +510,35 @@ export default (): UsageRendererController => {
     if (tailAt && tailWord && tailAt > Date.now()) {
       line.append(span('zp-usage-tail', resetText(tailAt, tailWord, strings, locale)));
     }
-    line.append(span('zp-usage-chevron'), iconChevron());
+    if (collapsible) line.append(span('zp-usage-chevron'), iconChevron());
     header.append(line);
 
-    const mini = div('zp-usage-mini');
-    mini.append(segmentBar(channel.mini?.pct ?? 0, channel.state === 'warn', 12, 'zp-usage-mini-bar'));
-    let miniText: string;
-    if (channel.state === 'unconfigured') miniText = strings.unconfigured;
-    else if (channel.state === 'error') miniText = errorText(channel);
-    else if (channel.mini && channel.mini.parts.length > 0) {
-      miniText = channel.mini.parts.map((part) => formatValue(part, strings, locale)).join(' · ');
-    } else miniText = stateText(channel);
-    const textNode = span('zp-usage-mini-text', miniText);
-    textNode.title = miniText;
-    mini.append(textNode);
-    header.append(mini);
+    if (collapsible) {
+      const mini = div('zp-usage-mini');
+      mini.append(segmentBar(channel.mini?.pct ?? 0, channel.state === 'warn', 12, 'zp-usage-mini-bar'));
+      let miniText: string;
+      if (channel.state === 'unconfigured') miniText = strings.unconfigured;
+      else if (channel.state === 'error') miniText = errorText(channel);
+      else if (channel.mini && channel.mini.parts.length > 0) {
+        miniText = channel.mini.parts.map((part) => formatValue(part, strings, locale)).join(' · ');
+      } else miniText = stateText(channel);
+      const textNode = span('zp-usage-mini-text', miniText);
+      textNode.title = miniText;
+      mini.append(textNode);
+      header.append(mini);
 
-    header.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const next = !section.classList.contains('zp-usage-chan-open');
-      section.classList.toggle('zp-usage-chan-open', next);
-      header.setAttribute('aria-expanded', next ? 'true' : 'false');
-      const current = readOpenMap();
-      current[channel.id] = next;
-      writeOpenMap(current);
-    });
+      if (button) {
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const next = !section.classList.contains('zp-usage-chan-open');
+          section.classList.toggle('zp-usage-chan-open', next);
+          button.setAttribute('aria-expanded', next ? 'true' : 'false');
+          const current = readOpenMap();
+          current[channel.id] = next;
+          writeOpenMap(current);
+        });
+      }
+    }
     section.append(header);
 
     const body = div('zp-usage-body');
@@ -516,8 +546,10 @@ export default (): UsageRendererController => {
       body.append(div('zp-usage-note', strings.configure[channel.id]));
     } else if (channel.state === 'error') {
       body.append(div('zp-usage-error', errorText(channel)));
-      body.append(div('zp-usage-note', strings.configure[channel.id]));
     } else {
+      if (channel.error) {
+        body.append(div('zp-usage-error', strings.stale(errorText(channel), clock(channel.fetchedAt))));
+      }
       if (channel.pending && channel.pending.effectiveAt > Date.now()) {
         const pending = channel.pending;
         const block = div('zp-usage-block');
@@ -571,7 +603,6 @@ export default (): UsageRendererController => {
     } else {
       for (const channel of channels) node.append(channelSection(channel));
     }
-    node.append(div('zp-usage-foot', strings.settingsHint));
   }
 
   function push(snapshot: UsageSnapshot): void {

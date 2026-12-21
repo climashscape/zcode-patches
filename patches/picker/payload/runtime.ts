@@ -7,6 +7,7 @@ interface PickerConfig {
   cards: boolean;
   boards: boolean;
   frequency: boolean;
+  multi: boolean;
   cardWidth: number;
   railHeight: number;
   descriptionLines: number;
@@ -53,6 +54,7 @@ export default (_host: unknown, data: { usage?: PickerUsage } = {}): void => {
       cards: on && values['picker.horizontalCards'] !== false,
       boards: on && values['picker.boardBar'] !== false,
       frequency: on && values['picker.frequency'] !== false,
+      multi: on && values['picker.multiSelect'] !== false,
       cardWidth: numberIn(values['picker.cardWidth'], DEFAULTS.cardWidth, 160, 480),
       railHeight: numberIn(values['picker.railHeight'], DEFAULTS.railHeight, 120, 400),
       descriptionLines: numberIn(values['picker.descriptionLines'], DEFAULTS.descriptionLines, 1, 12),

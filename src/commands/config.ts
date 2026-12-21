@@ -76,6 +76,7 @@ zcode-patches config secret <key>    read the value from standard input
     }
 
     if (sub === 'set') {
+      if (store.blocked) return fail('unsupported-schema', store.problems.join('; '));
       if (!key || value === undefined) return fail('usage', 'config set needs a key and a value');
       const setting = settings.get(key);
       if (!setting) return fail('unknown-setting', `no setting named ${key}; zcode-patches config list`);
@@ -91,6 +92,7 @@ zcode-patches config secret <key>    read the value from standard input
     }
 
     if (sub === 'unset') {
+      if (store.blocked) return fail('unsupported-schema', store.problems.join('; '));
       if (!key) return fail('usage', 'config unset needs a key');
       const settingsFile = { ...store.settings, values: { ...store.settings.values } };
       delete settingsFile.values[key];
@@ -100,6 +102,7 @@ zcode-patches config secret <key>    read the value from standard input
     }
 
     if (sub === 'secret') {
+      if (store.blocked) return fail('unsupported-schema', store.problems.join('; '));
       if (!key) return fail('usage', 'config secret needs a key');
       if (!secretKeys.has(key)) {
         return fail('unknown-setting', `no secret setting named ${key}; zcode-patches config list`);

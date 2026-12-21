@@ -46,7 +46,7 @@ export const idleParticles: PatchUnit = {
   targets: [RENDERER_JS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   apply(ctx: PatchContext): void {
     const renderer = resolveTargets(ctx.archive)[RENDERER_JS];
     if (!renderer) return fail('target-missing', 'idle-particles needs the renderer bundle');

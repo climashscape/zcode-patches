@@ -1,0 +1,93 @@
+import { normalizePath } from './paths.js';
+import { GitScopeRuntime, type ServicesLike, type StorageLike, type StoreLike } from './runtime.js';
+import { createSelectorComponents, type ReactLike, type SelectorProps } from './ui.js';
+
+interface GitScopeHost {
+  React: ReactLike;
+  store: StoreLike;
+}
+
+interface GitScopeGlobalApi {
+  wrapServices(services: ServicesLike): ServicesLike;
+  observeFrame(frame: unknown, deliveryKind?: string): void;
+  subscribe(listener: () => void): () => void;
+  draftSelectorNode(props: SelectorProps): unknown;
+  sessionSelectorNode(props: SelectorProps): unknown;
+  draftRepoFor(workspacePath: string, identity?: string): string | null;
+  repoForSession(
+    workspacePath: string,
+    identity: string | undefined,
+    sessionId: string | null,
+  ): string | null;
+  onDraftSessionStarted(workspacePath: string, identity: string | undefined, sessionId: string): void;
+  getRevision(): number;
+}
+
+declare global {
+  var __zcodePatchesGitScope: GitScopeGlobalApi | undefined;
+}
+
+const UNIT_ID = 'git-session-scope';
+
+function storage(): StorageLike | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function isEnabled(): boolean {
+  return globalThis.__zcodePatches?.flags?.[UNIT_ID] === true;
+}
+
+export default function install(host: GitScopeHost, _data: unknown): void {
+  const runtime = new GitScopeRuntime({
+    store: host.store,
+    isEnabled,
+    storage: storage(),
+  });
+  globalThis.__zcodePatches?.subscribe?.(() => runtime.refresh());
+  const components = createSelectorComponents(host.React, runtime, isEnabled);
+
+  const api: GitScopeGlobalApi = {
+    wrapServices(services) {
+      return runtime.wrapServices(services);
+    },
+    observeFrame(frame, deliveryKind) {
+      runtime.observeFrame(frame, deliveryKind);
+    },
+    subscribe(listener) {
+      return runtime.subscribe(listener);
+    },
+    draftSelectorNode(props) {
+      if (!isEnabled()) return null;
+      return host.React.createElement(components.DraftRepoSelector, {
+        ...props,
+        key: 'zp-draft-repo',
+      });
+    },
+    sessionSelectorNode(props) {
+      if (!isEnabled()) return null;
+      return host.React.createElement(components.SessionRepoSelector, {
+        ...props,
+        key: 'zp-session-repo',
+      });
+    },
+    draftRepoFor(workspacePath, identity) {
+      return runtime.draftRepoFor(normalizePath(workspacePath), identity, true);
+    },
+    repoForSession(workspacePath, identity, sessionId) {
+      return runtime.repoForSession(workspacePath, identity, sessionId);
+    },
+    onDraftSessionStarted(workspacePath, identity, sessionId) {
+      runtime.onDraftSessionStarted(normalizePath(workspacePath), identity, sessionId);
+    },
+    getRevision() {
+      return runtime.getRevision();
+    },
+  };
+
+  globalThis.__zcodePatchesGitScope = api;
+}

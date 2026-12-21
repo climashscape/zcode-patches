@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { ARCHIVE_FLAGS, ARCHIVE_OPTIONS, type ArchiveArgs } from '../common-flags.js';
 import { clientPids, findClient } from '../client.js';
 import { type Command, options } from '../command.js';
@@ -5,6 +6,7 @@ import { AsarReader } from '../engine/asar/archive.js';
 import { sha256FileStreaming } from '../engine/asar/rebuild.js';
 import { assertPristine, readClientVersion } from '../engine/build.js';
 import { type SelectionOptions } from '../engine/pipeline.js';
+import { acquireInstallLock } from '../install-lock.js';
 import { render } from '../output.js';
 import { toolHome } from '../paths.js';
 import { clearInstalled, readInstalled } from '../state.js';
@@ -49,6 +51,15 @@ function isPristine(path: string): boolean {
   }
 }
 
+function isPristineCli(path: string): boolean {
+  if (!existsSync(path)) return false;
+  try {
+    return !readFileSync(path, 'utf8').includes('zcode-patches:');
+  } catch {
+    return false;
+  }
+}
+
 function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
@@ -85,88 +96,114 @@ export const reinstall: Command = {
   run: async (parsed) => {
     const args = options<Options>(parsed);
     const paths = toolHome();
-    const installed = readInstalled(paths.stateFile);
-    const client = findClient(args.resources ?? installed?.resourcesDir);
-    const running = clientPids(client.resourcesDir);
-    if (running.length > 0 && !args.defer) {
-      process.stderr.write(
-        `error [client-running] ZCode is running (pid ${running.join(', ')}); quit it first or pass --defer\n`,
+    const lock = acquireInstallLock(paths, 'reinstall');
+    try {
+      const installed = readInstalled(paths.stateFile);
+      const client = findClient(args.resources ?? installed?.resourcesDir);
+      const running = clientPids(client.resourcesDir);
+      if (running.length > 0 && !args.defer) {
+        process.stderr.write(
+          `error [client-running] ZCode is running (pid ${running.join(', ')}); quit it first or pass --defer\n`,
+        );
+        return 1;
+      }
+      if (args.defer) await waitForExit(client.resourcesDir, Number(args['max-wait'] ?? 6));
+
+      const liveVersion = versionOf(client.liveArchive);
+      const backupVersion = client.backupArchive ? versionOf(client.backupArchive) : undefined;
+      const pristine = isPristine(client.liveArchive);
+      const staleBackup = backupVersion !== undefined && backupVersion !== liveVersion;
+      const staleRecord = installed !== undefined && installed.manifest.clientVersion !== liveVersion;
+      const cliPristine = client.liveCli ? isPristineCli(client.liveCli) : false;
+      const cliStaleBackup = Boolean(
+        client.liveCli &&
+        client.backupCli &&
+        cliPristine &&
+        sha256FileStreaming(client.backupCli) !== sha256FileStreaming(client.liveCli),
       );
-      return 1;
-    }
-    if (args.defer) await waitForExit(client.resourcesDir, Number(args['max-wait'] ?? 6));
+      const cliStaleRecord = Boolean(client.liveCli && cliPristine && installed?.manifest.cli);
+      // An official update replaced the patched archive with a new official one.
+      // Adopt that archive; never restore the older copy over it.
+      const adopt = (pristine && (staleBackup || staleRecord)) || cliStaleBackup || cliStaleRecord;
 
-    const liveVersion = versionOf(client.liveArchive);
-    const backupVersion = client.backupArchive ? versionOf(client.backupArchive) : undefined;
-    const pristine = isPristine(client.liveArchive);
-    const staleBackup = backupVersion !== undefined && backupVersion !== liveVersion;
-    const staleRecord = installed !== undefined && installed.manifest.clientVersion !== liveVersion;
-    // An official update replaced the patched archive with a new official one.
-    // Adopt that archive; never restore the older copy over it.
-    const adopt = pristine && (staleBackup || staleRecord);
+      if (adopt) {
+        const archived =
+          staleBackup && client.backupArchive
+            ? `${client.backupArchive}.pre-upgrade-${backupVersion ?? 'unknown'}-${stamp()}`
+            : null;
+        const archivedCli =
+          cliStaleBackup && client.backupCli ? `${client.backupCli}.pre-upgrade-${stamp()}` : null;
+        const asarSource = pristine ? client.liveArchive : undefined;
+        if (installed) clearInstalled(paths.stateFile);
+        const outcome = installBuild(
+          { only: split(args.only), skip: split(args.skip) } satisfies SelectionOptions,
+          args,
+          {
+            ...(asarSource ? { sourcePath: asarSource } : {}),
+            ...(archived && client.backupArchive
+              ? { archiveBackup: { path: archived, sha256: sha256FileStreaming(client.backupArchive) } }
+              : {}),
+            ...(cliStaleBackup || cliStaleRecord
+              ? client.liveCli
+                ? { cliSourcePath: client.liveCli }
+                : {}
+              : {}),
+            ...(archivedCli && client.backupCli
+              ? { cliArchiveBackup: { path: archivedCli, sha256: sha256FileStreaming(client.backupCli) } }
+              : {}),
+          },
+        );
+        render(
+          {
+            reinstalled: outcome.installed,
+            privileged: outcome.privileged,
+            units: outcome.units,
+            adopted: true,
+            archived,
+            archivedCli,
+            clientVersion: liveVersion,
+          },
+          (view) =>
+            [
+              `adopted official ZCode ${view.clientVersion}`,
+              view.archived ? `old official copy archived at ${view.archived}` : 'no stale official copy',
+              ...(view.archivedCli ? [`old official CLI copy archived at ${view.archivedCli}`] : []),
+              `reinstalled ${view.reinstalled}${view.privileged ? ' (with administrator help)' : ''}`,
+              `units ${view.units.join(', ')}`,
+              'restart ZCode to load it',
+            ].join('\n'),
+        );
+        return 0;
+      }
 
-    if (adopt) {
-      const archived =
-        staleBackup && client.backupArchive
-          ? `${client.backupArchive}.pre-upgrade-${backupVersion ?? 'unknown'}-${stamp()}`
-          : null;
-      if (installed) clearInstalled(paths.stateFile);
+      const rolledBack = installed !== undefined;
+      if (rolledBack) {
+        restoreOfficial({ resources: client.resourcesDir, source: args.source }, args.force === true);
+      }
       const outcome = installBuild(
         { only: split(args.only), skip: split(args.skip) } satisfies SelectionOptions,
         args,
-        {
-          sourcePath: client.liveArchive,
-          ...(archived && client.backupArchive
-            ? { archiveBackup: { path: archived, sha256: sha256FileStreaming(client.backupArchive) } }
-            : {}),
-        },
       );
       render(
         {
           reinstalled: outcome.installed,
           privileged: outcome.privileged,
           units: outcome.units,
-          adopted: true,
-          archived,
-          clientVersion: liveVersion,
+          adopted: false,
+          archived: null,
+          rolledBack,
         },
         (view) =>
           [
-            `adopted official ZCode ${view.clientVersion}`,
-            view.archived ? `old official copy archived at ${view.archived}` : 'no stale official copy',
             `reinstalled ${view.reinstalled}${view.privileged ? ' (with administrator help)' : ''}`,
+            view.rolledBack ? 'official copy restored first' : 'no previous install; official archive kept',
             `units ${view.units.join(', ')}`,
             'restart ZCode to load it',
           ].join('\n'),
       );
       return 0;
+    } finally {
+      lock.release();
     }
-
-    const rolledBack = installed !== undefined;
-    if (rolledBack) {
-      restoreOfficial({ resources: client.resourcesDir, source: args.source }, args.force === true);
-    }
-    const outcome = installBuild(
-      { only: split(args.only), skip: split(args.skip) } satisfies SelectionOptions,
-      args,
-    );
-    render(
-      {
-        reinstalled: outcome.installed,
-        privileged: outcome.privileged,
-        units: outcome.units,
-        adopted: false,
-        archived: null,
-        rolledBack,
-      },
-      (view) =>
-        [
-          `reinstalled ${view.reinstalled}${view.privileged ? ' (with administrator help)' : ''}`,
-          view.rolledBack ? 'official copy restored first' : 'no previous install; official archive kept',
-          `units ${view.units.join(', ')}`,
-          'restart ZCode to load it',
-        ].join('\n'),
-    );
-    return 0;
   },
 };

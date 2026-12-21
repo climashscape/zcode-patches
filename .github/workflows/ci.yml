@@ -26,5 +26,9 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run build
+      - name: Release metadata and compatibility checks
+        run: node scripts/release-check.mjs
+      - name: Packed tarball smoke test
+        run: npm run smoke:pack
       - name: the built CLI answers
         run: node dist/src/cli.js list

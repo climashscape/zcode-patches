@@ -23,6 +23,8 @@ import { AsarReader } from '../src/engine/asar/archive.js';
 import { sha256FileStreaming } from '../src/engine/asar/rebuild.js';
 import { buildFixtureArchive, type FixtureFile } from '../src/engine/asar/fixture.js';
 import { readClientVersion } from '../src/engine/build.js';
+import { acquireInstallLock } from '../src/install-lock.js';
+import { toolHome } from '../src/paths.js';
 import { hasEscalation } from '../src/privilege.js';
 import { QUEUE } from '../patches/queue.js';
 import { loadPayloads } from './helpers/payloads.js';
@@ -83,9 +85,13 @@ describe('install, verify and rollback', () => {
     writeFileSync(join(resources, 'app.asar.new'), 'stale', { mode: 0o600 });
     expect(await run(install, { resources, only: 'runtime' })).toBe(0);
     const state = JSON.parse(readFileSync(statePath(), 'utf8')) as {
+      schemaVersion: number;
       units: string[];
       artifactSha256: string;
+      manifest: { schemaVersion: number };
     };
+    expect(state.schemaVersion).toBe(1);
+    expect(state.manifest.schemaVersion).toBe(1);
     expect(state.units).toEqual(['runtime']);
     expect(existsSync(join(resources, 'app.asar.orig'))).toBe(true);
     expect(sha256FileStreaming(join(resources, 'app.asar.orig'))).toBe(original);
@@ -101,6 +107,36 @@ describe('install, verify and rollback', () => {
     expect(await run(doctor, { resources, fast: true })).toBe(0);
   });
 
+  it('reads legacy records without schemaVersion and fails doctor on version mismatches', async () => {
+    const originalState = readFileSync(statePath(), 'utf8');
+    const raw = JSON.parse(originalState) as {
+      schemaVersion?: number;
+      toolVersion: string;
+      manifest: { schemaVersion?: number; clientVersion: string };
+    };
+    try {
+      const legacy = structuredClone(raw);
+      delete legacy.schemaVersion;
+      delete legacy.manifest.schemaVersion;
+      writeFileSync(statePath(), JSON.stringify(legacy), { mode: 0o600 });
+      expect(await run(doctor, { resources, fast: true })).toBe(0);
+      expect(JSON.parse(readFileSync(statePath(), 'utf8'))).toEqual(legacy);
+
+      const stale = structuredClone(raw);
+      stale.toolVersion = '0.0.0';
+      stale.manifest.clientVersion = '4.1.0';
+      writeFileSync(statePath(), JSON.stringify(stale), { mode: 0o600 });
+      expect(await run(doctor, { resources, fast: true })).toBe(1);
+
+      const newer = structuredClone(raw);
+      newer.schemaVersion = 2;
+      writeFileSync(statePath(), JSON.stringify(newer), { mode: 0o600 });
+      expect(await run(doctor, { resources, fast: true })).toBe(1);
+    } finally {
+      writeFileSync(statePath(), originalState, { mode: 0o600 });
+    }
+  });
+
   it('refuses a second install from the patched archive', async () => {
     await expect(run(install, { resources, only: 'runtime' })).rejects.toMatchObject({
       code: 'already-patched',
@@ -110,9 +146,13 @@ describe('install, verify and rollback', () => {
   it('reinstalls over its own build after restoring the official archive', async () => {
     expect(await run(reinstall, { resources, only: 'runtime' })).toBe(0);
     const state = JSON.parse(readFileSync(statePath(), 'utf8')) as {
+      schemaVersion: number;
       units: string[];
       artifactSha256: string;
+      manifest: { schemaVersion: number };
     };
+    expect(state.schemaVersion).toBe(1);
+    expect(state.manifest.schemaVersion).toBe(1);
     expect(state.units).toEqual(['runtime']);
     expect(sha256FileStreaming(join(resources, 'app.asar.orig'))).toBe(original);
     expect(sha256FileStreaming(join(resources, 'app.asar'))).toBe(state.artifactSha256);
@@ -121,6 +161,19 @@ describe('install, verify and rollback', () => {
 
   it('accepts --defer when no client is running', async () => {
     expect(await run(reinstall, { resources, only: 'runtime', defer: true, 'max-wait': '1' })).toBe(0);
+  });
+
+  it('refuses reinstall and rollback while another install lock is held', async () => {
+    const held = acquireInstallLock(toolHome(), 'reinstall');
+    try {
+      await expect(run(reinstall, { resources, only: 'runtime' })).rejects.toMatchObject({
+        code: 'install-busy',
+        detail: { command: 'reinstall' },
+      });
+      expect(() => run(rollback, { resources })).toThrow(/install lock/);
+    } finally {
+      held.release();
+    }
   });
 
   it('adopts a new official archive instead of restoring the stale copy', async () => {

@@ -35,63 +35,135 @@ export interface UnitCatalogEntry {
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
+import { migrateSchema, SchemaTooNewError, type SchemaMigration } from './schema.js';
+
+export const SETTINGS_SCHEMA_VERSION = 1 as const;
+export const SECRETS_SCHEMA_VERSION = 1 as const;
+
 /** `<dataDir>/zcode-patches/settings.json`: unit switches and plain values. */
 export interface SettingsFile {
-  version: 1;
+  schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
   units: Record<string, boolean>;
   values: Record<string, JsonValue>;
 }
 
 /** `<dataDir>/zcode-patches/secrets.json`, mode 0600: tokens and cookies. */
 export interface SecretsFile {
-  version: 1;
+  schemaVersion: typeof SECRETS_SCHEMA_VERSION;
   secrets: Record<string, string>;
 }
 
+/** Future settings migrations keyed by the schema version they read; schema N maps to N + 1. */
+export const SETTINGS_MIGRATIONS: Record<number, SchemaMigration> = {};
+export const SECRETS_MIGRATIONS: Record<number, SchemaMigration> = {};
+
 export function emptySettings(): SettingsFile {
-  return { version: 1, units: {}, values: {} };
+  return { schemaVersion: SETTINGS_SCHEMA_VERSION, units: {}, values: {} };
 }
 
 export function emptySecrets(): SecretsFile {
-  return { version: 1, secrets: {} };
+  return { schemaVersion: SECRETS_SCHEMA_VERSION, secrets: {} };
 }
 
-/** Never throws: a damaged file degrades to defaults and reports what was wrong. */
-export function parseSettings(text: string): { file: SettingsFile; problems: string[] } {
+export interface ParsedSettings {
+  file: SettingsFile;
+  problems: string[];
+  schemaVersion: number;
+  migratedFrom?: number;
+}
+
+export interface ParsedSecrets {
+  file: SecretsFile;
+  problems: string[];
+  schemaVersion: number;
+  migratedFrom?: number;
+}
+
+/** Never throws for damaged JSON; a newer schema throws SchemaTooNewError so writes fail closed. */
+export function parseSettings(text: string): ParsedSettings {
   const problems: string[] = [];
-  const file = emptySettings();
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    return { file, problems: [`settings.json is not valid JSON: ${(error as Error).message}`] };
+    return {
+      file: emptySettings(),
+      problems: [`settings.json is not valid JSON: ${(error as Error).message}`],
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+    };
   }
-  if (!isRecord(parsed)) return { file, problems: ['settings.json is not an object'] };
-  for (const [id, enabled] of Object.entries(isRecord(parsed.units) ? parsed.units : {})) {
+  let migrated: { value: Record<string, unknown>; from: number };
+  try {
+    migrated = migrateSchema<Record<string, unknown>>(
+      parsed,
+      'settings.json',
+      SETTINGS_SCHEMA_VERSION,
+      SETTINGS_MIGRATIONS,
+    );
+  } catch (error) {
+    if (error instanceof SchemaTooNewError) throw error;
+    return {
+      file: emptySettings(),
+      problems: [`settings.json: ${(error as Error).message}`],
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+    };
+  }
+  const file = emptySettings();
+  for (const [id, enabled] of Object.entries(isRecord(migrated.value.units) ? migrated.value.units : {})) {
     if (typeof enabled === 'boolean') file.units[id] = enabled;
     else problems.push(`units.${id} is not a boolean; ignored`);
   }
-  for (const [key, value] of Object.entries(isRecord(parsed.values) ? parsed.values : {})) {
+  for (const [key, value] of Object.entries(isRecord(migrated.value.values) ? migrated.value.values : {})) {
     file.values[key] = value as JsonValue;
   }
-  return { file, problems };
+  return {
+    file,
+    problems,
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    ...(migrated.from < SETTINGS_SCHEMA_VERSION ? { migratedFrom: migrated.from } : {}),
+  };
 }
 
-export function parseSecrets(text: string): { file: SecretsFile; problems: string[] } {
+/** Never throws for damaged JSON; a newer schema throws SchemaTooNewError so writes fail closed. */
+export function parseSecrets(text: string): ParsedSecrets {
   const problems: string[] = [];
-  const file = emptySecrets();
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    return { file, problems: [`secrets.json is not valid JSON: ${(error as Error).message}`] };
+    return {
+      file: emptySecrets(),
+      problems: [`secrets.json is not valid JSON: ${(error as Error).message}`],
+      schemaVersion: SECRETS_SCHEMA_VERSION,
+    };
   }
-  if (!isRecord(parsed)) return { file, problems: ['secrets.json is not an object'] };
-  for (const [key, value] of Object.entries(isRecord(parsed.secrets) ? parsed.secrets : {})) {
+  let migrated: { value: Record<string, unknown>; from: number };
+  try {
+    migrated = migrateSchema<Record<string, unknown>>(
+      parsed,
+      'secrets.json',
+      SECRETS_SCHEMA_VERSION,
+      SECRETS_MIGRATIONS,
+    );
+  } catch (error) {
+    if (error instanceof SchemaTooNewError) throw error;
+    return {
+      file: emptySecrets(),
+      problems: [`secrets.json: ${(error as Error).message}`],
+      schemaVersion: SECRETS_SCHEMA_VERSION,
+    };
+  }
+  const file = emptySecrets();
+  for (const [key, value] of Object.entries(isRecord(migrated.value.secrets) ? migrated.value.secrets : {})) {
     if (typeof value === 'string' && value) file.secrets[key] = value;
     else problems.push(`secrets.${key} is not a non-empty string; ignored`);
   }
-  return { file, problems };
+  return {
+    file,
+    problems,
+    schemaVersion: SECRETS_SCHEMA_VERSION,
+    ...(migrated.from < SECRETS_SCHEMA_VERSION ? { migratedFrom: migrated.from } : {}),
+  };
 }
 
 /** Runtime switch per unit: the stored value, else the unit's default. */

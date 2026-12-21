@@ -156,6 +156,19 @@ function player(host: Host): Component {
   };
 }
 
+/** Shield/badge-like remote images stay inline at natural size instead of becoming thumbnails. */
+function isBadgeSource(source: string): boolean {
+  if (!/^https?:\/\//i.test(source)) return false;
+  if (
+    /^https?:\/\/(?:img\.shields\.io|shields\.io|badgen\.net|flat\.badge\.fury\.io|codecov\.io|coveralls\.io|travis-ci\.(?:org|com)|circleci\.com)\//i.test(
+      source,
+    )
+  ) {
+    return true;
+  }
+  return /\/badge\.svg(?:[?#]|$)/i.test(source);
+}
+
 /**
  * Replacement for the official MarkdownImage mapping. Remote images stay on
  * the official component; local media is stat-resolved first and video/audio
@@ -171,6 +184,22 @@ export function createMedia(host: Host): Component {
     const enabled = value(MEDIA_KEY, true) !== false;
     const [resolved, missing] = useResolvedPath(host, local && enabled ? src : '', workspacePath, basePath);
     const kind = kindOf(src);
+    if (!local && isBadgeSource(src)) {
+      return host.jsx.jsx('img', {
+        src,
+        alt: textOf(props.alt),
+        title: typeof props.title === 'string' ? props.title : undefined,
+        draggable: false,
+        loading: 'lazy',
+        'data-zp-md-badge': 'true',
+        style: {
+          display: 'inline-block',
+          height: 'auto',
+          maxWidth: '100%',
+          verticalAlign: 'middle',
+        },
+      });
+    }
     if (!local || !enabled) return host.jsx.jsx(host.markdownImage, props);
     if (missing) {
       if (!kind) return host.jsx.jsx(host.markdownImage, props);

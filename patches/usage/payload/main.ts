@@ -5,10 +5,12 @@ import { DEFAULTS, KEYS, LIMITS, USAGE_ID } from '../options.js';
 import {
   failedSnapshot,
   runChannel,
+  staleSnapshot,
   UsageError,
   type AdapterHost,
   type AdapterSettings,
 } from '../lib/adapters.js';
+import { resolveAutoCredentials, type AutoCredentials } from '../lib/credentials.js';
 import { CHANNEL_IDS, type ChannelId, type ChannelSnapshot, type UsageSnapshot } from '../lib/protocol.js';
 
 interface WebContentsLike {
@@ -62,8 +64,9 @@ interface ResolvedSettings {
 }
 
 /**
- * The only place that talks to the usage APIs. Tokens and cookies come from
- * `globalThis.__zcodePatches.secret(key)`; no credential file is ever opened.
+ * The only place that talks to the usage APIs. OpenCode and CommandCode
+ * credentials come from `globalThis.__zcodePatches.secret(key)`; Start Plan
+ * and VibeCafe credentials are read from their local files on every refresh.
  * The renderer receives snapshots through executeJavaScript and nothing else.
  */
 export default (host: UsageMainHost, data: UsageMainData): UsageMainController => {
@@ -77,6 +80,8 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
   let unsubscribe: (() => void) | undefined;
   let running: Promise<void> | undefined;
   let last: UsageSnapshot | undefined;
+  /** Last successful snapshot per channel, so a transient failure does not blank the panel. */
+  const lastGood = new Map<ChannelId, ChannelSnapshot>();
   let stopped = false;
 
   const runtime = () => globalThis.__zcodePatches;
@@ -100,25 +105,25 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
     return Math.min(max, Math.max(min, number));
   }
 
-  function readSettings(): ResolvedSettings {
+  function readSettings(auto: AutoCredentials): ResolvedSettings {
     const adapter: AdapterSettings = {
       timeout: numberValue(KEYS.timeout, DEFAULTS.timeout, LIMITS.timeout.min, LIMITS.timeout.max),
       appVersion: clientVersion(),
       platform: typeof process === 'undefined' ? 'linux' : process.platform,
       arch: typeof process === 'undefined' ? 'x64' : process.arch,
+      local: {
+        apiKey: auto.local.apiKey,
+        baseUrl: textValue(KEYS.localBaseUrl, DEFAULTS.url.local),
+      },
       startPlan: {
-        token: secret(KEYS.startPlanSecret),
+        token: auto.startPlan.token,
         baseUrl: textValue(KEYS.startPlanBaseUrl, DEFAULTS.url.startPlan),
-        deviceMid: textValue(KEYS.startPlanDeviceMid, ''),
+        deviceMid: auto.startPlan.deviceMid,
       },
       openCode: {
         cookie: secret(KEYS.openCodeSecret),
         orgId: textValue(KEYS.openCodeOrgId, ''),
         baseUrl: textValue(KEYS.openCodeBaseUrl, DEFAULTS.url.openCode),
-      },
-      local: {
-        apiKey: secret(KEYS.localSecret),
-        baseUrl: textValue(KEYS.localBaseUrl, DEFAULTS.url.local),
       },
       commandCode: {
         token: secret(KEYS.commandCodeSecret),
@@ -126,21 +131,20 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
       },
     };
     const enabled: Record<ChannelId, boolean> = {
+      local: value(KEYS.channelLocal, DEFAULTS.channel.local) !== false,
       startPlan: value(KEYS.channelStartPlan, DEFAULTS.channel.startPlan) !== false,
       openCode: value(KEYS.channelOpenCode, DEFAULTS.channel.openCode) !== false,
-      local: value(KEYS.channelLocal, DEFAULTS.channel.local) !== false,
       commandCode: value(KEYS.channelCommandCode, DEFAULTS.channel.commandCode) !== false,
     };
     return {
-      intervalSeconds: numberValue(
-        KEYS.interval,
-        DEFAULTS.interval,
-        LIMITS.interval.min,
-        LIMITS.interval.max,
-      ),
+      intervalSeconds: intervalSeconds(),
       adapter,
       enabled,
     };
+  }
+
+  function intervalSeconds(): number {
+    return numberValue(KEYS.interval, DEFAULTS.interval, LIMITS.interval.min, LIMITS.interval.max);
   }
 
   function clientVersion(): string {
@@ -189,7 +193,7 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
     timer = setTimeout(() => {
       timer = undefined;
       void refresh();
-    }, readSettings().intervalSeconds * 1000);
+    }, intervalSeconds() * 1000);
     unref(timer);
   }
 
@@ -222,15 +226,24 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
   }
 
   async function doRefresh(): Promise<void> {
-    const settings = readSettings();
+    const auto = await resolveAutoCredentials(host);
+    if (stopped) return;
+    const settings = readSettings(auto);
     const selected = CHANNEL_IDS.filter((id) => settings.enabled[id]);
+    for (const id of [...lastGood.keys()]) {
+      if (!selected.includes(id)) lastGood.delete(id);
+    }
     const results = await Promise.all(
       selected.map(async (id): Promise<ChannelSnapshot> => {
         const fetchedAt = Date.now();
         try {
-          return await runChannel(id, adapterHost(), settings.adapter);
+          const snapshot = await runChannel(id, adapterHost(), settings.adapter);
+          if (snapshot.state === 'unconfigured') lastGood.delete(id);
+          else lastGood.set(id, snapshot);
+          return snapshot;
         } catch (error) {
-          return failedSnapshot(id, error, fetchedAt);
+          const cached = lastGood.get(id);
+          return cached ? staleSnapshot(cached, error) : failedSnapshot(id, error, fetchedAt);
         }
       }),
     );

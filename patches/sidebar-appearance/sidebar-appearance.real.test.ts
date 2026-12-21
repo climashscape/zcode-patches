@@ -8,10 +8,14 @@ real('sidebar-appearance on the installed client', () => {
     const build = await buildReal([sidebarAppearance]);
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'sidebar-appearance']);
     const own = build.manifest.units[1]!.markers;
-    expect(Object.keys(own).sort()).toEqual([
-      expect.stringMatching(/^\/out\/renderer\/assets\/styles-[\w-]+\.css$/),
-      expect.stringMatching(/^\/out\/renderer\/assets\/styles-[\w-]+\.js$/),
-    ]);
+    const keys = Object.keys(own);
+    expect(keys).toHaveLength(2);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\/out\/renderer\/assets\/styles-[\w-]+\.css$/),
+        expect.stringMatching(/^\/out\/renderer\/assets\/styles-[\w-]+\.js$/),
+      ]),
+    );
     const sheetPath = Object.keys(own).find((path) => path.endsWith('.css'))!;
     expect(own[sheetPath]).toBe(2);
     expect(own[Object.keys(own).find((path) => path.endsWith('.js'))!]).toBe(2);

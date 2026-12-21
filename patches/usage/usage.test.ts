@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import * as nodeCrypto from 'node:crypto';
+import * as nodePath from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -185,6 +187,8 @@ function boot(
   return runtimeApi;
 }
 
+const LOCAL_FIXTURE_KEY = ['local', 'key'].join('-');
+
 const BASE_VALUES: Record<string, JsonValue> = {
   'usage.interval': 60,
   'usage.timeout': 5000,
@@ -194,7 +198,6 @@ const BASE_VALUES: Record<string, JsonValue> = {
   'usage.channel.local': true,
   'usage.channel.commandcode': true,
   'usage.startPlan.baseUrl': 'https://plan.test',
-  'usage.startPlan.deviceMid': '',
   'usage.opencode.baseUrl': 'https://oc.test',
   'usage.opencode.orgId': 'org_1',
   'usage.local.baseUrl': 'https://local.test',
@@ -202,11 +205,22 @@ const BASE_VALUES: Record<string, JsonValue> = {
 };
 
 const SECRETS: Record<string, string> = {
-  'usage.startPlan.token': 'plan-token',
   'usage.opencode.cookie': '__Host-console_session=oc-session; auth=oc-auth',
-  'usage.local.apiKey': 'local-key',
   'usage.commandcode.sessionToken': 'cc-token',
 };
+
+const CREDENTIAL_FILES: Record<string, string> = {
+  '/home/testuser/.zcode/v2/credentials.json': JSON.stringify({ zcodejwttoken: 'plan-token' }),
+  '/home/testuser/.zcode/v2/telemetry-state.json': JSON.stringify({ deviceMid: 'plan-device' }),
+  '/home/testuser/.vibe-usage/config.json': JSON.stringify({ apiKey: LOCAL_FIXTURE_KEY }),
+};
+
+const CREDENTIAL_ENV_KEYS = [
+  'ZCODE_DATA_DIR',
+  'ZCODE_VIBE_CONFIG',
+  'ZCODE_CREDENTIAL_SECRET',
+  'ZCODE_CREDENTIAL_SECRET_FILE',
+];
 
 function responses(): Handler {
   const now = Date.now();
@@ -284,11 +298,38 @@ function responses(): Handler {
   };
 }
 
-function mainHost(electron: FakeElectron) {
+function fakeFs(files: Record<string, string>) {
+  return {
+    readFileSync(path: string): string {
+      if (Object.prototype.hasOwnProperty.call(files, path)) return files[path]!;
+      const error = new Error(`ENOENT: ${path}`) as Error & { code?: string };
+      error.code = 'ENOENT';
+      throw error;
+    },
+  };
+}
+
+function mainHost(electron: FakeElectron, files: Record<string, string> = CREDENTIAL_FILES) {
   return {
     require<T>(id: string): T {
-      if (id !== 'electron') throw new Error(`unexpected module ${id}`);
-      return electron as T;
+      switch (id) {
+        case 'electron':
+          return electron as T;
+        case 'node:fs':
+          return fakeFs(files) as T;
+        case 'node:path':
+          return nodePath as T;
+        case 'node:os':
+          return {
+            homedir: () => '/home/testuser',
+            platform: () => 'linux',
+            userInfo: () => ({ username: 'testuser' }),
+          } as T;
+        case 'node:crypto':
+          return nodeCrypto as unknown as T;
+        default:
+          throw new Error(`unexpected module ${id}`);
+      }
     },
   };
 }
@@ -312,12 +353,22 @@ function meterPcts(rows: UsageRow[]): number[] {
 }
 
 describe('usage main payload', () => {
+  const savedEnv: Record<string, string | undefined> = {};
+
   beforeEach(() => {
     globalThis.__zcodePatches = undefined;
+    for (const key of CREDENTIAL_ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
   });
 
   afterEach(() => {
     globalThis.__zcodePatches = undefined;
+    for (const key of CREDENTIAL_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     vi.useRealTimers();
   });
 
@@ -340,7 +391,13 @@ describe('usage main payload', () => {
       ].sort(),
     );
     const planCall = fake.calls.find((call) => call.url.startsWith('https://plan.test'))!;
-    expect((planCall.init.headers as Record<string, string>).Authorization).toBe('Bearer plan-token');
+    const planHeaders = planCall.init.headers as Record<string, string>;
+    expect(planHeaders.Authorization).toBe('Bearer plan-token');
+    expect(planHeaders['X-Device-Mid']).toBe('plan-device');
+    const localCall = fake.calls.find((call) => call.url.startsWith('https://local.test/api/usage?days=1'))!;
+    expect((localCall.init.headers as Record<string, string>).Authorization).toBe(
+      `Bearer ${LOCAL_FIXTURE_KEY}`,
+    );
     expect(fake.cookies.map((cookie) => cookie.name).sort()).toEqual(
       ['__Host-console_session', '__Secure-commandcode_prod_.session_token', 'auth'].sort(),
     );
@@ -371,11 +428,13 @@ describe('usage main payload', () => {
     expect(meterPcts(commandCode.rows)).toEqual([10, 20, 50]);
 
     const serialized = JSON.stringify(snapshot);
-    for (const secret of Object.values(SECRETS)) expect(serialized).not.toContain(secret);
+    for (const secret of [...Object.values(SECRETS), 'plan-token', LOCAL_FIXTURE_KEY]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 
   it('does not request unconfigured or switched-off channels', async () => {
-    boot({ ...BASE_VALUES, 'usage.channel.local': false }, { 'usage.startPlan.token': 'plan-token' });
+    boot({ ...BASE_VALUES, 'usage.channel.local': false }, {});
     const fake = fakeElectron(responses());
     const controller = mainPayload(mainHost(fake.electron), { clientVersion: '4.2.0' });
     await controller.refresh();
@@ -386,9 +445,32 @@ describe('usage main payload', () => {
     ]);
     const snapshot = executeSnapshot(fake.windows[0]!);
     expect(snapshot.channels.map((item) => item.id)).toEqual(['startPlan', 'openCode', 'commandCode']);
+    expect(channel(snapshot, 'startPlan')).toMatchObject({ configured: true, state: 'ok' });
     expect(channel(snapshot, 'openCode')).toMatchObject({ configured: false, state: 'unconfigured' });
     expect(channel(snapshot, 'commandCode')).toMatchObject({ configured: false, state: 'unconfigured' });
     expect(JSON.stringify(snapshot)).not.toContain('plan-token');
+  });
+
+  it('leaves Start Plan and VibeCafe unconfigured when their local credential files are missing', async () => {
+    boot(BASE_VALUES, SECRETS);
+    const fake = fakeElectron(responses());
+    const controller = mainPayload(mainHost(fake.electron, {}), { clientVersion: '4.2.0' });
+    await controller.refresh();
+    controller.stop();
+
+    expect(fake.calls.map((call) => call.url).sort()).toEqual(
+      [
+        'https://cc.test/internal/billing/credits',
+        'https://cc.test/internal/billing/subscriptions?withPending=true',
+        'https://oc.test/console/api/go/activity',
+        'https://oc.test/console/api/go/status',
+      ].sort(),
+    );
+    const snapshot = executeSnapshot(fake.windows[0]!);
+    expect(channel(snapshot, 'startPlan')).toMatchObject({ configured: false, state: 'unconfigured' });
+    expect(channel(snapshot, 'local')).toMatchObject({ configured: false, state: 'unconfigured' });
+    expect(channel(snapshot, 'openCode')).toMatchObject({ configured: true });
+    expect(channel(snapshot, 'commandCode')).toMatchObject({ configured: true });
   });
 
   it('maps auth, server errors and timeouts to renderer-safe codes', async () => {
@@ -415,6 +497,32 @@ describe('usage main payload', () => {
     expect(channel(snapshot, 'openCode').error).toEqual({ code: 'http', status: 500 });
     expect(channel(snapshot, 'local').error).toEqual({ code: 'timeout' });
     expect(channel(snapshot, 'commandCode').error).toBeNull();
+  });
+
+  it('keeps the last good channel data when a later refresh fails', async () => {
+    boot(BASE_VALUES, SECRETS);
+    let failLocal = false;
+    const base = responses();
+    const fake = fakeElectron((url, init) => {
+      if (failLocal && url.startsWith('https://local.test')) return jsonResponse({}, 504);
+      return base(url, init);
+    });
+    const controller = mainPayload(mainHost(fake.electron), { clientVersion: '4.2.0' });
+    await controller.refresh();
+    const first = channel(executeSnapshot(fake.windows[0]!), 'local');
+    expect(first.state).toBe('ok');
+    expect(first.error).toBeNull();
+
+    failLocal = true;
+    fake.windows[0]!.code.length = 0;
+    await controller.refresh();
+    controller.stop();
+    const second = channel(executeSnapshot(fake.windows[0]!), 'local');
+    expect(second.state).toBe('ok');
+    expect(second.error).toEqual({ code: 'http', status: 504 });
+    expect(second.rows).toEqual(first.rows);
+    expect(second.headline).toEqual(first.headline);
+    expect(second.fetchedAt).toBe(first.fetchedAt);
   });
 
   it('follows the unit switch at run time', async () => {
@@ -590,5 +698,180 @@ describe('usage renderer payload', () => {
     expect(document.getElementById('zp-usage-capsule')).toBeNull();
     expect(document.getElementById('zp-usage-panel')).toBeNull();
     controller.dispose();
+  });
+
+  it('keeps local usage always expanded, first and without a disclosure control', async () => {
+    boot({ 'usage.position': 'composer' });
+    const controller = rendererPayload();
+    const now = Date.now();
+    const localChannel: UsageSnapshot['channels'][number] = {
+      id: 'local',
+      configured: true,
+      state: 'ok',
+      error: null,
+      headline: { kind: 'money', value: 2.5 },
+      note: { code: 'localSync', minutes: 3 },
+      resetAt: null,
+      resetWord: null,
+      pending: null,
+      mini: { pct: 0, parts: [{ kind: 'money', value: 2.5 }] },
+      rows: [
+        {
+          type: 'trend',
+          label: { key: 'last7days' },
+          values: [1, 2, 3, 4, 5, 6, 7],
+          avg: 4,
+          today: 7,
+        },
+      ],
+      fetchedAt: now,
+    };
+    controller.push({
+      version: 1,
+      at: now,
+      channels: [localChannel, snapshotFixture().channels[0]!],
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    document.querySelector<HTMLButtonElement>(`${ROW} #zp-usage-capsule`)!.click();
+
+    const sections = document.querySelectorAll('#zp-usage-panel .zp-usage-chan');
+    expect(sections[0]!.getAttribute('data-channel')).toBe('local');
+    const local = sections[0]!;
+    expect(local.classList.contains('zp-usage-chan-open')).toBe(true);
+    const localHeader = local.querySelector('.zp-usage-chan-hd')!;
+    expect(localHeader.tagName).toBe('DIV');
+    expect(localHeader.querySelector('.zp-usage-chevron')).toBeNull();
+    expect(localHeader.querySelector('.zp-usage-mini')).toBeNull();
+    expect(local.querySelector('.zp-usage-body')!.textContent).toContain('近 7 天每日花费');
+
+    localHeader.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(local.classList.contains('zp-usage-chan-open')).toBe(true);
+
+    const plan = sections[1]!;
+    expect(plan.classList.contains('zp-usage-chan-open')).toBe(false);
+    expect(plan.querySelector('.zp-usage-chan-hd')!.tagName).toBe('BUTTON');
+    controller.dispose();
+  });
+
+  it('does not blame missing config on errors and shows cached data with a stale note', async () => {
+    boot({ 'usage.position': 'composer' });
+    const controller = rendererPayload();
+    const now = Date.now();
+    const errorChannel: UsageSnapshot['channels'][number] = {
+      id: 'local',
+      configured: true,
+      state: 'error',
+      error: { code: 'http', status: 504 },
+      headline: null,
+      note: null,
+      resetAt: null,
+      resetWord: null,
+      pending: null,
+      mini: null,
+      rows: [],
+      fetchedAt: now,
+    };
+    controller.push({ version: 1, at: now, channels: [errorChannel] });
+    await vi.advanceTimersByTimeAsync(500);
+    document.querySelector<HTMLButtonElement>(`${ROW} #zp-usage-capsule`)!.click();
+    let panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).toContain('请求失败（HTTP 504）');
+    expect(panel.textContent).not.toContain('未读取到 VibeCafe 配置');
+
+    const cachedChannel: UsageSnapshot['channels'][number] = {
+      ...errorChannel,
+      state: 'ok',
+      headline: { kind: 'money', value: 2.5 },
+      rows: [
+        {
+          type: 'trend',
+          label: { key: 'last7days' },
+          values: [1, 2, 3],
+          avg: 2,
+          today: 3,
+        },
+      ],
+    };
+    controller.push({ version: 1, at: now, channels: [cachedChannel] });
+    panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).toContain('刷新失败：请求失败（HTTP 504）');
+    expect(panel.textContent).toContain('近 7 天每日花费');
+    controller.dispose();
+  });
+  it('capsule follows recently used quotas and the panel drops the settings hint', async () => {
+    boot({ 'usage.position': 'composer' });
+    const controller = rendererPayload();
+    const now = Date.now();
+    const meter = (key: 'fiveHour' | 'weekly' | 'monthly', pct: number) => ({
+      type: 'meter' as const,
+      label: { key },
+      pct,
+      warn: pct >= 80,
+      used: pct,
+      total: 100,
+      resetAt: now + 3600_000,
+      resetWord: 'reset' as const,
+    });
+    const channelFixture = (
+      id: 'openCode' | 'commandCode',
+      windows: [number, number, number],
+    ): UsageSnapshot['channels'][number] => {
+      const [fiveHour, weekly, monthly] = windows;
+      return {
+        id,
+        configured: true,
+        state: 'ok',
+        error: null,
+        headline: { kind: 'percent', value: Math.max(...windows) },
+        note: null,
+        resetAt: now + 3600_000,
+        resetWord: 'reset',
+        pending: null,
+        mini: {
+          pct: Math.max(...windows),
+          parts: [
+            { kind: 'window', window: '5h', pct: fiveHour },
+            { kind: 'window', window: 'week', pct: weekly },
+            { kind: 'window', window: 'month', pct: monthly },
+          ],
+        },
+        rows: [meter('fiveHour', fiveHour), meter('weekly', weekly), meter('monthly', monthly)],
+        fetchedAt: now,
+      };
+    };
+    const openCode = channelFixture('openCode', [0, 0, 100]);
+    const commandCode = channelFixture('commandCode', [6, 20, 55]);
+    controller.push({ version: 1, at: now, channels: [openCode, commandCode] });
+    await vi.advanceTimersByTimeAsync(500);
+
+    const capsule = document.querySelector<HTMLButtonElement>(`${ROW} #zp-usage-capsule`)!;
+    expect(capsule.querySelector('.zp-usage-capsule-pct')?.textContent).toBe('55%');
+    expect(capsule.dataset.warn).toBe('0');
+    expect(capsule.title).toContain('CommandCode');
+
+    capsule.click();
+    const panel = document.getElementById('zp-usage-panel')!;
+    expect(panel.textContent).not.toContain('可在「设置 → 补丁 → 用量」');
+
+    const activeOpenCode = channelFixture('openCode', [85, 20, 100]);
+    controller.push({ version: 1, at: now, channels: [activeOpenCode, commandCode] });
+    expect(capsule.querySelector('.zp-usage-capsule-pct')?.textContent).toBe('100%');
+    expect(capsule.dataset.warn).toBe('1');
+    controller.dispose();
+  });
+});
+
+describe('usage settings order', () => {
+  it('lists local usage first and omits manual Start Plan and VibeCafe credentials', () => {
+    const keys = (usage.settings ?? []).map((setting) => setting.key);
+    expect(keys.filter((key) => key.startsWith('usage.channel.'))).toEqual([
+      'usage.channel.local',
+      'usage.channel.startPlan',
+      'usage.channel.opencode',
+      'usage.channel.commandcode',
+    ]);
+    expect(keys).not.toContain('usage.startPlan.token');
+    expect(keys).not.toContain('usage.startPlan.deviceMid');
+    expect(keys).not.toContain('usage.local.apiKey');
   });
 });

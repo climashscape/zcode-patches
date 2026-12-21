@@ -3,10 +3,14 @@ import {
   emptySettings,
   parseSecrets,
   parseSettings,
+  SETTINGS_SCHEMA_VERSION,
+  type ParsedSecrets,
+  type ParsedSettings,
   type SecretsFile,
   type SettingsFile,
   type UnitCatalogEntry,
 } from './settings.js';
+import { SchemaTooNewError, schemaVersionOf } from './schema.js';
 
 /** The slice of the file system the store needs; injected so payloads stay testable. */
 export interface StoreFs {
@@ -22,6 +26,11 @@ export interface LoadedStore {
   secrets: SecretsFile;
   /** Anything that was wrong with the files; defaults were used instead. */
   problems: string[];
+  /** A file uses a newer schemaVersion than this build knows; writes must fail closed. */
+  blocked: boolean;
+  schemas: { settings: number; secrets: number };
+  /** In-memory schema upgrades applied while reading, for diagnostics. */
+  migrations: string[];
 }
 
 export interface SettingsPatch {
@@ -47,7 +56,11 @@ export function toolPaths(home: {
   env: Record<string, string | undefined>;
   join: (...parts: string[]) => string;
 }): ToolPaths {
-  const override = home.env.ZCODE_PATCHES_HOME?.trim();
+  const overrideRaw = home.env.ZCODE_PATCHES_HOME?.trim();
+  const override =
+    overrideRaw && overrideRaw.startsWith('/') && !overrideRaw.split('/').includes('..')
+      ? overrideRaw
+      : undefined;
   const cacheDir = override || home.join(home.cacheHome, 'zcode-patches');
   const patchesDir = home.join(home.dataDir, 'zcode-patches');
   return {
@@ -61,18 +74,41 @@ export function toolPaths(home: {
 }
 
 export function loadStore(fs: StoreFs, paths: Pick<ToolPaths, 'settingsFile' | 'secretsFile'>): LoadedStore {
-  const settings = readOr(fs, paths.settingsFile, emptySettings(), parseSettings);
-  const secrets = readOr(fs, paths.secretsFile, emptySecrets(), parseSecrets);
+  const settings = readOr(fs, paths.settingsFile, 'settings.json', emptySettings(), parseSettings);
+  const secrets = readOr(fs, paths.secretsFile, 'secrets.json', emptySecrets(), parseSecrets);
   return {
     settings: settings.file,
     secrets: secrets.file,
     problems: [...settings.problems, ...secrets.problems],
+    blocked: settings.blocked || secrets.blocked,
+    schemas: { settings: settings.schemaVersion, secrets: secrets.schemaVersion },
+    migrations: [...settings.migrations, ...secrets.migrations],
   };
 }
 
 /** Write JSON through a sibling temp file so a crash never leaves a half-written settings file. */
 export function writeJsonAtomic(fs: StoreFs, path: string, value: unknown): void {
   assertOwnPath(path);
+  const nextVersion = schemaVersionOf(value);
+  if (fs.existsSync(path)) {
+    const oldText = fs.readFileSync(path);
+    let oldVersion: number | undefined;
+    try {
+      oldVersion = schemaVersionOf(JSON.parse(oldText));
+    } catch {
+      oldVersion = undefined;
+    }
+    if (oldVersion !== undefined) {
+      if (oldVersion > nextVersion) {
+        throw new Error(`${path}: refusing to overwrite schemaVersion ${oldVersion} with ${nextVersion}`);
+      }
+      if (oldVersion < nextVersion) {
+        const backup = `${path}.v${oldVersion}.bak`;
+        assertOwnPath(backup);
+        fs.writeFileSync(backup, oldText, { mode: 0o600 });
+      }
+    }
+  }
   const temp = `${path}.${process.pid}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, path);
@@ -100,7 +136,11 @@ export function applySettingsPatch(
   catalog: readonly UnitCatalogEntry[],
 ): { settings: SettingsFile; problems: string[] } {
   const problems: string[] = [];
-  const settings: SettingsFile = { version: 1, units: { ...current.units }, values: { ...current.values } };
+  const settings: SettingsFile = {
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    units: { ...current.units },
+    values: { ...current.values },
+  };
   const knownUnits = new Set(catalog.map((unit) => unit.id));
   const knownKeys = new Map(
     catalog.flatMap((unit) => unit.settings.map((setting) => [setting.key, setting] as const)),
@@ -130,19 +170,59 @@ export function isSettingsPatch(value: unknown): value is SettingsPatch {
 function readOr<T>(
   fs: StoreFs,
   path: string,
+  label: string,
   fallback: T,
-  parse: (text: string) => { file: T; problems: string[] },
-): { file: T; problems: string[] } {
+  parse: (text: string) => ParsedSettings | ParsedSecrets,
+): {
+  file: T;
+  problems: string[];
+  blocked: boolean;
+  schemaVersion: number;
+  migrations: string[];
+} {
   try {
     assertOwnPath(path);
   } catch (error) {
-    return { file: fallback, problems: [(error as Error).message] };
+    return {
+      file: fallback,
+      problems: [(error as Error).message],
+      blocked: false,
+      schemaVersion: 1,
+      migrations: [],
+    };
   }
-  if (!fs.existsSync(path)) return { file: fallback, problems: [] };
+  if (!fs.existsSync(path)) {
+    return { file: fallback, problems: [], blocked: false, schemaVersion: 1, migrations: [] };
+  }
   try {
-    return parse(fs.readFileSync(path));
+    const parsed = parse(fs.readFileSync(path));
+    return {
+      file: parsed.file as T,
+      problems: parsed.problems,
+      blocked: false,
+      schemaVersion: parsed.schemaVersion,
+      migrations:
+        parsed.migratedFrom === undefined
+          ? []
+          : [`${label}: schemaVersion ${parsed.migratedFrom} -> ${parsed.schemaVersion} (in memory)`],
+    };
   } catch (error) {
-    return { file: fallback, problems: [`${path}: ${(error as Error).message}`] };
+    if (error instanceof SchemaTooNewError) {
+      return {
+        file: fallback,
+        problems: [error.message],
+        blocked: true,
+        schemaVersion: error.found,
+        migrations: [],
+      };
+    }
+    return {
+      file: fallback,
+      problems: [`${path}: ${(error as Error).message}`],
+      blocked: false,
+      schemaVersion: 1,
+      migrations: [],
+    };
   }
 }
 

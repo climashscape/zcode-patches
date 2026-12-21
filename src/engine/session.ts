@@ -8,6 +8,7 @@ import { expressionKind } from './js-analysis.js';
 import type { Located } from './locate.js';
 import { jsString, Symbols } from './symbols.js';
 import type { BuildInputs, PatchContext, PatchUnit, PayloadArgs } from './unit.js';
+import { CLI, CLI_ENTRY } from './unit.js';
 
 const OFF_ATTRIBUTE = 'data-zp-off';
 const ON_ATTRIBUTE = 'data-zp-on';
@@ -42,7 +43,14 @@ export class BuildSession {
   text(entry: string): string {
     let text = this.texts.get(entry);
     if (text === undefined) {
-      text = this.archive.read(entry).toString('utf8');
+      if (entry === CLI_ENTRY) {
+        if (this.inputs.cliText === undefined) {
+          return fail('target-missing', `${entry} needs the CLI bundle, which this build did not supply`);
+        }
+        text = this.inputs.cliText;
+      } else {
+        text = this.archive.read(entry).toString('utf8');
+      }
       this.texts.set(entry, text);
     }
     return text;
@@ -73,6 +81,13 @@ export class BuildSession {
         if (contains === undefined) return true;
         return this.text(entry).includes(contains);
       });
+    if (
+      this.inputs.cliText !== undefined &&
+      path.test(CLI_ENTRY) &&
+      (contains === undefined || this.inputs.cliText.includes(contains))
+    ) {
+      candidates.push(CLI_ENTRY);
+    }
     if (candidates.length !== 1) {
       return fail(
         'entry-count',
@@ -151,14 +166,12 @@ class UnitContext implements PatchContext {
     this.edits(entry).append(`\n${this.marked(code.trim())}\n`, this.unit.id);
   }
 
-  appendPayload(entry: string, name: string, args: PayloadArgs = {}): void {
-    this.assertAllowed(entry);
+  private payloadCode(name: string, args: PayloadArgs): string {
     const payload = this.session.payloadOf(this.unit.id, name);
     const kind = expressionKind(payload);
     // Compiled payloads are a function expression or a call that returns one; a bare name would be a host global.
     if (kind !== 'ArrowFunctionExpression' && kind !== 'FunctionExpression' && kind !== 'CallExpression') {
       return fail('payload-shape', `${this.unit.id}/${name} is of kind ${kind}, not a function expression`, {
-        entry,
         head: payload.slice(0, 60),
       });
     }
@@ -168,10 +181,20 @@ class UnitContext implements PatchContext {
       keys.length === 0 ? 'void 0' : `{${keys.map((key) => `${key}:${host[key]}`).join(',')}}`;
     const dataLiteral = JSON.stringify(args.data ?? {}) ?? '{}';
     const call = `(${hostLiteral},${dataLiteral})`;
-    const wrapped =
+    return (
       `;try{/*${markerOf(this.unit.id)}:begin*/(${payload})${call}` +
-      `/*${markerOf(this.unit.id)}:end*/}catch(error){}\n`;
-    this.edits(entry).append(wrapped, this.unit.id);
+      `/*${markerOf(this.unit.id)}:end*/}catch(error){}\n`
+    );
+  }
+
+  appendPayload(entry: string, name: string, args: PayloadArgs = {}): void {
+    this.assertAllowed(entry);
+    this.edits(entry).append(this.payloadCode(name, args), this.unit.id);
+  }
+
+  prependPayload(entry: string, name: string, args: PayloadArgs = {}): void {
+    this.assertAllowed(entry);
+    this.edits(entry).prepend(this.payloadCode(name, args), this.unit.id);
   }
 
   appendCss(css: string): void {
@@ -225,10 +248,17 @@ function rolePattern(target: string): RegExp {
       return RENDERER_JS_ENTRY;
     case 'rendererCss':
       return RENDERER_CSS_ENTRY;
+    case 'cli':
+      return CLI_ENTRY_PATTERN;
     default:
       return fail('unknown-target', `unknown target ${target}`);
   }
 }
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Matches the single CLI bundle entry path. */
+export const CLI_ENTRY_PATTERN = new RegExp(`^(?:/?${escapeRegExp(CLI_ENTRY)})$`);
 
 export const MAIN_ENTRY = /^\/out\/main\/index\.js$/;
 export const HOST_ENTRY = /^\/out\/host\/index\.js$/;
@@ -237,7 +267,7 @@ export const RENDERER_JS_ENTRY = /^\/out\/renderer\/assets\/styles-[\w-]+\.js$/;
 export const RENDERER_CSS_ENTRY = /^\/out\/renderer\/assets\/styles-[\w-]+\.css$/;
 
 /** Map each fixed target to its single archive entry; absent targets are simply left out. */
-export function resolveTargets(archive: AsarReader): Partial<Record<string, string>> {
+export function resolveTargets(archive: AsarReader, cliAvailable = false): Partial<Record<string, string>> {
   const resolved: Partial<Record<string, string>> = {};
   for (const [target, pattern] of [
     ['main', MAIN_ENTRY],
@@ -251,12 +281,13 @@ export function resolveTargets(archive: AsarReader): Partial<Record<string, stri
       return fail('entry-count', `target ${target} matches ${hits.length} entries: ${hits.join(', ')}`);
     if (hits.length === 1) resolved[target] = hits[0];
   }
+  if (cliAvailable) resolved[CLI] = CLI_ENTRY;
   return resolved;
 }
 
-/** `main`, `host` and the renderer are ESM; the preload bundle is CommonJS. */
+/** `main`, `host` and the renderer are ESM; the preload and CLI bundles are CommonJS scripts. */
 export function moduleKind(entry: string): 'module' | 'script' | 'css' {
   if (entry.endsWith('.css')) return 'css';
-  if (PRELOAD_ENTRIES.test(entry)) return 'script';
+  if (entry === CLI_ENTRY || PRELOAD_ENTRIES.test(entry)) return 'script';
   return 'module';
 }

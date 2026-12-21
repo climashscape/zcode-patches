@@ -1,0 +1,27 @@
+# Changelog
+
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Build-generated `dist/compat.json` compatibility matrix (per ZCode client: available default units, missing default units, optional units) shipped with the npm package; `zcode-patches list --json` exposes the same matrix.
+- Explicit `schemaVersion` on settings, secrets, build manifests and install records, with in-memory schema migrations, `0600` `.v<old>.bak` backups before the first write, and fail-closed handling of newer schemas.
+- `doctor` compares the installed record's tool version, client version and schema version with the live environment and reports mismatches as failed checks.
+- Release workflow triggered by `vX.Y.Z` tags: Node 22/24 verification, tarball pack smoke, draft GitHub Release with tarball and SHA-256, and npm publish when the release is published.
+- Local `smoke:pack` and `release-check` scripts used by CI and the release workflow.
+- Patch units added since 0.1.0: `session-curator`, `dialog-layer`, `conversation-window`, `file-nav-workbench`, `git-session-scope`, `worktree-nested-repo`, `worktree-context`, `cli-prompt`, `worktree-file-tree`.
+
+### Changed
+
+- `package.json` is the only source of the tool version; the build injects it into `dist/src/version.js` and the published CLI instead of a hand-maintained `src/version.ts` constant.
+- README compatibility declarations are checked against the generated matrix by tests and the release check.
+- Supported ZCode client: `4.2.1` for the default-enabled unit set (see `dist/compat.json` for per-unit detail).
+
+### Fixed
+
+- npm `0.1.0` declared support only for ZCode `4.2.0`; `0.2.0` ships anchors and compatibility declarations for ZCode `4.2.1` (27 payloads, 28 queued units).
+
+## [0.1.0] - 2026-12-14
+
+- Initial npm release, published from commit `3cb1ac6`; 19 queued units, verified against ZCode `4.2.0`.
+- Historical compatibility metadata was maintained only in README text and per-unit `compat` arrays; this entry is backfilled with the release record.

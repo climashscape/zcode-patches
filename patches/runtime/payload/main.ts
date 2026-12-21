@@ -78,7 +78,7 @@ function requireAppEvent(event: IpcEvent): void {
 export default (host: MainHost, data: MainData): void => {
   const fs = host.require<WatchableFs>('node:fs');
   const electron = host.require<MainElectron>('electron');
-  const paths = resolveToolPaths((id) => host.require(id), process.env);
+  const paths = resolveToolPaths((id) => host.require(id));
   try {
     fs.mkdirSync(paths.patchesDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(paths.logDir, { recursive: true, mode: 0o700 });
@@ -172,8 +172,15 @@ export default (host: MainHost, data: MainData): void => {
     requireAppEvent(event);
     return view();
   });
+  function requireWritableStore(): void {
+    if (store.blocked) {
+      throw new Error('settings files use a newer schemaVersion; update zcode-patches before editing');
+    }
+  }
+
   electron.ipcMain.handle(CHANNELS.updateSettings, (event, patch: unknown) => {
     requireAppEvent(event);
+    requireWritableStore();
     if (!isSettingsPatch(patch)) throw new Error('malformed settings patch');
     const result = applySettingsPatch(store.settings, patch, data.catalog);
     if (result.problems.length > 0) throw new Error(result.problems.join('; '));
@@ -184,6 +191,7 @@ export default (host: MainHost, data: MainData): void => {
   });
   electron.ipcMain.handle(CHANNELS.setSecret, (event, input: unknown) => {
     requireAppEvent(event);
+    requireWritableStore();
     const { key, value } = secretInput(input);
     if (!secretKeys.has(key)) throw new Error(`unknown secret ${key}`);
     store.secrets.secrets[key] = seal(value);
@@ -194,6 +202,7 @@ export default (host: MainHost, data: MainData): void => {
   });
   electron.ipcMain.handle(CHANNELS.clearSecret, (event, input: unknown) => {
     requireAppEvent(event);
+    requireWritableStore();
     const { key } = secretInput(input, false);
     if (!secretKeys.has(key)) throw new Error(`unknown secret ${key}`);
     delete store.secrets.secrets[key];

@@ -1,0 +1,127 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run format:check
+      - run: npm run build
+      - name: Fetch main ancestry
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - name: Release metadata checks
+        run: node scripts/release-check.mjs --tag "$GITHUB_REF_NAME"
+      - name: Packed tarball smoke test
+        run: npm run smoke:pack
+
+  github-release:
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - run: node scripts/release-check.mjs --tag "$GITHUB_REF_NAME"
+      - name: Generate draft notes
+        run: node scripts/release-notes.mjs --out "$RUNNER_TEMP/release-notes.md"
+      - name: Pack release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ=$(npm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)
+          TARBALL="$RUNNER_TEMP/$TGZ"
+          (cd "$RUNNER_TEMP" && sha256sum "$TGZ" > "$TGZ.sha256")
+          echo "tarball=$TARBALL" >> "$GITHUB_ENV"
+          echo "tarball_sha=$TARBALL.sha256" >> "$GITHUB_ENV"
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" "$tarball" "$tarball_sha" \
+            --draft --title "zcode-patches $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+  publish-npm:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+      - name: Check whether this tag carries the current release tooling
+        id: gate
+        shell: bash
+        run: |
+          if [ -f scripts/release-check.mjs ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "legacy tag without current release tooling; skipping npm publish"
+          fi
+      - uses: actions/setup-node@v5
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+        if: steps.gate.outputs.enabled == 'true'
+      - run: npm run check
+        if: steps.gate.outputs.enabled == 'true'
+      - run: npm run build
+        if: steps.gate.outputs.enabled == 'true'
+      - run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+        if: steps.gate.outputs.enabled == 'true'
+      - name: Release metadata checks
+        if: steps.gate.outputs.enabled == 'true'
+        run: node scripts/release-check.mjs --tag "${{ github.event.release.tag_name }}"
+      - name: Publish to npm when the version is new
+        if: steps.gate.outputs.enabled == 'true'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "zcode-patches@$VERSION" version >/dev/null 2>&1; then
+            echo "zcode-patches@$VERSION is already on npm; skipping publish"
+          else
+            npm publish --provenance --access public
+          fi

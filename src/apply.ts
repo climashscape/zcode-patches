@@ -24,6 +24,21 @@ import { canWrite, runPrivileged } from './privilege.js';
  * privileged side needs is in this file and every fact is re-checked there,
  * so a plan that does not match the disk is refused instead of applied.
  */
+export interface CliApplyPlan {
+  /** install: the staged CLI bundle built by `zcode-patches build`. */
+  staged: string;
+  /** install: sha256 of the CLI bundle currently in place. */
+  currentSha256?: string;
+  /** install: sha256 of the staged CLI bundle. */
+  artifactSha256: string;
+  /** install: archive a stale CLI backup before installing, as for app.asar.orig. */
+  archiveBackup?: { path: string; sha256: string };
+}
+
+export interface CliRollbackPlan {
+  backupSha256?: string;
+}
+
 export interface ApplyPlan {
   action: 'install' | 'rollback';
   resourcesDir: string;
@@ -41,6 +56,10 @@ export interface ApplyPlan {
    * both paths and the hash before touching anything.
    */
   archiveBackup?: { path: string; sha256: string };
+  /** install: patch the Node CLI bundle in the same privileged step. */
+  cli?: CliApplyPlan;
+  /** rollback: restore the CLI bundle from the official copy kept beside it. */
+  cliRollback?: CliRollbackPlan;
 }
 
 export const PLAN_FILE = 'apply-plan.json';
@@ -81,6 +100,9 @@ export function applyPlan(plan: ApplyPlan, self: string, planFile: string): { pr
 export function performPlan(plan: ApplyPlan): void {
   const live = join(plan.resourcesDir, 'app.asar');
   const backup = join(plan.resourcesDir, 'app.asar.orig');
+  const cliDir = join(plan.resourcesDir, 'glm');
+  const cliLive = join(cliDir, 'zcode.cjs');
+  const cliBackup = join(cliDir, 'zcode.cjs.orig');
   if (!isAppArchive(live))
     return fail('not-a-client', `${live} has no package.json version; refusing to touch it`);
   if (plan.action === 'rollback') {
@@ -98,6 +120,22 @@ export function performPlan(plan: ApplyPlan): void {
         ],
       );
     }
+    if (plan.cliRollback) {
+      if (!existsSync(cliBackup)) {
+        return fail('no-backup', `no official CLI copy at ${cliBackup}; reinstall the app to restore it`);
+      }
+      if (!existsSync(cliLive)) {
+        return fail('not-found', `${cliLive} is missing; reinstall the app to restore it`);
+      }
+      const backupSha = sha256FileStreaming(cliBackup);
+      if (plan.cliRollback.backupSha256 && backupSha !== plan.cliRollback.backupSha256) {
+        return fail(
+          'stale-plan',
+          'the official CLI copy changed since the install record was written; refusing to restore mismatched bytes',
+        );
+      }
+      swapArchive(cliBackup, cliLive, backupSha, 0o755);
+    }
     swapArchive(backup, live, sha256FileStreaming(backup));
     return;
   }
@@ -111,6 +149,51 @@ export function performPlan(plan: ApplyPlan): void {
   const artifact = sha256FileStreaming(plan.staged);
   if (plan.artifactSha256 && artifact !== plan.artifactSha256) {
     return fail('stale-plan', 'the staged archive changed since it was verified; rebuild before installing');
+  }
+  let cliArtifact: string | undefined;
+  if (plan.cli) {
+    if (!plan.cli.staged || !existsSync(plan.cli.staged)) {
+      return fail('no-staged', `staged CLI bundle missing: ${plan.cli.staged ?? '(none)'}`);
+    }
+    if (!existsSync(cliLive)) {
+      return fail('not-found', `${cliLive} is missing; cannot install the CLI patch`);
+    }
+    const currentCli = sha256FileStreaming(cliLive);
+    if (plan.cli.currentSha256 && currentCli !== plan.cli.currentSha256) {
+      return fail('stale-plan', 'the CLI bundle changed since the build; rebuild before installing');
+    }
+    cliArtifact = sha256FileStreaming(plan.cli.staged);
+    if (cliArtifact !== plan.cli.artifactSha256) {
+      return fail(
+        'stale-plan',
+        'the staged CLI bundle changed since it was verified; rebuild before installing',
+      );
+    }
+    if (plan.cli.archiveBackup) {
+      const target = plan.cli.archiveBackup.path;
+      if (dirname(target) !== cliDir) {
+        return fail('bad-plan', `the archived CLI backup must stay beside zcode.cjs: ${target}`);
+      }
+      if (!existsSync(cliBackup)) {
+        return fail('no-backup', `no official CLI copy at ${cliBackup}; nothing to archive`);
+      }
+      if (sha256FileStreaming(cliBackup) !== plan.cli.archiveBackup.sha256) {
+        return fail('stale-plan', 'the official CLI copy changed since the build; rebuild before installing');
+      }
+      if (existsSync(target)) {
+        return fail('archive-exists', `refusing to overwrite ${target}`);
+      }
+    } else if (
+      existsSync(cliBackup) &&
+      plan.cli.currentSha256 &&
+      sha256FileStreaming(cliBackup) !== plan.cli.currentSha256
+    ) {
+      return fail(
+        'stale-backup',
+        `the official CLI copy at ${cliBackup} does not match the bundle the build used`,
+        ['delete zcode.cjs.orig so the current official bundle is kept as the new copy'],
+      );
+    }
   }
   if (plan.archiveBackup) {
     const target = plan.archiveBackup.path;
@@ -137,6 +220,11 @@ export function performPlan(plan: ApplyPlan): void {
   }
   if (!existsSync(backup)) keepOriginal(live, backup);
   swapArchive(plan.staged, live, artifact);
+  if (plan.cli && cliArtifact) {
+    if (plan.cli.archiveBackup) renameSync(cliBackup, plan.cli.archiveBackup.path);
+    if (!existsSync(cliBackup)) keepOriginal(cliLive, cliBackup);
+    swapArchive(plan.cli.staged, cliLive, cliArtifact, 0o755);
+  }
 }
 
 /** Read the client version out of an archive; used to refuse old backups after an app update. */
@@ -167,7 +255,7 @@ function keepOriginal(live: string, backup: string): void {
 }
 
 /** Copy `from` beside `to` and rename over it, so a crash never leaves a half-written archive. */
-function swapArchive(from: string, to: string, expectedSha256: string): void {
+function swapArchive(from: string, to: string, expectedSha256: string, mode = 0o644): void {
   const temp = `${to}.new`;
   // A leftover from an interrupted run would keep its old owner and mode through
   // copyFileSync; remove it so the replacement is created fresh.
@@ -176,7 +264,7 @@ function swapArchive(from: string, to: string, expectedSha256: string): void {
   // The archive lives in an administrator-owned directory. Keep it readable by
   // the app and writable only by its owner, regardless of what created the temp.
   if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(temp, 0, 0);
-  chmodSync(temp, 0o644);
+  chmodSync(temp, mode);
   if (sha256FileStreaming(temp) !== expectedSha256) {
     rmSync(temp, { force: true });
     return fail('copy-mismatch', `the copy of ${from} does not match its hash`);
@@ -195,6 +283,23 @@ export function readPlan(path: string): ApplyPlan {
     !plan.resourcesDir
   ) {
     return fail('bad-plan', `${path} is not an install plan written by this tool`);
+  }
+  if (plan.cli !== undefined) {
+    const cli = plan.cli as Partial<CliApplyPlan>;
+    if (
+      typeof cli !== 'object' ||
+      cli === null ||
+      typeof cli.staged !== 'string' ||
+      typeof cli.artifactSha256 !== 'string'
+    ) {
+      return fail('bad-plan', `${path} carries a malformed CLI install plan`);
+    }
+  }
+  if (plan.cliRollback !== undefined) {
+    const rollback = plan.cliRollback as Partial<CliRollbackPlan>;
+    if (typeof rollback !== 'object' || rollback === null) {
+      return fail('bad-plan', `${path} carries a malformed CLI rollback plan`);
+    }
   }
   return plan as ApplyPlan;
 }

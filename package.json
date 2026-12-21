@@ -1,6 +1,6 @@
 {
   "name": "zcode-patches",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A patch queue for the ZCode desktop app: build, verify, install and roll back community patches.",
   "license": "Apache-2.0",
   "author": "climashscape <climashscape@users.noreply.github.com>",
@@ -40,6 +40,9 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "selfcheck:ui": "node scripts/self-check-ui.mjs",
+    "smoke:pack": "node scripts/pack-smoke.mjs",
+    "release:check": "node scripts/release-check.mjs",
+    "release:notes": "node scripts/release-notes.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . --max-warnings 0",

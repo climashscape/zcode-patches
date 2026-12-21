@@ -89,7 +89,7 @@ describe('settings files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'zcode-patches-store-'));
     const path = join(dir, 'settings.json');
     try {
-      writeJsonAtomic(nodeFs as unknown as StoreFs, path, { version: 1, units: {}, values: {} });
+      writeJsonAtomic(nodeFs as unknown as StoreFs, path, { schemaVersion: 1, units: {}, values: {} });
       expect(statSync(path).mode & 0o777).toBe(0o600);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -98,7 +98,7 @@ describe('settings files', () => {
 
   it('degrades a damaged file to defaults and keeps valid neighbours', () => {
     const parsed = parseSettings('{"version":1,"units":{"a":true,"b":"x"},"values":{"k":1}}');
-    expect(parsed.file).toEqual({ version: 1, units: { a: true }, values: { k: 1 } });
+    expect(parsed.file).toEqual({ schemaVersion: 1, units: { a: true }, values: { k: 1 } });
     expect(parsed.problems).toEqual(['units.b is not a boolean; ignored']);
     expect(parseSettings('{').problems[0]).toMatch(/not valid JSON/);
     expect(parseSecrets('{"secrets":{"t":"abc","u":""}}').file.secrets).toEqual({ t: 'abc' });

@@ -1,7 +1,7 @@
 import { flag, value } from '../../../src/payload-kit/flags.js';
 
 import { WIKI_KEY } from '../keys.js';
-import { absPath, expand, parseWikiTarget, resolveLink } from './expand.js';
+import { absPath, expand, hasImageChildren, parseWikiTarget, resolveLink } from './expand.js';
 import { createMedia } from './media.js';
 import type { Api, Host } from './types.js';
 import { createWikiLink } from './wiki.js';
@@ -21,6 +21,7 @@ export default (host: Host): void => {
     wiki: (href) => (value(WIKI_KEY, true) !== false ? parseWikiTarget(href) : null),
     resolveLink: (workspacePath, href, homePath, basePath) =>
       resolveLink(host, workspacePath, href, homePath, basePath),
+    hasImage: hasImageChildren,
     Media: createMedia(host),
     WikiLink: createWikiLink(host),
   };

@@ -32,7 +32,7 @@ export const pinnedFirst: PatchUnit = {
   },
   targets: [RENDERER_JS],
   defaultEnabled: true,
-  compat: ['4.2.0'],
+  compat: ['4.2.0', '4.2.1'],
   apply(ctx: PatchContext): void {
     const entry = resolveTargets(ctx.archive)[RENDERER_JS];
     if (!entry) return fail('target-missing', `${ID} needs the renderer bundle`);
