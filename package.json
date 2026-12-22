@@ -1,6 +1,6 @@
 {
   "name": "zcode-patches",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A patch queue for the ZCode desktop app: build, verify, install and roll back community patches.",
   "license": "Apache-2.0",
   "author": "climashscape <climashscape@users.noreply.github.com>",

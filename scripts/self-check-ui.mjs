@@ -593,45 +593,27 @@ try {
     }
     pass('Quick Open previews and pins files', JSON.stringify(pinned));
 
-    const historyState = await cdp.evaluate(`({
-      history: document.querySelector('[data-zp-fnb-header-actions] button[title*="导航历史"]')?.getAttribute('title') || '',
-      canBack: !document.querySelector('[data-zp-fnb-header-actions] button[title="后退"]')?.disabled,
-      canForward: !document.querySelector('[data-zp-fnb-header-actions] button[title="前进"]')?.disabled,
-      badge: (() => {
-        const wrap = document.querySelector('[data-zp-fnb-history-wrap]');
-        const button = wrap?.querySelector('button');
-        const badge = wrap?.querySelector('[data-zp-fnb-history-badge]');
-        if (!button || !badge) return null;
-        const buttonRect = button.getBoundingClientRect();
-        const badgeRect = badge.getBoundingClientRect();
-        return { overlap: badgeRect.left < buttonRect.right - 0.5, width: badgeRect.width, height: badgeRect.height };
-      })(),
-    })`);
-    if (
-      !historyState.history.includes('3') ||
-      !historyState.canBack ||
-      !historyState.badge ||
-      historyState.badge.overlap ||
-      historyState.badge.width <= 0 ||
-      historyState.badge.height <= 0
-    ) {
-      fail('navigation history count', JSON.stringify(historyState));
+    const headerActions = await cdp.evaluate(`(() => {
+      const actions = document.querySelector('[data-zp-fnb-header-actions]');
+      const buttons = [...(actions?.querySelectorAll('button') ?? [])];
+      return {
+        titles: buttons.map((button) => button.getAttribute('title') || button.textContent || ''),
+        reveal: Boolean(actions?.querySelector('[data-zp-fnb-reveal-action]')),
+        collapseAll: Boolean(actions?.querySelector('[data-zp-fnb-collapse-all]')),
+      };
+    })()`);
+    if (!headerActions.reveal || !headerActions.collapseAll) {
+      fail('header actions', JSON.stringify(headerActions));
     }
-    pass('navigation history count and back availability', historyState.history);
-
-    await cdp.evaluate(
-      `document.querySelector('[data-zp-fnb-header-actions] button[title="后退"]')?.click(); true`,
-    );
-    await waitFor('history back', STEP_TIMEOUT, () =>
-      cdp.evaluate(`(document.querySelector('[data-zp-fnb-status]')?.textContent || '').includes('b.ts')`),
-    );
-    await cdp.evaluate(
-      `document.querySelector('[data-zp-fnb-header-actions] button[title="前进"]')?.click(); true`,
-    );
-    await waitFor('history forward', STEP_TIMEOUT, () =>
-      cdp.evaluate(`(document.querySelector('[data-zp-fnb-status]')?.textContent || '').includes('c.md')`),
-    );
-    pass('Back/Forward header controls restore files');
+    pass('header keeps Reveal and collapse-all actions', JSON.stringify(headerActions.titles));
+    if (
+      headerActions.titles.some(
+        (title) => title.includes('导航历史') || title.includes('后退') || title.includes('前进'),
+      )
+    ) {
+      fail('navigation history controls', JSON.stringify(headerActions.titles));
+    }
+    pass('navigation history controls are removed');
 
     await cdp.evaluate(`(() => {
       const row = document.querySelector(${rowSelector('src')});
@@ -759,9 +741,13 @@ try {
     );
     pass('slash focuses the fuzzy filter and Escape clears it');
 
-    const widthBefore = await cdp.evaluate(
+    const directoryWidth = await cdp.evaluate(
       `document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]')?.getBoundingClientRect().width ?? 0`,
     );
+    if (Math.abs(directoryWidth - 160) > 2) {
+      fail('directory tree default width', `${directoryWidth}`);
+    }
+    pass('directory tree defaults to host minimum width', `${directoryWidth.toFixed(1)}px`);
     await cdp.evaluate(`(() => {
       const separator = document.querySelector('[data-file-manager-pane] [role="separator"]');
       separator?.focus();
@@ -769,17 +755,16 @@ try {
       return true;
     })()`);
     await sleep(250);
-    const widthAfter = await cdp.evaluate(
+    const directoryWidthAfter = await cdp.evaluate(
       `document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]')?.getBoundingClientRect().width ?? 0`,
     );
-    if (!(widthAfter - widthBefore >= 8)) {
-      fail('separator keyboard resize', `${widthBefore} -> ${widthAfter}`);
+    if (!(directoryWidthAfter - directoryWidth >= 8)) {
+      fail('host separator keyboard resize', `${directoryWidth} -> ${directoryWidthAfter}`);
     }
-    const separatorWidth = await cdp.evaluate(
-      `document.querySelector('[data-file-manager-pane] [role="separator"]')?.getBoundingClientRect().width ?? 0`,
+    pass(
+      'host separator resizes the directory tree from the keyboard',
+      `${directoryWidth.toFixed(1)} -> ${directoryWidthAfter.toFixed(1)}px`,
     );
-    if (Math.abs(separatorWidth - 4) > 1) fail('separator hit area', `width=${separatorWidth}`);
-    pass('4px separator resizes by 16px from the keyboard', `${widthBefore} -> ${widthAfter}`);
 
     const lineHighlight = await cdp.evaluate(`(() => {
       const preview = document.querySelector('[data-file-manager-pane] [data-testid="preview-pane"]');
@@ -854,19 +839,21 @@ try {
     })()`);
     if (
       !persisted ||
+      persisted.version !== 2 ||
       !Array.isArray(persisted.tabs) ||
       persisted.tabs.length < 2 ||
       !persisted.tabs.some((tab) => tab.pinned) ||
-      !Array.isArray(persisted.history) ||
-      persisted.history.length < 3 ||
+      typeof persisted.activeTabPath !== 'string' ||
+      'history' in persisted ||
+      'historyIndex' in persisted ||
       'expandedDirs' in persisted ||
-      typeof persisted.directoryWidthPx !== 'number'
+      'directoryWidthPx' in persisted
     ) {
       fail('workspace persistence payload', JSON.stringify(persisted));
     }
     pass(
-      'workspace persistence stores tabs, history and width without expansion state',
-      `tabs=${persisted.tabs.length} history=${persisted.history.length} width=${persisted.directoryWidthPx}`,
+      'workspace persistence stores tabs and pins without history, width or expansion state',
+      `tabs=${persisted.tabs.length} active=${persisted.activeTabPath}`,
     );
   }
 

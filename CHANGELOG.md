@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0] - 2026-12-22
+
+### Changed
+
+- `worktree-file-tree` now roots file tabs at the session's focused repository or worktree, falling back to the task worktree directory when no focused repository applies; the original workspace root is kept on the target so persisted tabs and pins remain addressable.
+- `git-session-scope` exposes the focused repository root and the workspace root to the file tree, and notifies subscribers when the focused repository changes.
+- `file-nav-workbench` tracks tree controllers per panel instead of per workspace, so multiple file tabs in the same workspace route Reveal and collapse-all to their own tree.
+- Removed `file-nav-workbench` navigation history and custom directory width handling: the back/forward history controls, `Alt+Left`/`Alt+Right` shortcuts, Quick Open recent-files group, `file-nav-workbench.historyLimit` and `file-nav-workbench.sidePaneDefaultPercent` settings are gone; the directory tree uses ZCode's built-in minimum width (`160px`). Previous history and width fields in localStorage are ignored and cleared on the next write.
+
+### Fixed
+
+- The usage panel re-injects its session cookies on every refresh, so usage requests recover after the Electron network service restarts or loses its cookie jar.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
