@@ -3,9 +3,6 @@ import { localizedLanguage, type WorkbenchStrings } from '../lib/strings.js';
 import type { Element, HostReact, WorkbenchHost } from './types.js';
 
 export interface ViewKit {
-  BackIcon: unknown;
-  ForwardIcon: unknown;
-  HistoryIcon: unknown;
   RevealIcon: unknown;
   CollapseAllIcon: unknown;
   PinIcon: unknown;
@@ -43,7 +40,7 @@ interface MouseEventLike {
   stopPropagation(): void;
 }
 
-export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
+export function createViewKit(host: WorkbenchHost, _React: HostReact): ViewKit {
   const create = (type: unknown, props: Record<string, unknown>, key?: unknown): Element => {
     const runtime = Array.isArray(props.children) ? host.jsx.jsxs : host.jsx.jsx;
     return key === undefined ? runtime(type, props) : runtime(type, props, key);
@@ -65,9 +62,6 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
     };
   };
 
-  const BackIcon = makeIcon(['M19 12H5', 'm12 19-7-7 7-7']);
-  const ForwardIcon = makeIcon(['M5 12h14', 'm12 5 7 7-7 7']);
-  const HistoryIcon = makeIcon(['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 7v5l3 2']);
   const RevealIcon = makeIcon([
     'M12 2v4',
     'M12 18v4',
@@ -119,157 +113,14 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
 
   const HeaderNav = (props: {
     strings: WorkbenchStrings;
-    history: readonly string[];
-    historyIndex: number;
-    canBack: boolean;
-    canForward: boolean;
     canReveal: boolean;
-    onBack: () => void;
-    onForward: () => void;
-    onJumpHistory: (index: number) => void;
     onReveal: () => void;
     onCollapseAll: () => void;
   }): Element => {
-    const [open, setOpen] = React.useState(false);
-    const [position, setPosition] = React.useState({ left: 16, top: 48 });
-    const wrapRef = React.useRef<HTMLElement | null>(null);
-    const popoverRef = React.useRef<HTMLElement | null>(null);
     const strings = props.strings;
-
-    const updatePosition = (): void => {
-      const rect = wrapRef.current?.getBoundingClientRect();
-      const width = 320;
-      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 768;
-      const rawLeft = rect ? rect.left : 16;
-      const left = Math.max(8, Math.min(rawLeft, Math.max(8, viewportWidth - width - 8)));
-      const rawTop = rect ? rect.bottom + 4 : 48;
-      const top = Math.min(rawTop, Math.max(8, viewportHeight - 160));
-      setPosition({ left, top });
-    };
-
-    React.useEffect(() => {
-      if (!open) return undefined;
-      const onDocumentPointerDown = (event: Event): void => {
-        const target = event.target;
-        if (!(target instanceof Node)) return;
-        if (wrapRef.current?.contains(target)) return;
-        if (popoverRef.current?.contains(target)) return;
-        setOpen(false);
-      };
-      const onDocumentKeyDown = (event: KeyboardEvent): void => {
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-      };
-      const onWindowResize = (): void => updatePosition();
-      document.addEventListener('pointerdown', onDocumentPointerDown, true);
-      document.addEventListener('keydown', onDocumentKeyDown, true);
-      window.addEventListener('resize', onWindowResize);
-      return () => {
-        document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-        document.removeEventListener('keydown', onDocumentKeyDown, true);
-        window.removeEventListener('resize', onWindowResize);
-      };
-    }, [open]);
-
-    const togglePopover = (): void => {
-      if (!open) updatePosition();
-      setOpen(!open);
-    };
-
-    const historyItems: Element[] = [];
-    for (let index = props.history.length - 1; index >= 0; index -= 1) {
-      const path = props.history[index]!;
-      const current = index === props.historyIndex;
-      historyItems.push(
-        create(
-          'button',
-          {
-            type: 'button',
-            'data-zp-fnb-history-item': 'true',
-            'data-current': current ? 'true' : undefined,
-            title: path,
-            onClick: () => {
-              props.onJumpHistory(index);
-              setOpen(false);
-            },
-            children: [
-              renderFileIcon(path, 'file'),
-              create('span', {
-                'data-zp-fnb-item-name': 'true',
-                children: pathLeaf(path),
-              }),
-              create('span', {
-                'data-zp-fnb-item-path': 'true',
-                children: path,
-              }),
-            ],
-          },
-          `${path}-${index}`,
-        ),
-      );
-    }
-
-    const historyPopover = open
-      ? create('div', {
-          ref: popoverRef,
-          'data-zp-fnb-history-popover': 'true',
-          style: { left: `${position.left}px`, top: `${position.top}px` },
-          children: [
-            create('div', {
-              'data-zp-fnb-history-title': 'true',
-              children: strings.historyCount(props.history.length),
-            }),
-            ...(historyItems.length > 0
-              ? historyItems
-              : [
-                  create('div', {
-                    'data-zp-fnb-quickopen-empty': 'true',
-                    children: strings.historyEmpty,
-                  }),
-                ]),
-          ],
-        })
-      : null;
-
-    const historyControl = create('span', {
-      ref: wrapRef,
-      'data-zp-fnb-history-wrap': 'true',
-      children: [
-        renderButton({
-          label: strings.historyCount(props.history.length),
-          icon: HistoryIcon,
-          onClick: togglePopover,
-          className: 'relative',
-        }),
-        props.history.length > 0
-          ? create('span', {
-              'data-zp-fnb-history-badge': 'true',
-              children: String(props.history.length),
-            })
-          : null,
-        historyPopover,
-      ],
-    });
-
     return create('div', {
       'data-zp-fnb-header-actions': 'true',
       children: [
-        renderButton({
-          label: strings.back,
-          icon: BackIcon,
-          onClick: props.onBack,
-          disabled: !props.canBack,
-        }),
-        renderButton({
-          label: strings.forward,
-          icon: ForwardIcon,
-          onClick: props.onForward,
-          disabled: !props.canForward,
-        }),
-        historyControl,
         renderButton({
           label: strings.reveal,
           icon: RevealIcon,
@@ -409,9 +260,6 @@ export function createViewKit(host: WorkbenchHost, React: HostReact): ViewKit {
   };
 
   return {
-    BackIcon,
-    ForwardIcon,
-    HistoryIcon,
     RevealIcon,
     CollapseAllIcon,
     PinIcon,

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_DIRECTORY_WIDTH,
   ancestorDirectories,
   directoryChildDepth,
   directoryClosure,
@@ -19,9 +18,6 @@ interface FileNavRuntimeApi {
   registerWorkspaceService(workspaceKey: string, service: unknown): void;
   previewDefaultWrap(inPanel: boolean): boolean | undefined;
   previewSettings(settings: unknown, inPanel: boolean): unknown;
-  readonly directoryDefaultSize: string | undefined;
-  readonly sidePaneDefaultSize: string | undefined;
-  readonly conversationColumnDefaultSize: string | undefined;
 }
 
 declare global {
@@ -31,7 +27,7 @@ declare global {
 const UNIT_ID = 'file-nav-workbench';
 
 const workspaceServices = new Map<string, unknown>();
-const treeControllers = new Map<string, TreeController>();
+const treeControllers = new Map<string, TreeController[]>();
 
 function storage(): KeyValueStorage | null {
   try {
@@ -61,10 +57,6 @@ function readNumber(key: string, fallback: number, min: number, max: number): nu
 
 function persistEnabled(): boolean {
   return readBoolean(SETTING_KEYS.persistWorkspaceState, SETTING_DEFAULTS.persistWorkspaceState);
-}
-
-function historyLimit(): number {
-  return readNumber(SETTING_KEYS.historyLimit, SETTING_DEFAULTS.historyLimit, 1, 50);
 }
 
 function quickOpenLimit(): number {
@@ -99,7 +91,6 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
     storage,
     enabled: isEnabled,
     persistEnabled,
-    historyLimit,
     quickOpenLimit,
     readBoolean,
     controllers: treeControllers,
@@ -153,12 +144,17 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
           pendingReveal.current = null;
           setTick((value) => value + 1);
         },
+        treeElement: () => latest.current.treeElementRef?.current ?? null,
       };
-      treeControllers.set(args.workspaceKey, controller);
+      const list = treeControllers.get(args.workspaceKey) ?? [];
+      list.push(controller);
+      treeControllers.set(args.workspaceKey, list);
       return () => {
-        if (treeControllers.get(args.workspaceKey) === controller) {
-          treeControllers.delete(args.workspaceKey);
-        }
+        const current = treeControllers.get(args.workspaceKey);
+        if (!current) return;
+        const index = current.indexOf(controller);
+        if (index >= 0) current.splice(index, 1);
+        if (current.length === 0) treeControllers.delete(args.workspaceKey);
       };
     }, [enabled, args.workspaceKey]);
 
@@ -198,29 +194,6 @@ function createRuntime(host: WorkbenchHost): FileNavRuntimeApi {
     registerWorkspaceService,
     previewDefaultWrap,
     previewSettings,
-    get directoryDefaultSize(): string | undefined {
-      return isEnabled() ? `${DEFAULT_DIRECTORY_WIDTH}px` : undefined;
-    },
-    get sidePaneDefaultSize(): string | undefined {
-      if (!isEnabled()) return undefined;
-      const percent = readNumber(
-        SETTING_KEYS.sidePaneDefaultPercent,
-        SETTING_DEFAULTS.sidePaneDefaultPercent,
-        25,
-        70,
-      );
-      return `${percent}%`;
-    },
-    get conversationColumnDefaultSize(): string | undefined {
-      if (!isEnabled()) return undefined;
-      const percent = readNumber(
-        SETTING_KEYS.sidePaneDefaultPercent,
-        SETTING_DEFAULTS.sidePaneDefaultPercent,
-        25,
-        70,
-      );
-      return `${100 - percent}%`;
-    },
   };
   return api;
 }

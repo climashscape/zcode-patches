@@ -7,78 +7,6 @@ const styles = `
   padding-right: 2px;
 }
 
-[data-zp-fnb-history-wrap] {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-}
-
-[data-zp-fnb-history-badge] {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-md);
-  background: var(--color-selected);
-  color: var(--color-foreground-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--text-ui-xs);
-  line-height: 16px;
-  text-align: center;
-  pointer-events: none;
-}
-
-[data-zp-fnb-history-popover] {
-  position: fixed;
-  z-index: 80;
-  width: 320px;
-  max-width: calc(100vw - 16px);
-  max-height: 360px;
-  overflow-y: auto;
-  padding: 4px;
-  border: 1px solid color-mix(in oklab, var(--color-border) 50%, transparent);
-  border-radius: var(--radius-xl);
-  background: var(--color-background);
-  color: var(--color-foreground);
-  box-shadow: 0 12px 32px color-mix(in oklab, var(--color-foreground) 16%, transparent);
-  font-family: var(--font-sans);
-}
-
-[data-zp-fnb-history-title] {
-  padding: 4px 6px;
-  color: var(--color-foreground-subtlest);
-  font-size: var(--text-ui-sm);
-  line-height: 20px;
-}
-
-[data-zp-fnb-history-item] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  width: 100%;
-  min-width: 0;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-foreground-subtle);
-  font-family: var(--font-sans);
-  font-size: var(--text-ui-base);
-  text-align: left;
-  cursor: pointer;
-}
-
-[data-zp-fnb-history-item]:hover,
-[data-zp-fnb-history-item][data-current="true"] {
-  background: var(--color-selected);
-  color: var(--color-foreground);
-}
-
 [data-zp-fnb-tabs] {
   display: flex;
   flex-shrink: 0;
@@ -385,8 +313,7 @@ const styles = `
 
 @media (prefers-reduced-motion: reduce) {
   [data-zp-fnb-tab],
-  [data-zp-fnb-quickopen-item],
-  [data-zp-fnb-history-item] {
+  [data-zp-fnb-quickopen-item] {
     transition: none;
   }
 }

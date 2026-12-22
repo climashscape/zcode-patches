@@ -1,8 +1,6 @@
 import type { SettingDef } from '../../src/engine/unit.js';
 
 export const SETTING_KEYS = {
-  historyLimit: 'file-nav-workbench.historyLimit',
-  sidePaneDefaultPercent: 'file-nav-workbench.sidePaneDefaultPercent',
   persistWorkspaceState: 'file-nav-workbench.persistWorkspaceState',
   previewLineNumbers: 'file-nav-workbench.previewLineNumbers',
   previewHighlightCurrentLine: 'file-nav-workbench.previewHighlightCurrentLine',
@@ -12,8 +10,6 @@ export const SETTING_KEYS = {
 
 /** Defaults shared by the unit definition, the runtime helpers and fixtures. */
 export const SETTING_DEFAULTS = {
-  historyLimit: 50,
-  sidePaneDefaultPercent: 45,
   persistWorkspaceState: true,
   previewLineNumbers: true,
   previewHighlightCurrentLine: true,
@@ -23,36 +19,12 @@ export const SETTING_DEFAULTS = {
 
 export const FILE_NAV_WORKBENCH_SETTINGS: SettingDef[] = [
   {
-    key: SETTING_KEYS.historyLimit,
-    kind: 'number',
-    label: { zh: '导航历史上限', en: 'Navigation history limit' },
-    description: {
-      zh: '每个工作区保留的 Back/Forward 导航历史条数，最多 50 条。',
-      en: 'Number of Back/Forward entries kept per workspace, capped at 50.',
-    },
-    default: SETTING_DEFAULTS.historyLimit,
-    min: 1,
-    max: 50,
-  },
-  {
-    key: SETTING_KEYS.sidePaneDefaultPercent,
-    kind: 'number',
-    label: { zh: '右侧面板默认宽度', en: 'Side pane default width' },
-    description: {
-      zh: '没有保存过布局时，右侧面板占工作区宽度的百分比。',
-      en: 'Percentage of the workspace body taken by the right side pane when no layout is saved.',
-    },
-    default: SETTING_DEFAULTS.sidePaneDefaultPercent,
-    min: 25,
-    max: 70,
-  },
-  {
     key: SETTING_KEYS.persistWorkspaceState,
     kind: 'toggle',
     label: { zh: '按工作区持久化状态', en: 'Persist workspace state' },
     description: {
-      zh: '跨重开与重启保存打开标签、固定标签、历史和面板宽度；目录展开状态始终不保存。',
-      en: 'Persist open and pinned tabs, history and panel width across reloads; directory expansion is never saved.',
+      zh: '跨重开与重启保存打开标签与固定标签；目录展开状态与宽度始终不保存。',
+      en: 'Persist open and pinned tabs across reloads; directory expansion state and width are never saved.',
     },
     default: SETTING_DEFAULTS.persistWorkspaceState,
   },

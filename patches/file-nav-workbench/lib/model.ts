@@ -4,12 +4,6 @@
  */
 
 export const STORAGE_PREFIX = 'zcode-file-nav-workbench.v1:';
-export const HISTORY_LIMIT_MAX = 50;
-export const DEFAULT_HISTORY_LIMIT = 50;
-export const MIN_DIRECTORY_WIDTH = 160;
-export const DEFAULT_DIRECTORY_WIDTH = MIN_DIRECTORY_WIDTH;
-export const MAX_DIRECTORY_PERCENT = 60;
-export const DIRECTORY_KEYBOARD_STEP = 16;
 export const QUICK_OPEN_LIMIT_MAX = 200;
 export const QUICK_OPEN_LIMIT_DEFAULT = 50;
 const STATE_VERSION = 2;
@@ -23,9 +17,6 @@ export interface WorkbenchState {
   version: 2;
   tabs: WorkbenchTab[];
   activeTabPath: string | null;
-  history: string[];
-  historyIndex: number;
-  directoryWidthPx: number | null;
 }
 
 export interface KeyValueStorage {
@@ -35,18 +26,12 @@ export interface KeyValueStorage {
 
 export interface OpenTabOptions {
   pin?: boolean;
-  recordHistory?: boolean;
-  historyLimit?: number;
-}
-
-export interface HistoryMove {
-  state: WorkbenchState;
-  path: string | null;
 }
 
 export interface WorkspaceTargetLike {
   workspacePath: string;
   workspaceIdentity?: string;
+  workspaceRoot?: string;
 }
 
 export interface DirectoryEntryLike {
@@ -61,9 +46,6 @@ export function emptyWorkbenchState(): WorkbenchState {
     version: STATE_VERSION,
     tabs: [],
     activeTabPath: null,
-    history: [],
-    historyIndex: -1,
-    directoryWidthPx: null,
   };
 }
 
@@ -87,9 +69,9 @@ export function workspaceKeyOf(target: WorkspaceTargetLike): string {
   return target.workspaceIdentity?.trim() || target.workspacePath;
 }
 
-export function clampHistoryLimit(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_HISTORY_LIMIT;
-  return Math.min(HISTORY_LIMIT_MAX, Math.max(1, Math.round(value)));
+/** Stable storage key: a remapped tree root must keep the original workspace's tabs and pins. */
+export function persistenceKeyOf(target: WorkspaceTargetLike): string {
+  return target.workspaceIdentity?.trim() || target.workspaceRoot?.trim() || target.workspacePath;
 }
 
 export function relativePathOf(workspacePath: string, candidatePath: string): string | null {
@@ -195,42 +177,10 @@ export function normalizeWorkbenchState(raw: unknown): WorkbenchState {
   }
   activeTabPath ??= tabs[0]?.path ?? null;
 
-  let history: string[] = [];
-  if (Array.isArray(raw.history)) {
-    for (const item of raw.history) {
-      if (typeof item !== 'string') continue;
-      const path = item.trim();
-      if (!path) continue;
-      const duplicateIndex = history.findIndex((entry) => pathsEqual(entry, path));
-      if (duplicateIndex >= 0) history.splice(duplicateIndex, 1);
-      history.push(path);
-    }
-  }
-  if (history.length > HISTORY_LIMIT_MAX) history = history.slice(history.length - HISTORY_LIMIT_MAX);
-  let historyIndex = -1;
-  if (history.length > 0) {
-    const rawIndex =
-      typeof raw.historyIndex === 'number' && Number.isFinite(raw.historyIndex)
-        ? Math.trunc(raw.historyIndex)
-        : history.length - 1;
-    historyIndex = Math.min(history.length - 1, Math.max(0, rawIndex));
-  }
-
-  const directoryWidthPx =
-    raw.version === STATE_VERSION &&
-    typeof raw.directoryWidthPx === 'number' &&
-    Number.isFinite(raw.directoryWidthPx) &&
-    raw.directoryWidthPx >= MIN_DIRECTORY_WIDTH
-      ? Math.round(raw.directoryWidthPx)
-      : null;
-
   return {
     version: STATE_VERSION,
     tabs,
     activeTabPath,
-    history,
-    historyIndex,
-    directoryWidthPx,
   };
 }
 
@@ -268,32 +218,10 @@ export function patchPersistedState(
   }
 }
 
-export function pushHistory(
-  state: WorkbenchState,
-  path: string,
-  limit = DEFAULT_HISTORY_LIMIT,
-): WorkbenchState {
-  const target = path.trim();
-  if (!target) return state;
-  const max = clampHistoryLimit(limit);
-  const current = state.historyIndex >= 0 ? state.history[state.historyIndex] : undefined;
-  if (current && pathsEqual(current, target)) return state;
-
-  let history = state.history.slice();
-  if (state.historyIndex < history.length - 1) {
-    history = history.slice(0, Math.max(0, state.historyIndex + 1));
-  }
-  history = history.filter((entry) => !pathsEqual(entry, target));
-  history.push(target);
-  if (history.length > max) history = history.slice(history.length - max);
-  return { ...state, history, historyIndex: history.length - 1 };
-}
-
 export function openTab(state: WorkbenchState, path: string, options: OpenTabOptions = {}): WorkbenchState {
   const target = path.trim();
   if (!target) return state;
   const pin = options.pin === true;
-  const limit = options.historyLimit ?? DEFAULT_HISTORY_LIMIT;
   const tabs = state.tabs.map((tab) => ({ ...tab }));
   const existingIndex = tabs.findIndex((tab) => pathsEqual(tab.path, target));
   let activeTabPath = target;
@@ -313,9 +241,7 @@ export function openTab(state: WorkbenchState, path: string, options: OpenTabOpt
     tabs.push(...kept);
   }
 
-  let next: WorkbenchState = { ...state, tabs, activeTabPath };
-  if (options.recordHistory !== false) next = pushHistory(next, target, limit);
-  return next;
+  return { ...state, tabs, activeTabPath };
 }
 
 export function activateTab(
@@ -325,11 +251,7 @@ export function activateTab(
 ): WorkbenchState {
   const existing = state.tabs.find((tab) => pathsEqual(tab.path, path));
   if (!existing) return openTab(state, path, options);
-  let next: WorkbenchState = { ...state, activeTabPath: existing.path };
-  if (options.recordHistory !== false) {
-    next = pushHistory(next, existing.path, options.historyLimit ?? DEFAULT_HISTORY_LIMIT);
-  }
-  return next;
+  return { ...state, activeTabPath: existing.path };
 }
 
 export function closeTab(state: WorkbenchState, path: string): WorkbenchState {
@@ -365,51 +287,6 @@ export function togglePinTab(state: WorkbenchState, path: string): WorkbenchStat
   };
 }
 
-export function moveHistory(state: WorkbenchState, delta: number): HistoryMove {
-  if (state.history.length === 0) return { state, path: null };
-  const current = Math.min(Math.max(0, state.historyIndex), state.history.length - 1);
-  const next = current + delta;
-  if (next < 0 || next >= state.history.length || next === current) {
-    return { state, path: null };
-  }
-  const path = state.history[next] ?? null;
-  if (!path) return { state, path: null };
-  return { state: { ...state, historyIndex: next }, path };
-}
-
-export function jumpHistory(state: WorkbenchState, index: number): HistoryMove {
-  if (!Number.isInteger(index) || index < 0 || index >= state.history.length) {
-    return { state, path: null };
-  }
-  const history = state.history.slice(0, index + 1);
-  const path = history[index] ?? null;
-  if (!path) return { state, path: null };
-  return { state: { ...state, history, historyIndex: index }, path };
-}
-
-export function historyAvailability(state: WorkbenchState): {
-  canBack: boolean;
-  canForward: boolean;
-  count: number;
-} {
-  const count = state.history.length;
-  const index = state.historyIndex;
-  return {
-    canBack: index > 0,
-    canForward: index >= 0 && index < count - 1,
-    count,
-  };
-}
-
-export function recentPaths(state: WorkbenchState, limit = 10): string[] {
-  const result: string[] = [];
-  for (let index = state.history.length - 1; index >= 0 && result.length < limit; index -= 1) {
-    const path = state.history[index];
-    if (path && !result.some((entry) => pathsEqual(entry, path))) result.push(path);
-  }
-  return result;
-}
-
 export function filterFileEntries<T extends { type: string }>(
   entries: readonly T[],
   limit = QUICK_OPEN_LIMIT_MAX,
@@ -421,19 +298,6 @@ export function filterFileEntries<T extends { type: string }>(
     if (files.length >= limit) break;
   }
   return files;
-}
-
-export function clampDirectoryWidth(containerWidth: number, requestedWidth: number): number {
-  if (!Number.isFinite(requestedWidth)) return DEFAULT_DIRECTORY_WIDTH;
-  let max = Number.POSITIVE_INFINITY;
-  if (Number.isFinite(containerWidth) && containerWidth > 0) {
-    max = Math.max(MIN_DIRECTORY_WIDTH, Math.floor((containerWidth * MAX_DIRECTORY_PERCENT) / 100));
-  }
-  return Math.round(Math.max(MIN_DIRECTORY_WIDTH, Math.min(max, requestedWidth)));
-}
-
-export function nextDirectoryWidth(currentWidth: number, delta: number, containerWidth: number): number {
-  return clampDirectoryWidth(containerWidth, currentWidth + delta);
 }
 
 export function languageLabelForPath(path: string): string {

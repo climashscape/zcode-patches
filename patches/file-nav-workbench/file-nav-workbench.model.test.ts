@@ -1,27 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DEFAULT_DIRECTORY_WIDTH,
-  HISTORY_LIMIT_MAX,
-  MIN_DIRECTORY_WIDTH,
   ancestorDirectories,
-  clampDirectoryWidth,
   closeTab,
   directoryClosure,
   directoryChildDepth,
   emptyWorkbenchState,
   filterFileEntries,
-  jumpHistory,
   languageLabelForPath,
   loadPersistedState,
-  moveHistory,
-  nextDirectoryWidth,
   normalizeWorkbenchState,
   openTab,
   patchPersistedState,
   pathsEqual,
-  pushHistory,
-  recentPaths,
+  persistenceKeyOf,
   togglePinTab,
   workspaceKeyOf,
   type KeyValueStorage,
@@ -36,39 +28,11 @@ function memoryStorage(): KeyValueStorage {
 }
 
 describe('file navigation workbench model', () => {
-  it('pushes unique history with forward branch truncation and a hard cap', () => {
-    let state = emptyWorkbenchState();
-    state = pushHistory(state, '/w/a.ts');
-    state = pushHistory(state, '/w/a.ts');
-    state = pushHistory(state, '/w/b.ts');
-    state = pushHistory(state, '/w/a.ts');
-    expect(state.history).toEqual(['/w/b.ts', '/w/a.ts']);
-    expect(state.historyIndex).toBe(1);
-
-    const back = moveHistory(state, -1);
-    expect(back.path).toBe('/w/b.ts');
-    expect(back.state.historyIndex).toBe(0);
-    const branched = pushHistory(back.state, '/w/c.ts');
-    expect(branched.history).toEqual(['/w/b.ts', '/w/c.ts']);
-    expect(branched.historyIndex).toBe(1);
-
-    let capped = emptyWorkbenchState();
-    for (let index = 0; index < HISTORY_LIMIT_MAX + 7; index += 1) {
-      capped = pushHistory(capped, `/w/file-${index}.ts`);
-    }
-    expect(capped.history).toHaveLength(HISTORY_LIMIT_MAX);
-    expect(capped.history[0]).toBe('/w/file-7.ts');
-    expect(capped.history.at(-1)).toBe(`/w/file-${HISTORY_LIMIT_MAX + 6}.ts`);
-  });
-
-  it('jumps in history by truncating the forward branch', () => {
-    let state = emptyWorkbenchState();
-    for (const path of ['/w/a.ts', '/w/b.ts', '/w/c.ts']) state = pushHistory(state, path);
-    const moved = jumpHistory(state, 1);
-    expect(moved.path).toBe('/w/b.ts');
-    expect(moved.state.history).toEqual(['/w/a.ts', '/w/b.ts']);
-    expect(moved.state.historyIndex).toBe(1);
-    expect(recentPaths(moved.state)).toEqual(['/w/b.ts', '/w/a.ts']);
+  it('starts without navigation history or width state', () => {
+    const state = emptyWorkbenchState();
+    expect('history' in state).toBe(false);
+    expect('historyIndex' in state).toBe(false);
+    expect('directoryWidthPx' in state).toBe(false);
   });
 
   it('replaces a temporary preview tab, promotes it on pin, and keeps one preview', () => {
@@ -109,23 +73,35 @@ describe('file navigation workbench model', () => {
           { path: '/w/b.ts', pinned: false },
         ],
         activeTabPath: '/w/a.ts',
-        history: ['/w/a.ts', '/w/a.ts', '/w/b.ts'],
-        historyIndex: 1,
-        directoryWidthPx: 260,
       },
       true,
     );
     const loaded = loadPersistedState(storage, 'workspace:one', true);
     expect(loaded.tabs).toHaveLength(2);
-    expect(loaded.history).toEqual(['/w/a.ts', '/w/b.ts']);
-    expect(loaded.directoryWidthPx).toBe(260);
+    expect('history' in loaded).toBe(false);
+    expect('directoryWidthPx' in loaded).toBe(false);
     expect('expandedDirs' in loaded).toBe(false);
     expect(loadPersistedState(storage, 'workspace:two', true)).toEqual(emptyWorkbenchState());
     expect(loadPersistedState(storage, 'workspace:one', false)).toEqual(emptyWorkbenchState());
 
-    const normalized = normalizeWorkbenchState({ historyIndex: 99, history: ['/a', '/b'] });
-    expect(normalized.historyIndex).toBe(1);
+    const normalized = normalizeWorkbenchState({
+      version: 2,
+      tabs: [{ path: '/w/a.ts', pinned: true }],
+      activeTabPath: '/w/a.ts',
+      history: ['/w/a.ts', '/w/b.ts'],
+      historyIndex: 1,
+      directoryWidthPx: 260,
+    });
+    expect(normalized.tabs).toEqual([{ path: '/w/a.ts', pinned: true }]);
+    expect('directoryWidthPx' in normalized).toBe(false);
+    expect('history' in normalized).toBe(false);
+    expect('historyIndex' in normalized).toBe(false);
     expect(workspaceKeyOf({ workspacePath: '/w', workspaceIdentity: '  id  ' })).toBe('id');
+    expect(persistenceKeyOf({ workspacePath: '/w/repo', workspaceRoot: '/w' })).toBe('/w');
+    expect(
+      persistenceKeyOf({ workspacePath: '/w/repo', workspaceRoot: '/w', workspaceIdentity: '  id  ' }),
+    ).toBe('id');
+    expect(persistenceKeyOf({ workspacePath: '/w/repo' })).toBe('/w/repo');
 
     const legacy = normalizeWorkbenchState({
       version: 1,
@@ -137,8 +113,9 @@ describe('file navigation workbench model', () => {
       directoryWidthPx: 260,
     });
     expect(legacy.version).toBe(2);
-    expect(legacy.directoryWidthPx).toBeNull();
+    expect('directoryWidthPx' in legacy).toBe(false);
     expect(legacy.tabs).toHaveLength(1);
+    expect('history' in legacy).toBe(false);
     expect('expandedDirs' in legacy).toBe(false);
   });
 
@@ -155,16 +132,6 @@ describe('file navigation workbench model', () => {
     ]);
     expect(directoryChildDepth(workspace, '/w/project/src/ui')).toBe(2);
     expect(directoryChildDepth(workspace, workspace)).toBe(0);
-  });
-
-  it('clamps directory widths to 160px..60% in 16px keyboard steps', () => {
-    expect(DEFAULT_DIRECTORY_WIDTH).toBe(MIN_DIRECTORY_WIDTH);
-    expect(clampDirectoryWidth(1000, 100)).toBe(MIN_DIRECTORY_WIDTH);
-    expect(clampDirectoryWidth(1000, 900)).toBe(600);
-    expect(clampDirectoryWidth(0, 192)).toBe(192);
-    expect(nextDirectoryWidth(192, 16, 1000)).toBe(208);
-    expect(nextDirectoryWidth(596, 16, 1000)).toBe(600);
-    expect(nextDirectoryWidth(160, -16, 1000)).toBe(160);
   });
 
   it('filters files and labels common languages', () => {

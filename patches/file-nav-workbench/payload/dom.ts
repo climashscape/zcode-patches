@@ -14,9 +14,7 @@ export interface DomEnhancerCallbacks {
   isEnabled: () => boolean;
   isQuickOpenOpen: () => boolean;
   openQuickOpen: () => void;
-  moveHistory: (delta: number) => void;
   revealPath: (path: string, options?: { directory?: boolean }) => Promise<boolean>;
-  resizeDirectory: (delta: number) => void;
   highlightCurrentLine: () => boolean;
 }
 
@@ -137,8 +135,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
   let focusedPath: string | null = null;
   let contextActive = false;
   let activeLine: HTMLElement | null = null;
-  let dividerCaptured = false;
-  let dividerOriginalTabindex: string | null = null;
   let cleanupListeners: (() => void) | null = null;
   let mounted = false;
 
@@ -153,7 +149,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
       refreshHandle = null;
       refreshTree();
       refreshBreadcrumbs();
-      refreshDivider();
     };
     if (typeof requestAnimationFrame === 'function') {
       refreshHandle = requestAnimationFrame(run);
@@ -260,23 +255,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
       setAttribute(span, 'role', 'button');
       setAttribute(span, 'tabindex', '0');
     }
-  };
-
-  const refreshDivider = (): void => {
-    const currentPanel = panel();
-    if (!currentPanel) return;
-    const separator = currentPanel.querySelector<HTMLElement>('[role="separator"]');
-    if (!separator) return;
-    if (!dividerCaptured) {
-      dividerCaptured = true;
-      dividerOriginalTabindex = separator.getAttribute('tabindex');
-    }
-    if (separator.classList.contains('hidden')) {
-      setAttribute(separator, 'tabindex', null);
-      return;
-    }
-    setAttribute(separator, 'data-zp-fnb-divider', 'true');
-    if (!separator.hasAttribute('tabindex')) separator.tabIndex = 0;
   };
 
   const focusRow = (row: HTMLElement, scroll = true): void => {
@@ -518,12 +496,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
       if (path) void callbacks.revealPath(path, { directory: true });
       return;
     }
-    const separator = target.closest<HTMLElement>('[role="separator"]');
-    if (separator && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault();
-      event.stopPropagation();
-      callbacks.resizeDirectory(event.key === 'ArrowRight' ? 16 : -16);
-    }
   };
 
   const handlePanelClick = (event: MouseEvent): void => {
@@ -604,13 +576,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
       input.focus();
       input.select();
       return;
-    }
-    if (event.altKey && !event.ctrlKey && !event.metaKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-      if (isEditableTarget(event.target)) return;
-      if (callbacks.isQuickOpenOpen()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      callbacks.moveHistory(key === 'ArrowLeft' ? -1 : 1);
     }
   };
 
@@ -782,14 +747,6 @@ export function createDomEnhancer(callbacks: DomEnhancerCallbacks): DomEnhancer 
         span.removeAttribute('data-zp-fnb-breadcrumb-path');
         span.removeAttribute('role');
         span.removeAttribute('tabindex');
-      }
-      for (const separator of currentPanel.querySelectorAll<HTMLElement>('[data-zp-fnb-divider]')) {
-        separator.removeAttribute('data-zp-fnb-divider');
-      }
-      const separator = currentPanel.querySelector<HTMLElement>('[role="separator"]');
-      if (separator && dividerCaptured) {
-        if (dividerOriginalTabindex === null) separator.removeAttribute('tabindex');
-        else separator.setAttribute('tabindex', dividerOriginalTabindex);
       }
       for (const element of currentPanel.querySelectorAll<HTMLElement>('*')) {
         element.shadowRoot?.querySelector('style[data-zp-fnb-line-style]')?.remove();

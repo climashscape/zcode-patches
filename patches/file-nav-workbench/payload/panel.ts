@@ -1,18 +1,11 @@
 import {
-  DEFAULT_DIRECTORY_WIDTH,
-  MIN_DIRECTORY_WIDTH,
-  clampDirectoryWidth,
   closeTab,
-  historyAvailability,
-  jumpHistory,
   loadPersistedState,
-  moveHistory,
-  nextDirectoryWidth,
   openTab,
   pathsEqual,
   patchPersistedState,
   pathLeaf,
-  recentPaths,
+  persistenceKeyOf,
   togglePinTab,
   workspaceKeyOf,
   type KeyValueStorage,
@@ -38,19 +31,15 @@ export interface PanelResult {
   tabBar: Element | null;
   statusBar: Element | null;
   overlay: Element | null;
-  onDirectoryResize: () => void;
 }
 
 interface PanelActions {
-  openPath(path: string, options?: { pin?: boolean; recordHistory?: boolean }): void;
+  openPath(path: string, options?: { pin?: boolean }): void;
   selectTab(path: string): void;
   closeTab(path: string): void;
   togglePin(path: string): void;
-  moveHistory(delta: number): void;
-  jumpHistory(index: number): void;
   revealPath(path: string, options?: { directory?: boolean }): Promise<boolean>;
   collapseAll(): void;
-  resizeDirectory(delta: number): void;
   openQuickOpen(): void;
   closeQuickOpen(): void;
   chooseQuickOpen(path: string, pin: boolean): void;
@@ -60,7 +49,6 @@ interface QuickOpenComponentProps {
   strings: ReturnType<typeof stringsFor>;
   workspaceKey: string;
   workspacePath: string;
-  recentPaths: readonly string[];
   limit: number;
   cacheRef: { current: QuickOpenCacheEntry | null };
   getService: (workspaceKey: string) => unknown;
@@ -73,11 +61,27 @@ interface PanelRuntimeHelpers {
   storage: () => KeyValueStorage | null;
   enabled: () => boolean;
   persistEnabled: () => boolean;
-  historyLimit: () => number;
   quickOpenLimit: () => number;
   readBoolean: (key: string, fallback: boolean) => boolean;
-  controllers: Map<string, TreeController>;
+  controllers: Map<string, TreeController[]>;
   services: Map<string, unknown>;
+}
+
+function findTreeController(
+  controllers: Map<string, TreeController[]>,
+  workspaceKey: string,
+  panel: HTMLElement | null,
+): TreeController | null {
+  const candidates = controllers.get(workspaceKey);
+  if (!candidates || candidates.length === 0) return null;
+  if (panel) {
+    const own = candidates.find((controller) => {
+      const element = controller.treeElement();
+      return Boolean(element && panel.contains(element));
+    });
+    if (own) return own;
+  }
+  return candidates.length === 1 ? candidates[0]! : null;
 }
 
 export function createPanelHook(
@@ -94,9 +98,10 @@ export function createPanelHook(
   return function usePanel(args: PanelArgs): PanelResult {
     const enabled = useFlag();
     const workspaceKey = workspaceKeyOf(args.target);
+    const persistenceKey = persistenceKeyOf(args.target);
     const workspacePath = args.target.workspacePath;
     const [state, setState] = React.useState<WorkbenchState>(() =>
-      loadPersistedState(helpers.storage(), workspaceKey, helpers.persistEnabled()),
+      loadPersistedState(helpers.storage(), persistenceKey, helpers.persistEnabled()),
     );
     const [quickOpenOpen, setQuickOpenOpen] = React.useState(false);
     const latestRef = React.useRef({
@@ -104,17 +109,25 @@ export function createPanelHook(
       state,
       enabled,
       workspaceKey,
+      persistenceKey,
       workspacePath,
       quickOpenOpen,
     });
-    latestRef.current = { args, state, enabled, workspaceKey, workspacePath, quickOpenOpen };
+    latestRef.current = {
+      args,
+      state,
+      enabled,
+      workspaceKey,
+      persistenceKey,
+      workspacePath,
+      quickOpenOpen,
+    };
     const previousKeyRef = React.useRef<string | null>(null);
     const lastSourceRef = React.useRef<string | null>(null);
     const pendingRef = React.useRef<{ path: string; at: number } | null>(null);
     const pendingTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const quickOpenCacheRef = React.useRef<QuickOpenCacheEntry | null>(null);
     const domEnhancerRef = React.useRef<DomEnhancer | null>(null);
-    const resizeSaveTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const flashTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const actionsRef = React.useRef<PanelActions | null>(null);
 
@@ -125,12 +138,10 @@ export function createPanelHook(
       if (current.enabled && helpers.persistEnabled()) {
         patchPersistedState(
           helpers.storage(),
-          current.workspaceKey,
+          current.persistenceKey,
           {
             tabs: next.tabs,
             activeTabPath: next.activeTabPath,
-            history: next.history,
-            historyIndex: next.historyIndex,
           },
           true,
         );
@@ -184,30 +195,12 @@ export function createPanelHook(
       flashTimer.current = setTimeout(() => row.removeAttribute('data-zp-fnb-reveal'), 1500);
     };
 
-    const saveDirectoryWidth = (): void => {
-      const current = latestRef.current;
-      if (!current.enabled || !helpers.persistEnabled()) return;
-      const panel = current.args.containerRef.current;
-      const directory = panel?.querySelector<HTMLElement>('[data-panel][id="directory"]');
-      const width = directory?.getBoundingClientRect().width ?? 0;
-      if (width >= MIN_DIRECTORY_WIDTH) {
-        patchPersistedState(
-          helpers.storage(),
-          current.workspaceKey,
-          { directoryWidthPx: Math.round(width) },
-          true,
-        );
-      }
-    };
-
     actionsRef.current = {
       openPath: (path, options = {}) => {
         const current = latestRef.current;
         if (!current.enabled || !path) return;
         const next = openTab(current.state, path, {
           pin: options.pin === true,
-          recordHistory: options.recordHistory !== false,
-          historyLimit: helpers.historyLimit(),
         });
         sendNavigate(next.activeTabPath ?? path, next);
       },
@@ -218,8 +211,6 @@ export function createPanelHook(
         if (!tab) return;
         const next = openTab(current.state, tab.path, {
           pin: tab.pinned,
-          recordHistory: true,
-          historyLimit: helpers.historyLimit(),
         });
         sendNavigate(next.activeTabPath ?? path, next);
       },
@@ -233,7 +224,6 @@ export function createPanelHook(
           const tab = next.tabs.find((entry) => pathsEqual(entry.path, active));
           const withActive = openTab(next, active, {
             pin: tab?.pinned === true,
-            recordHistory: false,
           });
           sendNavigate(active, withActive);
         }
@@ -248,26 +238,9 @@ export function createPanelHook(
           const tab = next.tabs.find((entry) => pathsEqual(entry.path, active));
           const withActive = openTab(next, active, {
             pin: tab?.pinned === true,
-            recordHistory: false,
           });
           sendNavigate(active, withActive);
         }
-      },
-      moveHistory: (delta) => {
-        const current = latestRef.current;
-        if (!current.enabled) return;
-        const moved = moveHistory(current.state, delta);
-        if (!moved.path) return;
-        const next = openTab(moved.state, moved.path, { pin: false, recordHistory: false });
-        sendNavigate(moved.path, next);
-      },
-      jumpHistory: (index) => {
-        const current = latestRef.current;
-        if (!current.enabled) return;
-        const moved = jumpHistory(current.state, index);
-        if (!moved.path) return;
-        const next = openTab(moved.state, moved.path, { pin: false, recordHistory: false });
-        sendNavigate(moved.path, next);
       },
       revealPath: async (path, options = {}) => {
         const current = latestRef.current;
@@ -281,7 +254,7 @@ export function createPanelHook(
           const fallback = domEnhancerRef.current;
           return fallback ? fallback.revealInDom(path, options) : false;
         }
-        const controller = helpers.controllers.get(current.workspaceKey);
+        const controller = findTreeController(helpers.controllers, current.workspaceKey, panel);
         if (controller) {
           try {
             const revealed = await controller.reveal(path, options);
@@ -300,20 +273,8 @@ export function createPanelHook(
       collapseAll: () => {
         const current = latestRef.current;
         if (!current.enabled) return;
-        helpers.controllers.get(current.workspaceKey)?.collapseAll();
-      },
-      resizeDirectory: (delta) => {
-        const current = latestRef.current;
-        if (!current.enabled) return;
         const panel = current.args.containerRef.current;
-        if (!panel) return;
-        const directory = panel.querySelector<HTMLElement>('[data-panel][id="directory"]');
-        const currentWidth = directory?.getBoundingClientRect().width ?? DEFAULT_DIRECTORY_WIDTH;
-        const containerWidth = panel.getBoundingClientRect().width;
-        const nextWidth = nextDirectoryWidth(currentWidth, delta, containerWidth);
-        current.args.directoryPanelRef.current?.resize?.(`${nextWidth}px`);
-        if (resizeSaveTimer.current) clearTimeout(resizeSaveTimer.current);
-        resizeSaveTimer.current = setTimeout(() => saveDirectoryWidth(), 40);
+        findTreeController(helpers.controllers, current.workspaceKey, panel)?.collapseAll();
       },
       openQuickOpen: () => {
         const current = latestRef.current;
@@ -330,14 +291,14 @@ export function createPanelHook(
         latestRef.current.quickOpenOpen = false;
         quickOpenCacheRef.current = null;
         setQuickOpenOpen(false);
-        actionsRef.current?.openPath(path, { pin, recordHistory: true });
+        actionsRef.current?.openPath(path, { pin });
       },
     };
 
     React.useEffect(() => {
-      if (previousKeyRef.current === workspaceKey) return;
-      previousKeyRef.current = workspaceKey;
-      const loaded = loadPersistedState(helpers.storage(), workspaceKey, helpers.persistEnabled());
+      if (previousKeyRef.current === persistenceKey) return;
+      previousKeyRef.current = persistenceKey;
+      const loaded = loadPersistedState(helpers.storage(), persistenceKey, helpers.persistEnabled());
       latestRef.current.state = loaded;
       setState(loaded);
       latestRef.current.quickOpenOpen = false;
@@ -354,7 +315,7 @@ export function createPanelHook(
         current.args.setCompactOverride(false);
       }
       current.args.onNavigate(makeSource(active.path, current.args.target));
-    }, [enabled, workspaceKey]);
+    }, [enabled, persistenceKey]);
 
     React.useEffect(() => {
       const raw = latestRef.current.args.source?.path?.trim() ?? '';
@@ -374,8 +335,6 @@ export function createPanelHook(
       const current = latestRef.current;
       const next = openTab(current.state, raw, {
         pin: false,
-        recordHistory: true,
-        historyLimit: helpers.historyLimit(),
       });
       commit(next);
     }, [args.source?.path]);
@@ -389,9 +348,7 @@ export function createPanelHook(
         isEnabled: () => latestRef.current.enabled,
         isQuickOpenOpen: () => latestRef.current.quickOpenOpen,
         openQuickOpen: () => actionsRef.current?.openQuickOpen(),
-        moveHistory: (delta) => actionsRef.current?.moveHistory(delta),
         revealPath: async (path, options) => (await actionsRef.current?.revealPath(path, options)) ?? false,
-        resizeDirectory: (delta) => actionsRef.current?.resizeDirectory(delta),
         highlightCurrentLine: () =>
           latestRef.current.enabled &&
           helpers.readBoolean(
@@ -406,33 +363,10 @@ export function createPanelHook(
         enhancer.cleanup();
         if (domEnhancerRef.current === enhancer) domEnhancerRef.current = null;
       };
-    }, [enabled, workspaceKey]);
-
-    React.useEffect(() => {
-      if (!enabled || !args.showNavigation || args.mobileOverlay || args.isNarrow) {
-        return undefined;
-      }
-      const saved = loadPersistedState(
-        helpers.storage(),
-        workspaceKey,
-        helpers.persistEnabled(),
-      ).directoryWidthPx;
-      if (!saved) return undefined;
-      const timer = setTimeout(() => {
-        const current = latestRef.current;
-        if (!current.enabled) return;
-        const panel = current.args.containerRef.current;
-        if (!panel) return;
-        const containerWidth = panel.getBoundingClientRect().width;
-        const width = clampDirectoryWidth(containerWidth, saved);
-        current.args.directoryPanelRef.current?.resize?.(`${width}px`);
-      }, 120);
-      return () => clearTimeout(timer);
-    }, [enabled, workspaceKey, args.showNavigation, args.layoutEpoch, args.mobileOverlay, args.isNarrow]);
+    }, [enabled, persistenceKey]);
 
     React.useEffect(
       () => () => {
-        if (resizeSaveTimer.current) clearTimeout(resizeSaveTimer.current);
         if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
         if (flashTimer.current) clearTimeout(flashTimer.current);
       },
@@ -440,19 +374,11 @@ export function createPanelHook(
     );
 
     const strings = stringsFor(pickLocale(args.intl?.locale));
-    const availability = historyAvailability(state);
     const headerNav =
       enabled && args.canNavigate
         ? element(view.HeaderNav, {
             strings,
-            history: state.history,
-            historyIndex: state.historyIndex,
-            canBack: availability.canBack,
-            canForward: availability.canForward,
             canReveal: Boolean(args.source?.path),
-            onBack: () => actionsRef.current?.moveHistory(-1),
-            onForward: () => actionsRef.current?.moveHistory(1),
-            onJumpHistory: (index: number) => actionsRef.current?.jumpHistory(index),
             onReveal: () => {
               const path = latestRef.current.args.source?.path;
               if (path) void actionsRef.current?.revealPath(path, { directory: false });
@@ -480,7 +406,6 @@ export function createPanelHook(
             strings,
             workspaceKey,
             workspacePath,
-            recentPaths: recentPaths(state, 10),
             limit: helpers.quickOpenLimit(),
             cacheRef: quickOpenCacheRef,
             getService: (key: string) => helpers.services.get(key),
@@ -490,11 +415,6 @@ export function createPanelHook(
           })
         : null;
 
-    const onDirectoryResize = (): void => {
-      if (resizeSaveTimer.current) clearTimeout(resizeSaveTimer.current);
-      resizeSaveTimer.current = setTimeout(() => saveDirectoryWidth(), 180);
-    };
-
-    return { headerNav, tabBar, statusBar, overlay, onDirectoryResize };
+    return { headerNav, tabBar, statusBar, overlay };
   };
 }

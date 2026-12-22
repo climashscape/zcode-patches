@@ -59,9 +59,7 @@ function setup(selectedPath = '/w/project/src/a.ts') {
   const fixture = createFixture(selectedPath);
   const calls = {
     openQuickOpen: vi.fn(),
-    moveHistory: vi.fn(),
     revealPath: vi.fn(() => Promise.resolve(true)),
-    resizeDirectory: vi.fn(),
     highlightCurrentLine: vi.fn(() => true),
   };
   let quickOpenOpen = false;
@@ -72,9 +70,7 @@ function setup(selectedPath = '/w/project/src/a.ts') {
     isEnabled: () => true,
     isQuickOpenOpen: () => quickOpenOpen,
     openQuickOpen: () => calls.openQuickOpen(),
-    moveHistory: (delta) => calls.moveHistory(delta),
     revealPath: calls.revealPath,
-    resizeDirectory: (delta) => calls.resizeDirectory(delta),
     highlightCurrentLine: () => calls.highlightCurrentLine(),
   });
   const dispose = enhancer.mount();
@@ -168,7 +164,7 @@ describe('file navigation DOM enhancer', () => {
     fixture.dispose();
   });
 
-  it('opens Quick Open and moves history from panel-scoped shortcuts', async () => {
+  it('opens Quick Open from panel-scoped shortcuts without history navigation', async () => {
     const fixture = setup();
     await sleep(40);
     fixture.panel.dispatchEvent(new Event('pointerdown', { bubbles: true }));
@@ -176,14 +172,18 @@ describe('file navigation DOM enhancer', () => {
       new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }),
     );
     expect(fixture.calls.openQuickOpen).toHaveBeenCalledTimes(1);
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }),
-    );
-    expect(fixture.calls.moveHistory).toHaveBeenCalledWith(-1);
+    const altLeft = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(altLeft);
+    expect(altLeft.defaultPrevented).toBe(false);
     fixture.dispose();
   });
 
-  it('makes breadcrumb directories clickable and wires separator keyboard resizing', async () => {
+  it('makes breadcrumb directories clickable', async () => {
     const fixture = setup();
     await sleep(40);
     const spans = fixture.panel.querySelectorAll<HTMLElement>(
@@ -194,13 +194,12 @@ describe('file navigation DOM enhancer', () => {
     expect(spans[1]!.getAttribute('data-zp-fnb-breadcrumb-path')).toBe('/w/project/src');
     spans[1]!.click();
     expect(fixture.calls.revealPath).toHaveBeenCalledWith('/w/project/src', { directory: true });
-
     const separator = fixture.panel.querySelector<HTMLElement>('[role="separator"]')!;
-    expect(separator.tabIndex).toBe(0);
+    expect(separator.hasAttribute('tabindex')).toBe(false);
+    expect(separator.hasAttribute('data-zp-fnb-divider')).toBe(false);
     separator.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
     );
-    expect(fixture.calls.resizeDirectory).toHaveBeenCalledWith(16);
     fixture.dispose();
   });
 

@@ -39,8 +39,8 @@ export const fileNavWorkbench: PatchUnit = {
   id: ID,
   title: { zh: '文件导航工作台', en: 'File navigation workbench' },
   description: {
-    zh: '把右侧 file-manager 面板扩展为带目录树、只读预览、文件标签、Quick Open、导航历史与工作区持久化的原生文件导航工作台。',
-    en: 'Extends the right-side file-manager pane with a native directory tree, read-only preview, file tabs, Quick Open, navigation history and per-workspace persistence.',
+    zh: '把右侧 file-manager 面板扩展为带目录树、只读预览、文件标签、Quick Open 与工作区持久化的原生文件导航工作台。',
+    en: 'Extends the right-side file-manager pane with a native directory tree, read-only preview, file tabs, Quick Open and per-workspace persistence.',
   },
   targets: [RENDERER_JS, RENDERER_CSS],
   defaultEnabled: false,
@@ -109,7 +109,7 @@ export const fileNavWorkbench: PatchUnit = {
       entry,
       text,
       'E=T&&(u||n);',
-      'E=T&&(u||n);let __zpFN=globalThis.__zcodePatchesFileNavWb?.usePanel({source:e,target:t,onNavigate:i,mobileOverlay:n,isNarrow:u,compact:E,showNavigation:T,canNavigate:w,layoutEpoch:f,containerRef:l,directoryPanelRef:h,previewPanelRef:m,setCompactOverride:S,intl:o})??null;',
+      'E=T&&(u||n);let __zpFN=globalThis.__zcodePatchesFileNavWb?.usePanel({source:e,target:t,onNavigate:i,mobileOverlay:n,isNarrow:u,compact:E,showNavigation:T,canNavigate:w,containerRef:l,setCompactOverride:S,intl:o})??null;',
       'file navigation hook',
     );
 
@@ -129,15 +129,6 @@ export const fileNavWorkbench: PatchUnit = {
       'children:o.formatMessage({id:`fileManager.title`})})})]}),',
       'children:o.formatMessage({id:`fileManager.title`})})})]}),__zpFN?.tabBar??null,',
       'file manager tab strip',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'onResize:e=>q.debug(`[FileManager] 目录面板尺寸`,e)',
-      'onResize:e=>{q.debug(`[FileManager] 目录面板尺寸`,e),__zpFN?.onDirectoryResize?.()}',
-      'file manager directory resize hook',
     );
 
     const statusOld = '(0,$.jsx)(`span`,{children:o.formatMessage({id:`fileManager.empty`})})]})})]},f)]})}';
@@ -162,39 +153,14 @@ export const fileNavWorkbench: PatchUnit = {
       'preview settings',
     );
 
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'defaultSize:`192px`',
-      'defaultSize:globalThis.__zcodePatchesFileNavWb?.directoryDefaultSize??`192px`',
-      'directory default width',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'defaultSize:hr?`52%`:void 0',
-      'defaultSize:hr?(globalThis.__zcodePatchesFileNavWb?.conversationColumnDefaultSize??`52%`):void 0',
-      'side pane default width',
-    );
-
-    replaceLiteral(
-      ctx,
-      entry,
-      text,
-      'expandedSize:`45%`,rememberExpandedSize:!0',
-      'expandedSize:(globalThis.__zcodePatchesFileNavWb?.sidePaneDefaultSize??`45%`),rememberExpandedSize:!0',
-      'side pane expanded width',
-    );
+    replaceLiteral(ctx, entry, text, 'defaultSize:`192px`', 'defaultSize:`160px`', 'directory default width');
 
     replaceLiteral(
       ctx,
       entry,
       text,
       'te=md({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});',
-      'te=md({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});globalThis.__zcodePatchesFileNavWb?.useTreeContext({workspacePath:e,workspaceIdentity:n,workspaceKey:n?.trim()||e,activePath:s,rows:ee,virtualizer:te,treeData:D,selectedPath:_,setSelectedPath:v,searchQuery:y,setSearchQuery:b,changedOnly:x,setChangedOnly:S});',
+      'te=md({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});globalThis.__zcodePatchesFileNavWb?.useTreeContext({workspacePath:e,workspaceIdentity:n,workspaceKey:n?.trim()||e,activePath:s,rows:ee,virtualizer:te,treeData:D,selectedPath:_,setSelectedPath:v,searchQuery:y,setSearchQuery:b,changedOnly:x,setChangedOnly:S,treeElementRef:m});',
       'tree workbench context',
     );
 

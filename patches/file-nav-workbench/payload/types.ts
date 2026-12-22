@@ -61,17 +61,11 @@ export interface CodeSourceLike {
 export interface FileManagerTargetLike {
   workspacePath: string;
   workspaceIdentity?: string;
+  workspaceRoot?: string;
   workspaceRemoteSessionId?: string;
   workspaceName?: string;
   revealPath?: string;
   temporaryExternalDirectory?: boolean;
-}
-
-export interface DirectoryPanelHandle {
-  resize?: (size: number | string) => void;
-  getSize?: () => { asPercentage: number };
-  collapse?: () => void;
-  expand?: () => void;
 }
 
 export interface IntlLike {
@@ -87,10 +81,7 @@ export interface PanelArgs {
   compact: boolean;
   showNavigation: boolean;
   canNavigate: boolean;
-  layoutEpoch: number;
   containerRef: { current: HTMLElement | null };
-  directoryPanelRef: { current: DirectoryPanelHandle | null };
-  previewPanelRef: { current: DirectoryPanelHandle | null };
   setCompactOverride: (value: boolean | null) => void;
   intl?: IntlLike | null;
 }
@@ -118,9 +109,11 @@ export interface TreeContextArgs {
   setSearchQuery: (value: string) => void;
   changedOnly: boolean;
   setChangedOnly: (value: boolean) => void;
+  treeElementRef?: { current: HTMLElement | null };
 }
 
 export interface TreeController {
   reveal: (path: string, options?: { directory?: boolean }) => Promise<boolean>;
   collapseAll: () => void;
+  treeElement: () => HTMLElement | null;
 }

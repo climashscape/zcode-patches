@@ -21,24 +21,26 @@ real(`${ID} unit on the installed client`, () => {
     const renderer = build.entries.get(rendererEntry!.path)!;
     const css = build.entries.get(cssEntry!.path)!;
 
-    // Twelve anchor edits plus the begin/end markers of the appended payload.
-    expect(renderer.split(`zcode-patches:${ID}`).length - 1).toBe(14);
+    // Nine anchor edits plus the begin/end markers of the appended payload.
+    expect(renderer.split(`zcode-patches:${ID}`).length - 1).toBe(11);
     expect(css.split(`zcode-patches:${ID}`).length - 1).toBe(2);
 
     expect(renderer).toContain('__zpFN=globalThis.__zcodePatchesFileNavWb?.usePanel(');
     expect(renderer).toContain('__zpFN?.headerNav??null');
     expect(renderer).toContain('__zpFN?.tabBar??null');
     expect(renderer).toContain('__zpFN?.statusBar??null,__zpFN?.overlay??null');
-    expect(renderer).toContain('__zpFN?.onDirectoryResize?.()');
+    expect(renderer).toContain('defaultSize:`160px`');
     expect(renderer).toContain('useTreeContext({workspacePath:e,workspaceIdentity:n');
+    expect(renderer).toContain('treeElementRef:m});');
     expect(renderer).toContain('registerWorkspaceService(t?.trim()||e,i)');
     expect(renderer).toContain('previewDefaultWrap?.(!!a)');
     expect(renderer).toContain('previewSettings?.(__zpRawSettings,!!a)??__zpRawSettings');
     expect(renderer).toContain('showLineNumbers:n.showLineNumbers');
     expect(renderer).not.toContain('forceLineNumbers');
-    expect(renderer).toContain('directoryDefaultSize??`192px`');
-    expect(renderer).toContain('conversationColumnDefaultSize??`52%`');
-    expect(renderer).toContain('sidePaneDefaultSize??`45%`');
+    expect(renderer).not.toContain('onDirectoryResize');
+    expect(renderer).not.toContain('directoryDefaultSize');
+    expect(renderer).not.toContain('conversationColumnDefaultSize');
+    expect(renderer).not.toContain('sidePaneDefaultSize');
     expect(renderer).not.toContain('expandedSet');
     expect(renderer).not.toContain('saveExpanded');
     expect(renderer).not.toContain('restoreExpanded');

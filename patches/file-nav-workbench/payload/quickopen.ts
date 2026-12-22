@@ -1,4 +1,4 @@
-import { filterFileEntries, pathLeaf, relativePathOf } from '../lib/model.js';
+import { filterFileEntries } from '../lib/model.js';
 import type { WorkbenchStrings } from '../lib/strings.js';
 import type { Element, FilterBackend, HostReact, WorkbenchHost, WorkspaceFileEntry } from './types.js';
 
@@ -11,7 +11,6 @@ export interface QuickOpenProps {
   strings: WorkbenchStrings;
   workspaceKey: string;
   workspacePath: string;
-  recentPaths: readonly string[];
   limit: number;
   cacheRef: { current: QuickOpenCacheEntry | null };
   getService: (workspaceKey: string) => unknown;
@@ -149,20 +148,12 @@ export function createQuickOpenModal(
     }, [loaded, query, props.limit]);
 
     const trimmedQuery = query.trim();
-    const recentItems: QuickItem[] =
-      trimmedQuery.length === 0
-        ? props.recentPaths.map((path) => ({
-            path,
-            name: pathLeaf(path),
-            relativePath: relativePathOf(props.workspacePath, path) ?? path,
-          }))
-        : [];
     const allItems: QuickItem[] = results.map((entry) => ({
       path: entry.path,
       name: entry.name,
       relativePath: entry.relativePath,
     }));
-    const flatItems = [...recentItems, ...allItems];
+    const flatItems = allItems;
 
     React.useEffect(() => {
       setSelected((current) => {
@@ -238,83 +229,37 @@ export function createQuickOpenModal(
       );
 
     const sectionChildren: Element[] = [];
-    if (trimmedQuery.length === 0) {
-      if (recentItems.length > 0) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-section-label': 'true',
-            children: strings.recent,
-          }),
-        );
-        recentItems.forEach((item, index) => {
-          sectionChildren.push(renderItem(item, index, 'recent'));
-        });
-      }
+    sectionChildren.push(
+      create('div', {
+        'data-zp-fnb-section-label': 'true',
+        children: strings.allFiles,
+      }),
+    );
+    if (loadingIndex && !loaded) {
       sectionChildren.push(
         create('div', {
-          'data-zp-fnb-section-label': 'true',
-          children: strings.allFiles,
+          'data-zp-fnb-quickopen-empty': 'true',
+          children: strings.loadingFiles,
         }),
       );
-      if (loadingIndex && !loaded) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: strings.loadingFiles,
-          }),
-        );
-      } else if (error) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: `${strings.loadFailed}: ${error}`,
-          }),
-        );
-      } else if (allItems.length === 0) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: strings.noFiles,
-          }),
-        );
-      } else {
-        allItems.forEach((item, index) => {
-          sectionChildren.push(renderItem(item, recentItems.length + index, 'all'));
-        });
-      }
+    } else if (error) {
+      sectionChildren.push(
+        create('div', {
+          'data-zp-fnb-quickopen-empty': 'true',
+          children: `${strings.loadFailed}: ${error}`,
+        }),
+      );
+    } else if (allItems.length === 0) {
+      sectionChildren.push(
+        create('div', {
+          'data-zp-fnb-quickopen-empty': 'true',
+          children: strings.noFiles,
+        }),
+      );
     } else {
-      sectionChildren.push(
-        create('div', {
-          'data-zp-fnb-section-label': 'true',
-          children: strings.allFiles,
-        }),
-      );
-      if (loadingIndex && !loaded) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: strings.loadingFiles,
-          }),
-        );
-      } else if (error) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: `${strings.loadFailed}: ${error}`,
-          }),
-        );
-      } else if (allItems.length === 0) {
-        sectionChildren.push(
-          create('div', {
-            'data-zp-fnb-quickopen-empty': 'true',
-            children: strings.noFiles,
-          }),
-        );
-      } else {
-        allItems.forEach((item, index) => {
-          sectionChildren.push(renderItem(item, index, 'query'));
-        });
-      }
+      allItems.forEach((item, index) => {
+        sectionChildren.push(renderItem(item, index, trimmedQuery.length === 0 ? 'all' : 'query'));
+      });
     }
 
     return create('div', {
