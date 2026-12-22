@@ -49,6 +49,7 @@ function mount(
     abs?: string;
     cwd?: string;
     runtime?: Runtime;
+    gitScope?: unknown;
   },
 ): { type: unknown; props: Record<string, unknown> } {
   const source = patched.slice(patched.indexOf('function Pane('), patched.indexOf('const a=1;'));
@@ -83,11 +84,37 @@ function mount(
     wE: () => null,
     ARGS: args,
     __zcodePatches: input.runtime,
+    __zcodePatchesGitScope: input.gitScope,
   }) as { type: unknown; props: Record<string, unknown> };
 }
 
 const on: Runtime = { flags: { [ID]: true }, values: {} };
 const off: Runtime = { flags: { [ID]: false }, values: {} };
+
+/** Stand-in for the git-session-scope load-time API, matching its target rewrite rules. */
+function focusedScope(repo: string | null, session = 'session-1') {
+  const fileTreeRoot = (workspacePath: string, sessionId: string | null | undefined): string | null =>
+    sessionId === session && workspacePath === '/workspace/default' ? repo : null;
+  const applyFileTreeRoot = (
+    target: unknown,
+    workspacePath: string,
+    sessionId: string | null | undefined,
+  ): unknown => {
+    if (!target || typeof target !== 'object') return target;
+    const record = target as Record<string, unknown>;
+    const root = fileTreeRoot(workspacePath, sessionId);
+    if (!root || record.workspacePath !== workspacePath) return target;
+    return {
+      ...record,
+      workspacePath: root,
+      workspaceRoot:
+        typeof record.workspaceRoot === 'string' && record.workspaceRoot.trim()
+          ? record.workspaceRoot
+          : workspacePath,
+    };
+  };
+  return { fileTreeRoot, applyFileTreeRoot };
+}
 
 const codeViewer = (workspacePath?: string) => ({
   type: 'code-viewer',
@@ -107,11 +134,22 @@ describe(`${ID} unit build`, () => {
     expect(manifest.units.map((unit) => unit.id)).toEqual(['runtime', ID]);
     expect(manifest.units.find((unit) => unit.id === ID)!.markers[RENDERER_JS]).toBe(1);
     const js = files.get(RENDERER_JS)!;
+    const flag = 'globalThis.__zcodePatches?.flags?.["worktree-file-tree"]===true';
     expect(js).toContain(
-      'workspacePath:(globalThis.__zcodePatches?.flags?.["worktree-file-tree"]===true?u:void 0)' +
-        '??a.source.workspacePath??l,',
+      `workspacePath:(${flag}&&u&&u!==l?u:void 0)` +
+        '??globalThis.__zcodePatchesGitScope?.fileTreeRoot?.(l,p)' +
+        `??(${flag}?u:void 0)??a.source.workspacePath??l,` +
+        'workspaceRoot:a.source.workspacePath??l,',
     );
-    expect(js).toContain('?{...a.target,workspacePath:u}:a.target');
+    expect(js).toContain(
+      `target:a.type===\`file-manager\`?(${flag}&&u&&u!==l&&a.target?.workspacePath===l` +
+        '?{...a.target,workspacePath:u,workspaceRoot:a.target?.workspaceRoot??l}:' +
+        '(globalThis.__zcodePatchesGitScope?.applyFileTreeRoot?.(a.target,l,p)??a.target))',
+    );
+    expect(js).toContain(
+      `workspacePath:(${flag}&&u&&u!==l?u:void 0)` +
+        '??globalThis.__zcodePatchesGitScope?.fileTreeRoot?.(l,p)??u??l,',
+    );
     expect(js.split(`zcode-patches:${ID}`).length - 1).toBe(1);
   });
 
@@ -206,5 +244,115 @@ describe(`${ID} patched side pane`, () => {
       runtime: off,
     });
     expect(offElement.props.target).toMatchObject({ workspacePath: '/workspace/default' });
+  });
+
+  it('focuses the file tree on the session repository when the scope resolves one', async () => {
+    const { files } = await build();
+    const scope = focusedScope('/workspace/default/repos/alpha');
+    const tab = {
+      type: 'file-manager',
+      id: 'tab-2',
+      source: {},
+      target: { workspacePath: '/workspace/default', workspaceIdentity: 'identity-a' },
+    };
+    const element = mount(files.get(RENDERER_JS)!, { tab, runtime: on, gitScope: scope });
+    expect(element.props.target).toMatchObject({
+      workspacePath: '/workspace/default/repos/alpha',
+      workspaceRoot: '/workspace/default',
+      workspaceIdentity: 'identity-a',
+    });
+    expect(element.props.workspacePath).toBe('/workspace/default/repos/alpha');
+
+    const viewer = mount(files.get(RENDERER_JS)!, { tab: codeViewer(), runtime: on, gitScope: scope });
+    expect(viewer.props.target).toMatchObject({
+      workspacePath: '/workspace/default/repos/alpha',
+      workspaceRoot: '/workspace/default',
+    });
+    expect(viewer.props.workspacePath).toBe('/workspace/default/repos/alpha');
+
+    const viewerWithRoot = mount(files.get(RENDERER_JS)!, {
+      tab: codeViewer('/workspace/default'),
+      runtime: on,
+      gitScope: scope,
+    });
+    expect(viewerWithRoot.props.target).toMatchObject({
+      workspacePath: '/workspace/default/repos/alpha',
+    });
+  });
+
+  it('keeps explicit targets, unrelated sessions and the worktree cwd ahead of the focused repo', async () => {
+    const { files } = await build();
+    const scope = focusedScope('/workspace/default/repos/alpha');
+    const explicit = {
+      type: 'file-manager',
+      id: 'tab-3',
+      source: {},
+      target: { workspacePath: '/workspace/default/repos/beta' },
+    };
+    const explicitElement = mount(files.get(RENDERER_JS)!, {
+      tab: explicit,
+      runtime: on,
+      gitScope: scope,
+    });
+    expect(explicitElement.props.target).toMatchObject({
+      workspacePath: '/workspace/default/repos/beta',
+    });
+
+    const otherSession = mount(files.get(RENDERER_JS)!, {
+      tab: {
+        type: 'file-manager',
+        id: 'tab-4',
+        source: {},
+        target: { workspacePath: '/workspace/default' },
+      },
+      runtime: on,
+      gitScope: focusedScope('/workspace/default/repos/alpha', 'session-other'),
+    });
+    expect(otherSession.props.target).toMatchObject({ workspacePath: '/workspace/default' });
+
+    const worktree = mount(files.get(RENDERER_JS)!, {
+      tab: {
+        type: 'file-manager',
+        id: 'tab-5',
+        source: {},
+        target: { workspacePath: '/workspace/default' },
+      },
+      cwd: '/workspace/worktrees/3107/repo',
+      runtime: on,
+      gitScope: scope,
+    });
+    expect(worktree.props.target).toMatchObject({
+      workspacePath: '/workspace/worktrees/3107/repo',
+      workspaceRoot: '/workspace/default',
+    });
+    expect(worktree.props.workspacePath).toBe('/workspace/worktrees/3107/repo');
+
+    // A normal task reports its workspace as cwd; it must not shadow the focused repository.
+    const sameRootCwd = mount(files.get(RENDERER_JS)!, {
+      tab: {
+        type: 'file-manager',
+        id: 'tab-5b',
+        source: {},
+        target: { workspacePath: '/workspace/default' },
+      },
+      cwd: '/workspace/default',
+      runtime: on,
+      gitScope: scope,
+    });
+    expect(sameRootCwd.props.target).toMatchObject({
+      workspacePath: '/workspace/default/repos/alpha',
+    });
+    expect(sameRootCwd.props.workspacePath).toBe('/workspace/default/repos/alpha');
+
+    const withoutScope = mount(files.get(RENDERER_JS)!, {
+      tab: {
+        type: 'file-manager',
+        id: 'tab-6',
+        source: {},
+        target: { workspacePath: '/workspace/default' },
+      },
+      runtime: on,
+    });
+    expect(withoutScope.props.target).toMatchObject({ workspacePath: '/workspace/default' });
   });
 });
