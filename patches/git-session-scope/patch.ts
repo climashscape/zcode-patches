@@ -61,6 +61,14 @@ export const gitSessionScope: PatchUnit = {
       'store',
     );
 
+    // 0. Side pane: re-render file-manager roots when the session repository binding changes.
+    const sidePane = locateOne(text, /mobileStacked:[\w$]+=!1\}\)\{/, 'side pane component body');
+    const sidePaneHook =
+      `let __zpSideState=(0,${react}.useState)(0);` +
+      `(0,${react}.useEffect)(()=>globalThis.__zcodePatchesGitScope?.subscribe?.(` +
+      `()=>__zpSideState[1]((value)=>value+1))??void 0,[]);`;
+    ctx.replace(entry, sidePane, `${sidePane.text}${sidePaneHook}`, 'side pane scope subscription');
+
     // 1. useGitRepository: re-run refresh whenever the session binding or discovery changes.
     replaceLiteral(
       ctx,

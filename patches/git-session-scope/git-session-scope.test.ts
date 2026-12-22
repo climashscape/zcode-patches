@@ -195,6 +195,62 @@ describe('GitScopeRuntime session bindings', () => {
     expect(runtime.isWorktreeTask('sess4')).toBe(true);
   });
 
+  it('roots the file tree at the focused nested repository and rewrites workspace targets', async () => {
+    const { runtime, state, setEnabled } = createRuntime();
+    await runtime.ensureDiscovery('/ws');
+    runtime.observeFrame(
+      toolCallFrame('conversation/sess2', {
+        toolCallId: 'w-tree',
+        toolName: 'Write',
+        status: 'success',
+        input: { file_path: 'repos/alpha/src/a.ts' },
+      }),
+    );
+    expect(runtime.fileTreeRoot('/ws', 'sess2')).toBe('/ws/repos/alpha');
+    expect(runtime.fileTreeRoot('/ws', 'sess4')).toBeNull();
+    expect(runtime.fileTreeRoot('/ws/repos/beta', 'sess2')).toBeNull();
+    expect(runtime.fileTreeRoot('/ws', '')).toBeNull();
+
+    const target = {
+      workspacePath: '/ws',
+      workspaceIdentity: 'identity-a',
+      revealPath: '/ws/repos/alpha/src/a.ts',
+    };
+    expect(runtime.applyFileTreeRoot(target, '/ws', 'sess2')).toEqual({
+      ...target,
+      workspacePath: '/ws/repos/alpha',
+      workspaceRoot: '/ws',
+    });
+    expect(runtime.applyFileTreeRoot({ workspacePath: '/ws/repos/beta' }, '/ws', 'sess2')).toEqual({
+      workspacePath: '/ws/repos/beta',
+    });
+    expect(runtime.applyFileTreeRoot(target, '/ws', 'sess4')).toBe(target);
+
+    runtime.setDraftRepo('/ws', undefined, '/ws/repos/beta');
+    expect(runtime.fileTreeRoot('/ws', null)).toBe('/ws/repos/beta');
+    expect(runtime.applyFileTreeRoot(target, '/ws', null)).toEqual({
+      ...target,
+      workspacePath: '/ws/repos/beta',
+      workspaceRoot: '/ws',
+    });
+
+    const rooted = { ...target, workspaceRoot: '/ws' };
+    expect(runtime.applyFileTreeRoot(rooted, '/ws', 'sess2')).toEqual({
+      ...rooted,
+      workspacePath: '/ws/repos/alpha',
+    });
+
+    state.workspaces!['/ws']!.activeTaskId = 'sess2';
+    state.workspaces!['/ws']!.taskListCache = [
+      { taskId: 'sess2', workspacePath: '/ws', worktreeRoot: '/ws/.worktrees/abc/sess2' },
+    ];
+    expect(runtime.fileTreeRoot('/ws', 'sess2')).toBeNull();
+
+    setEnabled(false);
+    expect(runtime.fileTreeRoot('/ws', 'sess2')).toBeNull();
+    expect(runtime.applyFileTreeRoot(target, '/ws', 'sess2')).toBe(target);
+  });
+
   it('notifies subscribers when the active task changes, ignoring repeats', () => {
     const { runtime } = createRuntime();
     let calls = 0;

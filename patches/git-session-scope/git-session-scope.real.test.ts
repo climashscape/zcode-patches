@@ -15,6 +15,8 @@ real('git-session-scope unit on the installed client', () => {
     expect(renderer).toContain('onDraftSessionStarted');
     expect(renderer).toContain('observeFrame');
     expect(renderer).toContain('sessionSelectorNode');
+    expect(renderer).toContain('fileTreeRoot');
+    expect(renderer).toContain('__zpSideState');
     const services = build.entries.get('/out/renderer/assets/subagentsStore-BmnoGcsg.js')!;
     expect(services).toContain('wrapServices');
   }, 180_000);

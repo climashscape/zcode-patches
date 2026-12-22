@@ -19,6 +19,8 @@ interface GitScopeGlobalApi {
     identity: string | undefined,
     sessionId: string | null,
   ): string | null;
+  fileTreeRoot(workspacePath: string, sessionId?: string | null): string | null;
+  applyFileTreeRoot(target: unknown, workspacePath: string, sessionId?: string | null): unknown;
   onDraftSessionStarted(workspacePath: string, identity: string | undefined, sessionId: string): void;
   getRevision(): number;
 }
@@ -80,6 +82,12 @@ export default function install(host: GitScopeHost, _data: unknown): void {
     },
     repoForSession(workspacePath, identity, sessionId) {
       return runtime.repoForSession(workspacePath, identity, sessionId);
+    },
+    fileTreeRoot(workspacePath, sessionId) {
+      return runtime.fileTreeRoot(normalizePath(workspacePath), sessionId);
+    },
+    applyFileTreeRoot(target, workspacePath, sessionId) {
+      return runtime.applyFileTreeRoot(target, normalizePath(workspacePath), sessionId);
     },
     onDraftSessionStarted(workspacePath, identity, sessionId) {
       runtime.onDraftSessionStarted(normalizePath(workspacePath), identity, sessionId);

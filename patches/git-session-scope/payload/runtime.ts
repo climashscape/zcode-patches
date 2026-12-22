@@ -487,6 +487,38 @@ export class GitScopeRuntime {
     return ws && isStrictlyInside(ws, effective) ? effective : null;
   }
 
+  /** Root the file tree at the nested repository the session has focused, if any. */
+  fileTreeRoot(workspacePath: string, sessionId?: string | null): string | null {
+    if (!this.isEnabled()) return null;
+    const ws = normalizePath(workspacePath);
+    if (!ws) return null;
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    let repo: string | null;
+    if (sid) {
+      if (this.isWorktreeTask(sid)) return null;
+      repo = this.effectiveRepo(sid);
+    } else {
+      repo = this.resolveContainerRepo(ws);
+    }
+    return repo && isStrictlyInside(ws, repo) ? repo : null;
+  }
+
+  /** Re-root a tab target created for the container workspace at the focused repository. */
+  applyFileTreeRoot(target: unknown, workspacePath: string, sessionId?: string | null): unknown {
+    if (!target || typeof target !== 'object' || !this.isEnabled()) return target;
+    const ws = normalizePath(workspacePath);
+    if (!ws) return target;
+    const record = target as Record<string, unknown>;
+    if (typeof record.workspacePath !== 'string' || normalizePath(record.workspacePath) !== ws) {
+      return target;
+    }
+    const repo = this.fileTreeRoot(ws, sessionId);
+    if (!repo) return target;
+    const workspaceRoot =
+      typeof record.workspaceRoot === 'string' && record.workspaceRoot.trim() ? record.workspaceRoot : ws;
+    return { ...record, workspacePath: repo, workspaceRoot };
+  }
+
   onDraftSessionStarted(workspacePath: string, identity: string | undefined, sessionId: string): void {
     if (!sessionId) return;
     const ws = normalizePath(workspacePath);
