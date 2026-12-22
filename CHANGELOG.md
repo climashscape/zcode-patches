@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- The `file-nav-workbench` directory tree keeps its pixel width when the side pane width changes; only the preview pane absorbs the difference instead of the tree scaling proportionally.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

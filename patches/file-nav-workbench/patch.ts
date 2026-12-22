@@ -153,7 +153,14 @@ export const fileNavWorkbench: PatchUnit = {
       'preview settings',
     );
 
-    replaceLiteral(ctx, entry, text, 'defaultSize:`192px`', 'defaultSize:`160px`', 'directory default width');
+    replaceLiteral(
+      ctx,
+      entry,
+      text,
+      'defaultSize:`192px`',
+      'defaultSize:`160px`,groupResizeBehavior:`preserve-pixel-size`',
+      'directory default width and resize behavior',
+    );
 
     replaceLiteral(
       ctx,

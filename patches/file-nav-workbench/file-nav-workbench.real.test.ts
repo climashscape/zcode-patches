@@ -29,7 +29,7 @@ real(`${ID} unit on the installed client`, () => {
     expect(renderer).toContain('__zpFN?.headerNav??null');
     expect(renderer).toContain('__zpFN?.tabBar??null');
     expect(renderer).toContain('__zpFN?.statusBar??null,__zpFN?.overlay??null');
-    expect(renderer).toContain('defaultSize:`160px`');
+    expect(renderer).toContain('defaultSize:`160px`,groupResizeBehavior:`preserve-pixel-size`');
     expect(renderer).toContain('useTreeContext({workspacePath:e,workspaceIdentity:n');
     expect(renderer).toContain('treeElementRef:m});');
     expect(renderer).toContain('registerWorkspaceService(t?.trim()||e,i)');

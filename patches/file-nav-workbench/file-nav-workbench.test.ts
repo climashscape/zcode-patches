@@ -95,7 +95,7 @@ describe(`${ID} unit build`, () => {
     expect(js).toContain('previewSettings?.(__zpRawSettings,!!a)??__zpRawSettings');
     expect(js).toContain('showLineNumbers:n.showLineNumbers');
     expect(js).not.toContain('forceLineNumbers');
-    expect(js).toContain('defaultSize:`160px`');
+    expect(js).toContain('defaultSize:`160px`,groupResizeBehavior:`preserve-pixel-size`');
     expect(js).not.toContain('onDirectoryResize');
     expect(js).not.toContain('directoryDefaultSize');
     expect(js).not.toContain('conversationColumnDefaultSize');

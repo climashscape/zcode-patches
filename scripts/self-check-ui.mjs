@@ -748,6 +748,46 @@ try {
       fail('directory tree default width', `${directoryWidth}`);
     }
     pass('directory tree defaults to host minimum width', `${directoryWidth.toFixed(1)}px`);
+    const sidePaneBefore = await cdp.evaluate(`(() => {
+      const directory = document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]');
+      const pane = document.querySelector('[data-file-manager-pane]');
+      const separator = document.querySelector('[data-workspace-side-pane-resize-handle]');
+      if (!directory || !pane || !separator) return null;
+      const result = {
+        directory: directory.getBoundingClientRect().width,
+        pane: pane.getBoundingClientRect().width,
+      };
+      separator.focus();
+      for (let index = 0; index < 3; index += 1) {
+        separator.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+        );
+      }
+      return result;
+    })()`);
+    if (!sidePaneBefore) fail('side pane resize handle', 'missing file manager pane or side pane separator');
+    await sleep(300);
+    const sidePaneAfter = await cdp.evaluate(`(() => {
+      const directory = document.querySelector('[data-file-manager-pane] [data-panel][id="directory"]');
+      const pane = document.querySelector('[data-file-manager-pane]');
+      return {
+        directory: directory?.getBoundingClientRect().width ?? 0,
+        pane: pane?.getBoundingClientRect().width ?? 0,
+      };
+    })()`);
+    if (Math.abs(sidePaneAfter.pane - sidePaneBefore.pane) < 8) {
+      fail('side pane resizes', `${sidePaneBefore.pane} -> ${sidePaneAfter.pane}`);
+    }
+    if (Math.abs(sidePaneAfter.directory - sidePaneBefore.directory) > 2) {
+      fail(
+        'directory width stays fixed when the side pane resizes',
+        `tree ${sidePaneBefore.directory.toFixed(1)} -> ${sidePaneAfter.directory.toFixed(1)}, pane ${sidePaneBefore.pane.toFixed(1)} -> ${sidePaneAfter.pane.toFixed(1)}`,
+      );
+    }
+    pass(
+      'directory width stays fixed when the side pane resizes',
+      `tree ${sidePaneBefore.directory.toFixed(1)}px, pane ${sidePaneBefore.pane.toFixed(1)} -> ${sidePaneAfter.pane.toFixed(1)}px`,
+    );
     await cdp.evaluate(`(() => {
       const separator = document.querySelector('[data-file-manager-pane] [role="separator"]');
       separator?.focus();
