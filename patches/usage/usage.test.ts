@@ -433,6 +433,29 @@ describe('usage main payload', () => {
     }
   });
 
+  it('re-injects session cookies on every refresh even when the cookie text is unchanged', async () => {
+    boot(BASE_VALUES, SECRETS);
+    const fake = fakeElectron(responses());
+    const controller = mainPayload(mainHost(fake.electron), { clientVersion: '4.2.0' });
+    await controller.refresh();
+    const firstRefreshCookies = fake.cookies.length;
+    expect(firstRefreshCookies).toBe(3);
+    await controller.refresh();
+    controller.stop();
+
+    expect(fake.cookies).toHaveLength(firstRefreshCookies * 2);
+    expect(fake.cookies.map((cookie) => cookie.name).sort()).toEqual(
+      [
+        '__Host-console_session',
+        '__Secure-commandcode_prod_.session_token',
+        'auth',
+        '__Host-console_session',
+        '__Secure-commandcode_prod_.session_token',
+        'auth',
+      ].sort(),
+    );
+  });
+
   it('does not request unconfigured or switched-off channels', async () => {
     boot({ ...BASE_VALUES, 'usage.channel.local': false }, {});
     const fake = fakeElectron(responses());

@@ -229,6 +229,9 @@ export default (host: UsageMainHost, data: UsageMainData): UsageMainController =
     const auto = await resolveAutoCredentials(host);
     if (stopped) return;
     const settings = readSettings(auto);
+    // Electron's network service can restart and drop in-memory session cookies.
+    // Re-arm every channel each refresh so stale armed state cannot suppress injection.
+    armed.clear();
     const selected = CHANNEL_IDS.filter((id) => settings.enabled[id]);
     for (const id of [...lastGood.keys()]) {
       if (!selected.includes(id)) lastGood.delete(id);
