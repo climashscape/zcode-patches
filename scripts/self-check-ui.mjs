@@ -248,14 +248,32 @@ try {
   );
   writeFileSync(join(workspace, 'src', 'a.ts'), 'export const alpha = 1;\nexport const label = "a";\n');
   writeFileSync(join(workspace, 'src', 'b.ts'), 'export const beta = 2;\n');
-  writeFileSync(join(workspace, 'docs', 'c.md'), '# C\n\nSelf-check document.\n');
+  const sourceNote = join(workspace, 'docs', 'c.md');
+  writeFileSync(sourceNote, '# C\n\nSelf-check document.\n');
+  const studyDir = join(dir, 'data', 'study-memory');
+  mkdirSync(studyDir, { recursive: true });
+  const studyEntry = {
+    id: 'self-check-1',
+    source: sourceNote,
+    question: '这份自检文档说明了什么？',
+    answer: '它只说明这是一次自检。',
+    status: 'open',
+    created: '2026-12-23T00:00:00.000Z',
+    updated: '2026-12-23T00:00:00.000Z',
+    anchor: { quote: 'Self-check document.', heading: 'C', lines: [3, 3] },
+  };
+  writeFileSync(
+    join(studyDir, 'study-memory.md'),
+    `# 研读记忆\n\n<!-- study-memory:entry:v1 ${JSON.stringify(studyEntry)} -->\n`,
+    'utf8',
+  );
   writeFileSync(
     settingsPath(dir),
     JSON.stringify(
       {
         version: 1,
-        units: { 'file-nav-workbench': true },
-        values: {},
+        units: { 'file-nav-workbench': true, 'study-memory': true },
+        values: { 'study-memory.directory': studyDir },
       },
       null,
       2,
@@ -592,6 +610,27 @@ try {
       fail('preview tab stays temporary', JSON.stringify(pinned));
     }
     pass('Quick Open previews and pins files', JSON.stringify(pinned));
+
+    const studyMemory = await waitFor('study memory preview block', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const blocks = [...document.querySelectorAll('[data-zp-study-memory]')];
+        const block = blocks.find((el) => (el.getAttribute('data-zp-study-state') || '') === 'ready');
+        if (!block) return null;
+        return {
+          text: block.textContent || '',
+          open: Boolean(block.querySelector('.zp-study-status.is-open')),
+        };
+      })()`),
+    );
+    if (
+      !studyMemory.text.includes('这份自检文档说明了什么') ||
+      !studyMemory.text.includes('它只说明这是一次自检') ||
+      !studyMemory.text.includes('未解决') ||
+      !studyMemory.open
+    ) {
+      fail('study memory preview block content', JSON.stringify(studyMemory));
+    }
+    pass('study memory preview block', studyMemory.text.slice(0, 120));
 
     const headerActions = await cdp.evaluate(`(() => {
       const actions = document.querySelector('[data-zp-fnb-header-actions]');
