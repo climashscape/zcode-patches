@@ -27,3 +27,7 @@ coverage/
 
 # Local tool runtime state
 .mimosa/
+
+# Native build output (CI compiles ax_native.node into dist/)
+patches/linux-cua/native/*.node
+patches/linux-cua/native/*.tmp

@@ -28,6 +28,7 @@ import { worktreeContext } from './worktree-context/patch.js';
 import { worktreeFileTree } from './worktree-file-tree/patch.js';
 import { worktreeNestedRepo } from './worktree-nested-repo/patch.js';
 import { studyMemory } from './study-memory/patch.js';
+import { linuxCua } from './linux-cua/patch.js';
 
 /**
  * The patch queue. The order here is the order tail appends land in, so a unit
@@ -66,4 +67,5 @@ export const QUEUE: PatchUnit[] = [
   cliPrompt,
   worktreeFileTree,
   studyMemory,
+  linuxCua,
 ];
