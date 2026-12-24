@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- New experimental `study-memory` unit: selected-text questions are saved to a user-owned Markdown ledger with source, heading, quote and line anchors; the same source selection or file read recalls earlier answers and study progress, follow-up questions continue in the same source, “continue last time” resumes the latest source in a fresh session, the preview pane lists old Q&A inline, and an optional Socratic state machine advances ask → attempt → close and resolves open questions when it closes.
+
 ### Fixed
 
 - The `file-nav-workbench` directory tree keeps its pixel width when the side pane width changes; only the preview pane absorbs the difference instead of the tree scaling proportionally.
