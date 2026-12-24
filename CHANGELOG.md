@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- New experimental `steer-rewind-cut` CLI unit: editing a guide steer message inside a running turn now cuts the live conversation projection at the edited message row instead of the turn header, keeping the turn's earlier prompts, answers and tool work visible; persisted branch and cold resume behavior stay unchanged.
 - The `file-nav-workbench` directory tree keeps its pixel width when the side pane width changes; only the preview pane absorbs the difference instead of the tree scaling proportionally.
 
 ## [0.3.0] - 2026-12-22
