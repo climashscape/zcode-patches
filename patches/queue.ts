@@ -28,6 +28,7 @@ import { cliPrompt } from './cli-prompt/patch.js';
 import { worktreeContext } from './worktree-context/patch.js';
 import { worktreeFileTree } from './worktree-file-tree/patch.js';
 import { worktreeNestedRepo } from './worktree-nested-repo/patch.js';
+import { worktreeStartCommit } from './worktree-start-commit/patch.js';
 import { studyMemory } from './study-memory/patch.js';
 import { linuxCua } from './linux-cua/patch.js';
 
@@ -67,6 +68,7 @@ export const QUEUE: PatchUnit[] = [
   worktreeContext,
   cliPrompt,
   worktreeFileTree,
+  worktreeStartCommit,
   studyMemory,
   steerRewindCut,
   linuxCua,
