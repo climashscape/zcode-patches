@@ -607,52 +607,56 @@ bool NearBounds(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh, 
          std::abs(aw - bw) <= tolerance * 2 && std::abs(ah - bh) <= tolerance * 2;
 }
 
+int WindowMatchScore(const FrameInfo& frame, const WindowInfo& window) {
+  int evidence = 0;
+  if (!frame.title.empty() && window.title == frame.title) {
+    evidence += 6;
+  } else if (!frame.title.empty() && !window.title.empty() &&
+             (frame.title.find(window.title) != std::string::npos ||
+              window.title.find(frame.title) != std::string::npos)) {
+    evidence += 2;
+  }
+  bool scaled_match = false;
+  if (frame.width > 8 && frame.height > 8) {
+    BoundsTransform transform;
+    if (ComputeBoundsTransform(frame, window, transform)) {
+      double tolerance_x = std::max(24.0, transform.scale_x * 16.0);
+      double tolerance_y = std::max(24.0, transform.scale_y * 16.0);
+      double expected_x = frame.x * transform.scale_x;
+      double expected_y = frame.y * transform.scale_y;
+      if (std::fabs(transform.wx - expected_x) <= tolerance_x &&
+          std::fabs(transform.wy - expected_y) <= tolerance_y) {
+        evidence += 8;
+        scaled_match = true;
+      }
+    }
+  }
+  if (!scaled_match &&
+      NearBounds(frame.x, frame.y, frame.width, frame.height, window.x, window.y,
+                 window.width, window.height, 48)) {
+    evidence += 8;
+  }
+  int cx = frame.x + frame.width / 2;
+  int cy = frame.y + frame.height / 2;
+  if (window.outer_width > 0 && window.outer_height > 0 && frame.width > 0 && frame.height > 0) {
+    double sx = static_cast<double>(window.outer_width) / frame.width;
+    double sy = static_cast<double>(window.outer_height) / frame.height;
+    if (RectContains(window.outer_x, window.outer_y, window.outer_width, window.outer_height,
+                     static_cast<int>(cx * sx), static_cast<int>(cy * sy))) {
+      evidence += 2;
+    }
+  }
+  if (evidence <= 0) return 0;
+  return evidence + (window.active ? 3 : 0) + (window.main ? 1 : 0);
+}
+
 bool ComputeWindowForFrame(const std::vector<WindowInfo>& windows, const FrameInfo& frame,
                            WindowInfo* matched) {
   if (!matched) return false;
   const WindowInfo* best = nullptr;
   int best_score = 0;
   for (const WindowInfo& window : windows) {
-    int score = 0;
-    if (!frame.title.empty() && window.title == frame.title) {
-      score += 6;
-    } else if (!frame.title.empty() && !window.title.empty() &&
-               (frame.title.find(window.title) != std::string::npos ||
-                window.title.find(frame.title) != std::string::npos)) {
-      score += 2;
-    }
-    bool scaled_match = false;
-    if (frame.width > 8 && frame.height > 8) {
-      BoundsTransform transform;
-      if (ComputeBoundsTransform(frame, window, transform)) {
-        double tolerance_x = std::max(24.0, transform.scale_x * 16.0);
-        double tolerance_y = std::max(24.0, transform.scale_y * 16.0);
-        double expected_x = frame.x * transform.scale_x;
-        double expected_y = frame.y * transform.scale_y;
-        if (std::fabs(transform.wx - expected_x) <= tolerance_x &&
-            std::fabs(transform.wy - expected_y) <= tolerance_y) {
-          score += 8;
-          scaled_match = true;
-        }
-      }
-    }
-    if (!scaled_match &&
-        NearBounds(frame.x, frame.y, frame.width, frame.height, window.x, window.y,
-                   window.width, window.height, 48)) {
-      score += 8;
-    }
-    int cx = frame.x + frame.width / 2;
-    int cy = frame.y + frame.height / 2;
-    if (window.outer_width > 0 && window.outer_height > 0 && frame.width > 0 && frame.height > 0) {
-      double sx = static_cast<double>(window.outer_width) / frame.width;
-      double sy = static_cast<double>(window.outer_height) / frame.height;
-      if (RectContains(window.outer_x, window.outer_y, window.outer_width, window.outer_height,
-                       static_cast<int>(cx * sx), static_cast<int>(cy * sy))) {
-        score += 2;
-      }
-    }
-    if (window.active) score += 3;
-    if (window.main) score += 1;
+    int score = WindowMatchScore(frame, window);
     if (score > best_score) {
       best = &window;
       best_score = score;
@@ -866,6 +870,8 @@ napi_value JsCaptureApp(napi_env env, napi_callback_info info) {
   FrameInfo* chosen = nullptr;
   WindowInfo chosen_window;
   bool has_chosen_window = false;
+  bool requested_window_resolved = false;
+  bool requested_missing = false;
   if (!frames.empty()) {
     if (requested_window > 0) {
       const WindowInfo* requested_info = nullptr;
@@ -878,28 +884,20 @@ napi_value JsCaptureApp(napi_env env, napi_callback_info info) {
       if (requested_info) {
         chosen_window = *requested_info;
         has_chosen_window = true;
-        int best_score = -1000;
+        requested_window_resolved = true;
+        int best_score = 0;
         for (FrameInfo& frame : frames) {
-          int score = 0;
-          if (!frame.title.empty() && frame.title == requested_info->title) score += 6;
-          if (NearBounds(frame.x, frame.y, frame.width, frame.height, requested_info->x,
-                         requested_info->y, requested_info->width, requested_info->height, 64)) {
-            score += 10;
-          }
-          int cx = frame.x + frame.width / 2;
-          int cy = frame.y + frame.height / 2;
-          if (RectContains(requested_info->x, requested_info->y, requested_info->width,
-                           requested_info->height, cx, cy)) {
-            score += 4;
-          }
+          int score = WindowMatchScore(frame, *requested_info);
           if (score > best_score) {
             best_score = score;
             chosen = &frame;
           }
         }
+      } else {
+        requested_missing = true;
       }
     }
-    if (!chosen) {
+    if (!chosen && !requested_window_resolved) {
       // Prefer a frame matching the active X11 window; otherwise the largest frame.
       unsigned long active_id = ActiveWindowId();
       if (active_id != 0) {
@@ -1018,7 +1016,7 @@ napi_value JsCaptureApp(napi_env env, napi_callback_info info) {
     chosen->acc = nullptr;
     WalkTree(env, root_acc, static_cast<guint>(pid), window_id, 0, generation, node_count, index,
              max_nodes, max_depth, elements, chosen_transform);
-  } else if (!frames.empty()) {
+  } else if (!chosen && !requested_window_resolved && !frames.empty()) {
     for (FrameInfo& frame : frames) {
       if (!frame.acc) continue;
       AtspiAccessible* root_acc = frame.acc;
@@ -1058,8 +1056,11 @@ napi_value JsCaptureApp(napi_env env, napi_callback_info info) {
   ArrayPush(env, bounds, MakeNumber(env, wh));
   SetProp(env, windowObj, "bounds", bounds);
   SetNumber(env, windowObj, "window_id", static_cast<double>(window_id));
-  SetBool(env, windowObj, "main", true);
+  SetBool(env, windowObj, "main", has_chosen_window ? chosen_window.main : true);
   SetBool(env, windowObj, "focused", window_focused || (has_chosen_window && chosen_window.active));
+  if (requested_missing) {
+    SetBool(env, windowObj, "window_id_fallback", true);
+  }
   SetProp(env, snapshot, "window", windowObj);
   SetProp(env, snapshot, "elements", elements);
   return snapshot;
@@ -1354,6 +1355,10 @@ napi_value JsScrollElement(napi_env env, napi_callback_info info) {
   return MakeAxOutcome(env, false, "action_unsupported");
 }
 
+napi_value JsIsTrusted(napi_env env, napi_callback_info info) { return MakeBool(env, true); }
+
+napi_value JsPromptTrust(napi_env env, napi_callback_info info) { return MakeBool(env, true); }
+
 }  // namespace
 
 void RegisterAtspi(napi_env env, napi_value exports) {
@@ -1365,6 +1370,8 @@ void RegisterAtspi(napi_env env, napi_value exports) {
   };
   add("probeAccessibility", JsProbeAccessibility);
   add("probeAccessibilityStatus", JsProbeAccessibilityStatus);
+  add("isTrusted", JsIsTrusted);
+  add("promptTrust", JsPromptTrust);
   add("listApplications", JsListApplications);
   add("applicationInfo", JsApplicationInfo);
   add("captureApp", JsCaptureApp);

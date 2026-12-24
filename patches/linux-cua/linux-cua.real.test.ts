@@ -37,6 +37,11 @@ real(`${ID} unit on the installed client`, () => {
     expect(cli).toContain('__zcodePatchesLinuxCua');
     expect(cli).toContain('nodeReplEnv');
     expect(cli).toContain('ZCODE_CUA_PERMISSION_BROKER_SOCKET');
+    expect(cli).toContain('ZCODE_CUA_PLUGIN_AUTHORITY');
+    expect(cli).toContain('ZCODE_CUA_NODE_REPL_HOST');
+    expect(cli).toContain('ZCODE_PLUGIN_ID');
+    expect(cli).toContain('nodeReplHostRoot');
+    expect(cli).toContain('linux-clipboard-write-stdio');
     expect(cli).toContain('ax_native-');
     expect(cli).toContain('zcode-patches:linux-cua');
 

@@ -1,9 +1,16 @@
-import { buildNodeReplEnv, type CuaHost, type LinuxCuaData, type NodeReplEnvArgs } from '../lib/runtime.js';
+import {
+  buildNodeReplEnv,
+  prepareNodeReplHost,
+  type CuaHost,
+  type LinuxCuaData,
+  type NodeReplEnvArgs,
+} from '../lib/runtime.js';
 
 declare global {
   var __zcodePatchesLinuxCua:
     | {
         nodeReplEnv?: (args?: NodeReplEnvArgs) => Record<string, string>;
+        nodeReplHostRoot?: (officialRoot: string) => string | undefined;
       }
     | undefined;
 }
@@ -16,5 +23,6 @@ declare global {
 export default function install(host: CuaHost, data: LinuxCuaData): void {
   globalThis.__zcodePatchesLinuxCua = {
     nodeReplEnv: (args?: NodeReplEnvArgs) => buildNodeReplEnv(host, data, args ?? {}),
+    nodeReplHostRoot: (officialRoot: string) => prepareNodeReplHost(host, officialRoot),
   };
 }

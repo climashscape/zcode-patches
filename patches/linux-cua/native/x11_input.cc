@@ -311,14 +311,16 @@ std::vector<WindowInfo> ListXWindowsLocked(int pid) {
   }
   if (!result.empty()) {
     int main_index = -1;
+    long long best_area = -1;
     for (size_t i = 0; i < result.size(); ++i) {
-      if (result[i].active) {
+      if (!result[i].onscreen) continue;
+      long long area = static_cast<long long>(result[i].width) * result[i].height;
+      if (area > best_area) {
+        best_area = area;
         main_index = static_cast<int>(i);
-        break;
       }
     }
     if (main_index < 0) {
-      long long best_area = -1;
       for (size_t i = 0; i < result.size(); ++i) {
         long long area = static_cast<long long>(result[i].width) * result[i].height;
         if (area > best_area) {

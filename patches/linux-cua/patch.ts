@@ -54,6 +54,9 @@ const RENDERER_COMPOSER_HELPER =
 const CLI_NODE_REPL_ENV =
   /env:\{\.\.\.(?<browser>[\w$]+)\?\{ZCODE_PLUGIN_ROOT:\k<browser>\.rootPath\}:\{\},\.\.\.(?<cua>[\w$]+)\?\{ZCODE_CUA_PLUGIN_ROOT:\k<cua>\.rootPath\}:\{\}\}/;
 
+/** CLI `resolveBuiltInNodeReplMcpServers` Gbi call rootPath literal. */
+const CLI_NODE_REPL_HOST_ROOT = /rootPath:(?<root>[\w$]+)\.rootPath,timeoutMs:6e5\}\)/;
+
 function findAddonPath(): string {
   const explicit = process.env.ZCODE_PATCHES_CUA_ADDON?.trim();
   const here = dirname(fileURLToPath(import.meta.url));
@@ -185,6 +188,15 @@ export const linuxCua: PatchUnit = {
       nodeReplEnv,
       `env:{...${browserEnv}?{ZCODE_PLUGIN_ROOT:${browserEnv}.rootPath}:{},...${cuaEnv}?{ZCODE_CUA_PLUGIN_ROOT:${cuaEnv}.rootPath}:{},...globalThis.__zcodePatchesLinuxCua?.nodeReplEnv?.({cuaPlugin:${cuaEnv}?${cuaEnv}.rootPath:void 0})??{}}`,
       'Linux CUA node_repl env',
+    );
+
+    const nodeReplRoot = locateOne(cliText, CLI_NODE_REPL_HOST_ROOT, 'Linux CUA node_repl host root');
+    const rootVar = requireGroup(nodeReplRoot.groups, 'root', 'Linux CUA node_repl host root');
+    ctx.replace(
+      CLI_ENTRY,
+      nodeReplRoot,
+      `rootPath:globalThis.__zcodePatchesLinuxCua?.nodeReplHostRoot?.(${rootVar}.rootPath)??${rootVar}.rootPath,timeoutMs:6e5})`,
+      'Linux CUA node_repl host root',
     );
 
     const addonPath = findAddonPath();

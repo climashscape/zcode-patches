@@ -4,7 +4,16 @@
  * payload host binding and stay testable with a tiny fake filesystem.
  */
 
+import { patchNodeReplHostSource } from './node-repl-host.js';
+
 export const LINUX_CUA_ID = 'linux-cua';
+
+// The CLI launches plugin MCP servers through __zcode-plugin-host, whose startup
+// env sanitizer strips ZCODE_CUA_PERMISSION_BROKER_SOCKET. Only the official
+// captured-credential pair survives: plugin authority + node_repl host marker
+// let the plugin host restore the socket right before loading the server.
+export const CUA_PLUGIN_ID = 'computer-use@zcode-plugins-official';
+export const CUA_NODE_REPL_HOST = '1';
 
 export interface CuaFs {
   existsSync(path: string): boolean;
@@ -321,5 +330,59 @@ export function buildNodeReplEnv(
     ZCODE_CUA_PERMISSION_BROKER_SOCKET: 'in-process',
     ZCODE_CUA_PLUGIN_ROOT: resolved.root,
     ZCODE_CUA_HELPER_ADDON: addon,
+    ZCODE_CUA_PLUGIN_AUTHORITY: globalThis.crypto.randomUUID().replaceAll('-', ''),
+    ZCODE_CUA_NODE_REPL_HOST: CUA_NODE_REPL_HOST,
+    ZCODE_PLUGIN_ID: CUA_PLUGIN_ID,
   };
+}
+
+/**
+ * Materialize a patched copy of the official node-repl-host server bundle so
+ * the CLI can load Linux fixes without touching the plugin cache. Returns
+ * undefined when the unit is off or any anchor is missing, letting the CLI
+ * fall back to the official root.
+ */
+export function prepareNodeReplHost(
+  host: CuaHost,
+  officialRoot: string,
+  env: Record<string, string | undefined> = envRecord(),
+): string | undefined {
+  const { fs, path, os } = host;
+  if (!settingsEnabled(fs, path, os, env)) return undefined;
+  const root = safeAbsolute(officialRoot);
+  if (!root) return undefined;
+  const sourceFile = path.join(root, 'dist', 'mcp', 'server.js');
+  let source: string;
+  try {
+    if (!fs.existsSync(sourceFile)) return undefined;
+    source = fs.readFileSync(sourceFile, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const patched = patchNodeReplHostSource(source);
+  if (!patched) return undefined;
+  const version = path.resolve(root).split('/').pop() ?? 'unknown';
+  const safeVersion = version.replace(/[^A-Za-z0-9._-]/gu, '_') || 'unknown';
+  const patchedBytes = Buffer.byteLength(patched, 'utf8');
+  const cacheRoot = path.join(
+    resolveCacheDir(path, os, env),
+    'linux-cua',
+    `node-repl-host-${safeVersion}-${Buffer.byteLength(source, 'utf8')}`,
+  );
+  const target = path.join(cacheRoot, 'dist', 'mcp', 'server.js');
+  try {
+    if (fs.existsSync(target)) {
+      const stats = fs.statSync(target);
+      if (stats.isFile() && stats.size === patchedBytes) return cacheRoot;
+    }
+  } catch {
+    // Fall through and rewrite the cached server.
+  }
+  try {
+    ensurePrivateDir(fs, path.dirname(target));
+    writeAtomic(fs, target, Buffer.from(patched, 'utf8'), FILE_MODE);
+  } catch {
+    return undefined;
+  }
+  return cacheRoot;
 }

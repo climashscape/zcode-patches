@@ -9,11 +9,13 @@ import {
   buildNodeReplEnv,
   cachePluginSdk,
   LINUX_CUA_ID,
+  prepareNodeReplHost,
   resolvePluginRoot,
   type CuaHost,
   type CuaOs,
   type LinuxCuaData,
 } from './lib/runtime.js';
+import { NODE_REPL_HOST_PATCHES, patchNodeReplHostSource } from './lib/node-repl-host.js';
 import { linuxCua } from './patch.js';
 
 const tempDirs: string[] = [];
@@ -113,6 +115,9 @@ describe('linux-cua CLI runtime', () => {
     const data = addonData('fake-native-addon-bytes');
     const result = buildNodeReplEnv(hostFor(root), data, { cuaPlugin: path.join(root, 'missing') }, env);
     expect(result.ZCODE_CUA_PERMISSION_BROKER_SOCKET).toBe('in-process');
+    expect(result.ZCODE_CUA_PLUGIN_AUTHORITY).toMatch(/^[0-9a-f]{32}$/u);
+    expect(result.ZCODE_CUA_NODE_REPL_HOST).toBe('1');
+    expect(result.ZCODE_PLUGIN_ID).toBe('computer-use@zcode-plugins-official');
     expect(result.ZCODE_CUA_PLUGIN_ROOT).toBe(
       path.join(
         root,
@@ -186,5 +191,52 @@ describe('linux-cua CLI runtime', () => {
     expect(fs.existsSync(path.join(root, 'cache', 'linux-cua', 'plugin', 'docs', 'computer-use.md'))).toBe(
       false,
     );
+  });
+});
+
+describe('linux-cua node-repl-host runtime patch', () => {
+  const sourceFixture = (): string => NODE_REPL_HOST_PATCHES.map((patch) => patch.find).join('\n');
+
+  it('patches every anchor exactly once and rejects missing or duplicate anchors', () => {
+    const source = sourceFixture();
+    const patched = patchNodeReplHostSource(source);
+    const firstPatch = NODE_REPL_HOST_PATCHES[0]!;
+    expect(patched).not.toBeNull();
+    for (const patch of NODE_REPL_HOST_PATCHES) {
+      expect(patched).toContain(patch.replace);
+    }
+    expect(patchNodeReplHostSource(`${source}\n${firstPatch.find}`)).toBeNull();
+    expect(patchNodeReplHostSource(source.replace(firstPatch.find, ''))).toBeNull();
+    expect(patchNodeReplHostSource('')).toBeNull();
+  });
+
+  it('materializes a cached patched server copy only while the unit is enabled', () => {
+    const root = tempDir();
+    writeSettings(root, true);
+    const official = path.join(root, 'node-repl-host', '0.7.2');
+    mkdirSync(path.join(official, 'dist', 'mcp'), { recursive: true });
+    const sourceFile = path.join(official, 'dist', 'mcp', 'server.js');
+    writeFileSync(sourceFile, sourceFixture(), 'utf8');
+    const env = {
+      HOME: root,
+      ZCODE_DATA_DIR: path.join(root, '.zcode'),
+      XDG_CACHE_HOME: path.join(root, '.cache'),
+    };
+    const patchedRoot = prepareNodeReplHost(hostFor(root), official, env);
+    expect(patchedRoot).toBeDefined();
+    expect(patchedRoot).toContain('node-repl-host-0.7.2-');
+    const patchedFile = path.join(patchedRoot!, 'dist', 'mcp', 'server.js');
+    const patched = fs.readFileSync(patchedFile, 'utf8');
+    for (const patch of NODE_REPL_HOST_PATCHES) {
+      expect(patched).toContain(patch.replace);
+    }
+    expect(prepareNodeReplHost(hostFor(root), official, env)).toBe(patchedRoot);
+
+    writeFileSync(sourceFile, 'unrelated', 'utf8');
+    expect(prepareNodeReplHost(hostFor(root), official, env)).toBeUndefined();
+
+    writeSettings(root, false);
+    writeFileSync(sourceFile, sourceFixture(), 'utf8');
+    expect(prepareNodeReplHost(hostFor(root), official, env)).toBeUndefined();
   });
 });
