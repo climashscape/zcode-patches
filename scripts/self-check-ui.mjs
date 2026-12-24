@@ -272,7 +272,7 @@ try {
     JSON.stringify(
       {
         version: 1,
-        units: { 'file-nav-workbench': true, 'study-memory': true },
+        units: { 'file-nav-workbench': true, 'study-memory': true, 'linux-cua': true },
         values: { 'study-memory.directory': studyDir },
       },
       null,
@@ -431,6 +431,41 @@ try {
     }
   });
   pass('settings write reaches disk', `${settingsPath(dir)} (db-watch=${expected})`);
+
+  const linuxCuaBuilt = await cdp.evaluate(`Boolean(document.querySelector('[data-zp-unit="linux-cua"]'))`);
+  if (linuxCuaBuilt) {
+    const clicked = await cdp.evaluate(`(() => {
+      const button = document.querySelector('[data-settings-section-nav="computerUse"]');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!clicked) fail('computer use settings section', 'computerUse nav button is missing');
+    const cua = await waitFor('computer use settings', STEP_TIMEOUT, () =>
+      cdp.evaluate(`(() => {
+        const page = document.querySelector('[data-testid="settings-page"]');
+        if (!page || page.getAttribute('data-active-section') !== 'computerUse') return null;
+        const text = page.innerText || '';
+        return {
+          unsupported: /暂不支持|not yet supported|unavailable here|当前环境不可用|ここでは Computer Use を利用できません/.test(text),
+          toggle: /启用电脑控制|Enable Computer Use|Computer Use を有効/.test(text),
+          switches: [...document.querySelectorAll('[role="switch"]')].map((item) => ({
+            label: item.getAttribute('aria-label') || '',
+            disabled: item.disabled,
+          })),
+        };
+      })()`),
+    );
+    if (cua.unsupported) fail('computer use settings show Linux supported', 'unsupported notice is visible');
+    if (!cua.toggle) fail('computer use settings show Linux supported', 'enable toggle is missing');
+    const enableSwitch = cua.switches.find((item) => /启用电脑控制|Enable Computer Use/.test(item.label));
+    if (!enableSwitch || enableSwitch.disabled) {
+      fail('computer use enable switch is usable', JSON.stringify(cua.switches));
+    }
+    pass('computer use settings show Linux supported', `switches=${cua.switches.length}`);
+  } else {
+    console.log('skip computer use UI (linux-cua unit not present in built archive)');
+  }
 
   const back = await cdp.evaluate(`(() => {
     const button = [...document.querySelectorAll('button')].find((candidate) =>

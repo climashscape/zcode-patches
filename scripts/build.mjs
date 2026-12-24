@@ -1,5 +1,7 @@
 // Publish-time build: compile the engine to dist/, inject package.json's version and generate the compat matrix.
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -15,10 +17,24 @@ if (typeof pkg.version !== 'string' || !pkg.version) {
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
+// Compile the Linux Computer Use addon before payloads are built: the unit
+// embeds its bytes at patch-build time and dist/ ships the prebuilt binary.
+const nativeBuild = spawnSync(process.execPath, [join(root, 'scripts', 'build-native.mjs')], {
+  stdio: 'inherit',
+});
+if (nativeBuild.status !== 0) process.exit(nativeBuild.status ?? 1);
+
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
-const { spawnSync } = await import('node:child_process');
 const compiled = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 if (compiled.status !== 0) process.exit(compiled.status ?? 1);
+
+const nativeAddon = join(root, 'patches', 'linux-cua', 'native', 'ax_native.node');
+if (process.platform === 'linux' && existsSync(nativeAddon)) {
+  const distNativeDir = join(dist, 'patches', 'linux-cua');
+  await mkdir(distNativeDir, { recursive: true });
+  await copyFile(nativeAddon, join(distNativeDir, 'ax_native.node'));
+  await chmod(join(distNativeDir, 'ax_native.node'), 0o644);
+}
 
 await writeFile(
   join(dist, 'src', 'version.js'),

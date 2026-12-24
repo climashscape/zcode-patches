@@ -39,6 +39,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:native": "node scripts/build-native.mjs",
     "selfcheck:ui": "node scripts/self-check-ui.mjs",
     "smoke:pack": "node scripts/pack-smoke.mjs",
     "release:check": "node scripts/release-check.mjs",
