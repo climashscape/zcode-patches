@@ -4,7 +4,15 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'log/**', 'coverage/**', 'scripts/**/*.mjs', 'eslint.config.js'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'log/**',
+      'coverage/**',
+      'scripts/**/*.mjs',
+      'patches/**/ui/*.js',
+      'eslint.config.js',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,

@@ -1,0 +1,3773 @@
+(() => {
+  'use strict';
+
+  const STRINGS = {
+    appName: 'ZCode 浏览器',
+    disconnected: '未连接主进程',
+    disconnectedDetail: '预加载桥 window.zcodeEnvBrowser 不可用，当前界面保持只读。',
+    newTab: '新标签页',
+    bookmarkManager: '书签管理',
+    bookmarks: '书签',
+    history: '历史记录',
+    passwords: '密码',
+    capabilities: '能力',
+    about: '设置与关于',
+    loading: '加载中…',
+    emptyBookmarks: '暂无书签——点击地址栏星标可收藏当前页',
+    emptyHistory: '暂无历史记录',
+    emptyPasswords: '暂无密码条目，点击“新增密码”添加。',
+    emptyCapabilities: '暂无已安装能力',
+  };
+
+  const STORAGE_PARTITION = 'persist:zcode-embedded-browser';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SEARCH_URL = 'https://www.bing.com/search?q=';
+  const HISTORY_LIMIT = 200;
+  const DEFAULT_QUICK_LINKS = [
+    { title: 'GitHub', url: 'https://github.com/' },
+    { title: 'MDN Web Docs', url: 'https://developer.mozilla.org/' },
+    { title: '哔哩哔哩', url: 'https://www.bilibili.com/' },
+    { title: '知乎', url: 'https://www.zhihu.com/' },
+  ];
+  const ICON_DEFS = {
+    close: ['M4 4l8 8', 'M12 4l-8 8'],
+    folder: ['M1.8 4h4.1l1.3 1.6h7V12.5H1.8z'],
+    bookmark: ['M3.8 2.2h8.4v11.4L8 10.7l-4.2 2.9z'],
+    lock: ['M4.2 7.2V5.4a3.8 3.8 0 0 1 7.6 0v1.8', 'M3 7.2h10v6.3H3z'],
+    plus: ['M8 3.2v9.6', 'M3.2 8h9.6'],
+    search: ['M7 11.5A4.5 4.5 0 1 0 7 2.5a4.5 4.5 0 0 0 0 9z', 'M10.4 10.4 13.7 13.7'],
+    chevron: ['M6 3.5 10.5 8 6 12.5'],
+  };
+
+  const previousCleanup = window.__zcodeEnvBrowserUiCleanup;
+  if (typeof previousCleanup === 'function') {
+    try {
+      previousCleanup();
+    } catch {
+      // Ignore stale cleanup errors from a previous load of this script.
+    }
+  }
+
+  const state = {
+    connected: false,
+    tabs: [],
+    activeTabId: null,
+    overlayPanel: null,
+    panelMode: null,
+    panelKey: null,
+    bookmarks: null,
+    bookmarksLoaded: false,
+    bookmarkIndex: new Map(),
+    bookmarkPopoverFolderId: null,
+    bookmarkManager: { selectedFolderId: null },
+    newtabLoaded: false,
+    newtabLoading: false,
+    recentHistory: [],
+    sessionsOpen: false,
+    history: { query: '', entries: [], loading: false, error: '' },
+    passwords: {
+      unlocked: false,
+      checked: false,
+      entries: [],
+      query: '',
+      revealed: new Set(),
+      loading: false,
+      error: '',
+    },
+    capabilities: { items: [], loading: false, error: '', busy: new Set() },
+    webviews: new Map(),
+    navState: new Map(),
+    addressDirty: false,
+    addressTabId: undefined,
+    theme: 'light',
+    themeOverride: false,
+    timers: new Set(),
+    toastTimer: null,
+    searchTimers: { history: null, passwords: null },
+    unsubscribeTabs: null,
+    mediaListener: null,
+    abortController: null,
+    modalOpen: false,
+    modalOnClose: null,
+  };
+
+  const els = {};
+
+  function cacheElements() {
+    els.app = document.getElementById('app');
+    els.disconnectedBanner = document.getElementById('disconnected-banner');
+    els.userTabs = document.getElementById('user-tabs');
+    els.newTabBtn = document.getElementById('new-tab-btn');
+    els.sessionToggle = document.getElementById('session-toggle');
+    els.sessionCount = document.getElementById('session-count');
+    els.backBtn = document.getElementById('back-btn');
+    els.forwardBtn = document.getElementById('forward-btn');
+    els.reloadBtn = document.getElementById('reload-btn');
+    els.reloadGlyph = els.reloadBtn ? els.reloadBtn.querySelector('.reload-glyph') : null;
+    els.stopGlyph = els.reloadBtn ? els.reloadBtn.querySelector('.stop-glyph') : null;
+    els.addressForm = document.getElementById('address-form');
+    els.addressInput = document.getElementById('address-input');
+    els.siteIndicator = document.getElementById('site-indicator');
+    els.indicatorGlobe = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-globe') : null;
+    els.indicatorLock = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-lock') : null;
+    els.starBtn = document.getElementById('star-btn');
+    els.menuBtn = document.getElementById('menu-btn');
+    els.sessionHereBtn = null;
+    if (els.menuBtn && els.menuBtn.parentNode) {
+      els.sessionHereBtn = el('button', {
+        type: 'button',
+        id: 'session-here-btn',
+        class: 'btn btn-sm session-here-btn',
+        title: '就此开会话',
+        attrs: { 'aria-label': '就此开会话' },
+        text: '就此开会话',
+      });
+      els.sessionHereBtn.disabled = true;
+      els.menuBtn.parentNode.insertBefore(els.sessionHereBtn, els.menuBtn);
+    }
+    els.bookmarksBar = document.getElementById('bookmarks-bar');
+    els.content = document.getElementById('content');
+    els.webviewHost = document.getElementById('webview-host');
+    els.internalPanel = document.getElementById('internal-panel');
+    els.drawerBackdrop = document.getElementById('drawer-backdrop');
+    els.sessionDrawer = document.getElementById('session-drawer');
+    els.drawerCloseBtn = document.getElementById('drawer-close-btn');
+    els.sessionGroups = document.getElementById('session-groups');
+    els.menuPopover = document.getElementById('menu-popover');
+    els.bookmarkPopover = document.getElementById('bookmark-popover');
+    els.toast = document.getElementById('toast');
+    els.modalRoot = document.getElementById('modal-root');
+    els.bookmarkImportFile = document.getElementById('bookmark-import-file');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 基础工具
+  // ---------------------------------------------------------------------------
+
+  function appendChildren(node, children) {
+    for (const child of children) {
+      if (child === null || child === undefined || child === false) continue;
+      if (Array.isArray(child)) {
+        appendChildren(node, child);
+      } else if (typeof child === 'string' || typeof child === 'number') {
+        node.appendChild(document.createTextNode(String(child)));
+      } else if (child && typeof child === 'object' && typeof child.nodeType === 'number') {
+        node.appendChild(child);
+      }
+    }
+  }
+
+  function el(tag, options, ...children) {
+    const node = document.createElement(tag);
+    if (options && typeof options === 'object') {
+      for (const [key, value] of Object.entries(options)) {
+        if (value === undefined || value === null || value === false) continue;
+        if (key === 'class') {
+          node.className = String(value);
+        } else if (key === 'text') {
+          node.textContent = String(value);
+        } else if (key === 'attrs') {
+          for (const [attr, attrValue] of Object.entries(value)) {
+            if (attrValue === undefined || attrValue === null || attrValue === false) continue;
+            node.setAttribute(attr, attrValue === true ? '' : String(attrValue));
+          }
+        } else if (key === 'dataset') {
+          for (const [dataKey, dataValue] of Object.entries(value)) {
+            if (dataValue === undefined || dataValue === null) continue;
+            node.dataset[dataKey] = String(dataValue);
+          }
+        } else if (key === 'styles') {
+          for (const [styleKey, styleValue] of Object.entries(value)) {
+            node.style[styleKey] = String(styleValue);
+          }
+        } else if (key === 'on') {
+          for (const [eventName, handler] of Object.entries(value)) {
+            if (typeof handler === 'function') node.addEventListener(eventName, handler);
+          }
+        } else if (key in node) {
+          try {
+            node[key] = value;
+          } catch {
+            node.setAttribute(key, String(value));
+          }
+        } else {
+          node.setAttribute(key, String(value));
+        }
+      }
+    }
+    appendChildren(node, children);
+    return node;
+  }
+
+  function makeIcon(name, size = 14) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.4');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of ICON_DEFS[name] || []) {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    }
+    return svg;
+  }
+
+  function buttonNode(label, opts = {}) {
+    const { kind = '', icon, title, disabled = false, attrs, dataset, onClick } = opts;
+    const node = el('button', {
+      type: 'button',
+      class: `btn ${kind}`.trim(),
+      title,
+      disabled: !!disabled,
+      attrs,
+      dataset,
+    });
+    if (icon) node.appendChild(el('span', { class: 'icon' }, makeIcon(icon, 14)));
+    if (label !== null && label !== undefined && label !== '') node.appendChild(el('span', { text: label }));
+    if (onClick) {
+      node.addEventListener('click', (event) => {
+        event.preventDefault();
+        void invokeAction(() => onClick(event), '操作失败');
+      });
+    }
+    return node;
+  }
+
+  function formField(label, control, hint) {
+    const field = el('div', { class: 'form-field' });
+    field.append(el('span', { class: 'form-label', text: label }), control);
+    if (hint) field.append(el('span', { class: 'form-hint', text: hint }));
+    return field;
+  }
+
+  function errorText(error) {
+    if (!error) return '未知错误';
+    if (typeof error === 'string') return error;
+    if (typeof error.message === 'string' && error.message.trim()) return error.message.trim();
+    if (typeof error.error === 'string' && error.error.trim()) return error.error.trim();
+    try {
+      return String(error);
+    } catch {
+      return '未知错误';
+    }
+  }
+
+  function invokeAction(fn, failurePrefix) {
+    const report = (error) => {
+      showToast(failurePrefix ? `${failurePrefix}：${errorText(error)}` : errorText(error), 'error');
+      return undefined;
+    };
+    try {
+      const result = fn();
+      if (result && typeof result.then === 'function') {
+        return Promise.resolve(result).catch(report);
+      }
+      return Promise.resolve(result);
+    } catch (error) {
+      return Promise.resolve(report(error));
+    }
+  }
+
+  function runSafe(fn, failurePrefix = '操作失败') {
+    return invokeAction(fn, failurePrefix);
+  }
+
+  function sameId(left, right) {
+    return (
+      left !== null &&
+      left !== undefined &&
+      right !== null &&
+      right !== undefined &&
+      String(left) === String(right)
+    );
+  }
+
+  function sameOptionalId(left, right) {
+    if (left === null || left === undefined || right === null || right === undefined) {
+      return (left === null || left === undefined) && (right === null || right === undefined);
+    }
+    return sameId(left, right);
+  }
+
+  function setManagedTimeout(fn, delay) {
+    const timer = setTimeout(() => {
+      state.timers.delete(timer);
+      fn();
+    }, delay);
+    state.timers.add(timer);
+    return timer;
+  }
+
+  function showToast(message, kind) {
+    if (!els.toast) return;
+    els.toast.textContent = String(message === null || message === undefined ? '' : message);
+    els.toast.classList.toggle('is-error', kind === 'error');
+    els.toast.hidden = false;
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.timers.delete(state.toastTimer);
+      state.toastTimer = null;
+    }
+    const timer = setManagedTimeout(
+      () => {
+        state.toastTimer = null;
+        if (els.toast) els.toast.hidden = true;
+      },
+      kind === 'error' ? 4200 : 2800,
+    );
+    state.toastTimer = timer;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 主进程桥
+  // ---------------------------------------------------------------------------
+
+  function getBridge() {
+    const bridge = window.zcodeEnvBrowser;
+    return bridge && typeof bridge === 'object' ? bridge : null;
+  }
+
+  function hasBridgeMethod(moduleName, method) {
+    const bridge = getBridge();
+    const mod = bridge ? bridge[moduleName] : null;
+    return !!(mod && typeof mod[method] === 'function');
+  }
+
+  function callBridge(moduleName, method, ...args) {
+    const bridge = getBridge();
+    const mod = bridge ? bridge[moduleName] : null;
+    if (!mod || typeof mod[method] !== 'function') {
+      return Promise.reject(new Error(STRINGS.disconnected));
+    }
+    return Promise.resolve().then(() => mod[method](...args));
+  }
+
+  function requireBridgeMethod(moduleName, method) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return false;
+    }
+    if (!hasBridgeMethod(moduleName, method)) {
+      showToast('当前主进程未提供所需接口。', 'error');
+      return false;
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 地址、网址与格式化
+  // ---------------------------------------------------------------------------
+
+  function isFolderNode(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node.children) || node.kind === 'folder') return true;
+    if (node.kind === 'bookmark') return false;
+    return typeof node.url !== 'string';
+  }
+
+  function isBookmarkNode(node) {
+    return (
+      !!node &&
+      typeof node === 'object' &&
+      !isFolderNode(node) &&
+      typeof node.url === 'string' &&
+      node.url.trim() !== ''
+    );
+  }
+
+  function nodeTitle(node, fallback) {
+    if (node && typeof node.title === 'string' && node.title.trim()) return node.title.trim();
+    return fallback || '';
+  }
+
+  function isBlankUrl(url) {
+    if (typeof url !== 'string') return true;
+    const trimmed = url.trim().toLowerCase();
+    return (
+      !trimmed || trimmed === 'about:blank' || trimmed === 'about:newtab' || trimmed === 'zcode://newtab'
+    );
+  }
+
+  function isSafePageUrl(url) {
+    if (typeof url !== 'string' || isBlankUrl(url)) return false;
+    try {
+      const parsed = new URL(url);
+      return ['http:', 'https:', 'file:', 'ftp:', 'zcode:'].includes(parsed.protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  function urlKey(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed) return '';
+    try {
+      return new URL(trimmed).href;
+    } catch {
+      return trimmed;
+    }
+  }
+
+  function sameUrl(left, right) {
+    const a = urlKey(left);
+    const b = urlKey(right);
+    return !!a && a === b;
+  }
+
+  function hostLabel(url) {
+    if (typeof url !== 'string' || !url.trim()) return '';
+    try {
+      return new URL(url).hostname.replace(/^www\./i, '');
+    } catch {
+      return url;
+    }
+  }
+
+  function normalizeAddress(input) {
+    let value = String(input === null || input === undefined ? '' : input).trim();
+    if (!value) return { error: '请输入网址' };
+    if (/\s/.test(value)) return { error: '地址格式无效，请输入完整网址' };
+    const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value);
+    if (schemeMatch) {
+      const scheme = `${schemeMatch[1].toLowerCase()}:`;
+      if (!['http:', 'https:', 'file:', 'about:', 'ftp:', 'zcode:'].includes(scheme)) {
+        return { error: `不支持的协议：${scheme.slice(0, -1)}` };
+      }
+      if (scheme === 'about:') {
+        const rest = value.slice(6).replace(/^\/+/, '').toLowerCase();
+        if (!rest) return { error: '地址格式无效' };
+        if (rest === 'blank' || rest === 'newtab') return { url: `about:${rest}` };
+        return { url: value };
+      }
+      if (scheme === 'file:') {
+        try {
+          const parsed = new URL(value);
+          if (!parsed.pathname) return { error: '文件地址无效' };
+          return { url: parsed.href };
+        } catch {
+          return { error: '地址格式无效' };
+        }
+      }
+      if (scheme === 'http:' || scheme === 'https:' || scheme === 'ftp:') {
+        try {
+          const parsed = new URL(value);
+          if (!parsed.hostname) return { error: '地址格式无效' };
+          return { url: parsed.href };
+        } catch {
+          return { error: '地址格式无效' };
+        }
+      }
+      return { url: value };
+    }
+    if (value.startsWith('//')) value = value.slice(2);
+    const isLocal =
+      /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[[0-9a-f:.]+\])(:\d+)?(\/|$)/i.test(value);
+    const candidate = `${isLocal ? 'http' : 'https'}://${value}`;
+    try {
+      const parsed = new URL(candidate);
+      if (!parsed.hostname) return { error: '地址格式无效' };
+      if (!isLocal && !parsed.hostname.includes('.')) return { error: '地址格式无效，请输入完整网址' };
+      return { url: parsed.href };
+    } catch {
+      return { error: '地址格式无效，请输入完整网址' };
+    }
+  }
+
+  function safeFaviconUrl(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const trimmed = value.trim();
+    if (/^data:image\/(?:png|jpe?g|gif|webp|x-icon|vnd\.microsoft\.icon)[;,]/i.test(trimmed)) {
+      return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (['http:', 'https:', 'file:'].includes(parsed.protocol)) return parsed.href;
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function faviconFallback(tab) {
+    const host = hostLabel(tab && tab.url);
+    return host ? host.charAt(0).toUpperCase() : '·';
+  }
+
+  function createFavicon(tab) {
+    const wrap = el('span', { class: 'favicon', attrs: { 'aria-hidden': 'true' } });
+    const src = tab ? safeFaviconUrl(tab.faviconUrl) : null;
+    if (src) {
+      const img = el('img', { attrs: { alt: '', src, loading: 'lazy' } });
+      img.addEventListener('error', () => {
+        img.remove();
+        wrap.textContent = faviconFallback(tab);
+      });
+      wrap.append(img);
+    } else {
+      wrap.textContent = faviconFallback(tab);
+    }
+    return wrap;
+  }
+
+  function formatTime(value) {
+    if (value === null || value === undefined || value === '') return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '—';
+    const pad = (part) => String(part).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function formatAppValue(app) {
+    if (app === null || app === undefined || app === '') return '未知应用';
+    if (typeof app === 'string') return app;
+    if (typeof app === 'object') {
+      for (const key of ['name', 'title', 'id', 'appId']) {
+        if (typeof app[key] === 'string' && app[key]) return app[key];
+      }
+      try {
+        return JSON.stringify(app);
+      } catch {
+        return '未知应用';
+      }
+    }
+    return String(app);
+  }
+
+  function statusLabel(status) {
+    const raw = status === null || status === undefined ? '' : String(status);
+    const map = {
+      enabled: '已启用',
+      active: '运行中',
+      ready: '就绪',
+      running: '运行中',
+      disabled: '已停用',
+      stopped: '已停止',
+      loading: '加载中',
+      pending: '等待中',
+      updating: '更新中',
+      error: '异常',
+      failed: '异常',
+      installed: '已安装',
+    };
+    return map[raw.toLowerCase()] || raw || '未知';
+  }
+
+  function statusClass(status) {
+    const raw = String(status || '').toLowerCase();
+    if (['enabled', 'active', 'ready', 'ok', 'running', 'installed'].includes(raw)) return 'badge-status-ok';
+    if (['error', 'failed', 'disabled', 'stopped'].includes(raw)) return 'badge-status-bad';
+    if (['loading', 'pending', 'updating', 'warning'].includes(raw)) return 'badge-status-warn';
+    return '';
+  }
+
+  function stringifySafe(value) {
+    if (typeof value === 'string') return value;
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      try {
+        return String(value);
+      } catch {
+        return '';
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 主题
+  // ---------------------------------------------------------------------------
+
+  function applyTheme(theme) {
+    const normalized = theme === 'dark' ? 'dark' : 'light';
+    state.theme = normalized;
+    document.documentElement.dataset.theme = normalized;
+  }
+
+  function initTheme() {
+    const preset = document.documentElement.dataset.theme;
+    if (preset === 'light' || preset === 'dark') {
+      state.themeOverride = true;
+      applyTheme(preset);
+    } else {
+      let dark = false;
+      if (typeof window.matchMedia === 'function') {
+        try {
+          dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch {
+          dark = false;
+        }
+      }
+      applyTheme(dark ? 'dark' : 'light');
+    }
+    if (typeof window.matchMedia === 'function') {
+      try {
+        const media = window.matchMedia('(prefers-color-scheme: dark)');
+        const listener = () => {
+          if (state.themeOverride) return;
+          applyTheme(media.matches ? 'dark' : 'light');
+          if (state.panelMode === 'about') renderInternalPanel();
+        };
+        state.mediaListener = listener;
+        if (typeof media.addEventListener === 'function') media.addEventListener('change', listener);
+        else if (typeof media.addListener === 'function') media.addListener(listener);
+      } catch {
+        // matchMedia is optional in minimal hosts.
+      }
+    }
+    if (hasBridgeMethod('ui', 'getTheme')) {
+      void Promise.resolve()
+        .then(() => callBridge('ui', 'getTheme'))
+        .then((theme) => {
+          if (theme === 'light' || theme === 'dark') {
+            state.themeOverride = true;
+            applyTheme(theme);
+            if (state.panelMode === 'about') renderInternalPanel();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 标签页与工具栏
+  // ---------------------------------------------------------------------------
+
+  function cloneTab(raw) {
+    if (!raw || typeof raw !== 'object' || raw.id === null || raw.id === undefined) return null;
+    const tab = {
+      id: raw.id,
+      url: typeof raw.url === 'string' ? raw.url : '',
+      title: typeof raw.title === 'string' ? raw.title : '',
+      owner: raw.owner === 'session' ? 'session' : 'user',
+      loading: !!raw.loading,
+    };
+    if (typeof raw.faviconUrl === 'string') tab.faviconUrl = raw.faviconUrl;
+    if (typeof raw.sessionId === 'string') tab.sessionId = raw.sessionId;
+    if (typeof raw.sessionTitle === 'string') tab.sessionTitle = raw.sessionTitle;
+    if (raw.delivered === true) tab.delivered = true;
+    return tab;
+  }
+
+  function activeTab() {
+    if (state.activeTabId === null || state.activeTabId === undefined) return null;
+    return state.tabs.find((tab) => sameId(tab.id, state.activeTabId)) || null;
+  }
+
+  function findTab(id) {
+    return state.tabs.find((tab) => sameId(tab.id, id)) || null;
+  }
+
+  function visibleUserTabs() {
+    return state.tabs.filter((tab) => tab.owner !== 'session' || tab.delivered === true);
+  }
+
+  function sessionTabs() {
+    return state.tabs.filter((tab) => tab.owner === 'session');
+  }
+
+  function tabDisplayTitle(tab) {
+    if (tab.title && tab.title.trim()) return tab.title.trim();
+    if (isBlankUrl(tab.url)) return STRINGS.newTab;
+    return hostLabel(tab.url) || STRINGS.loading;
+  }
+
+  function tabDisplayUrl(tab) {
+    return isBlankUrl(tab.url) ? '' : tab.url;
+  }
+
+  function renderDisconnected() {
+    if (!els.app) return;
+    els.disconnectedBanner.hidden = state.connected;
+    els.app.classList.toggle('is-disconnected', !state.connected);
+  }
+
+  function renderTabStrip() {
+    if (!els.userTabs) return;
+    const fragment = document.createDocumentFragment();
+    for (const tab of visibleUserTabs()) {
+      fragment.appendChild(buildTabElement(tab));
+    }
+    els.userTabs.replaceChildren(fragment);
+    els.newTabBtn.disabled = !state.connected;
+    const count = sessionTabs().length;
+    if (els.sessionCount) els.sessionCount.textContent = String(count);
+    if (els.sessionToggle) {
+      const active = activeTab();
+      els.sessionToggle.disabled = !state.connected;
+      els.sessionToggle.classList.toggle('is-active', !!active && active.owner === 'session');
+      els.sessionToggle.setAttribute('aria-expanded', state.sessionsOpen ? 'true' : 'false');
+    }
+  }
+
+  function buildTabElement(tab) {
+    const active = sameId(tab.id, state.activeTabId);
+    const closable = tab.owner !== 'session';
+    const item = el('div', {
+      class: `tab${active ? ' is-active' : ''}${tab.delivered ? ' is-delivered' : ''}`,
+      attrs: { role: 'tab', 'aria-selected': active ? 'true' : 'false', tabindex: active ? '0' : '-1' },
+      dataset: { tabId: String(tab.id) },
+      title: tabDisplayTitle(tab),
+    });
+    item.append(createFavicon(tab), el('span', { class: 'tab-title', text: tabDisplayTitle(tab) }));
+    if (tab.loading) item.append(el('span', { class: 'tab-spinner', attrs: { 'aria-label': '加载中' } }));
+    if (tab.delivered)
+      item.append(el('span', { class: 'tab-badge-delivered', text: '交付', title: '由会话交付的标签页' }));
+    if (closable) {
+      const close = el('button', {
+        type: 'button',
+        class: 'tab-close',
+        title: '关闭标签页',
+        attrs: { 'aria-label': `关闭 ${tabDisplayTitle(tab)}` },
+      });
+      close.append(makeIcon('close', 12));
+      close.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void runSafe(() => closeTab(tab.id), '关闭标签页失败');
+      });
+      item.append(close);
+    }
+    item.addEventListener('click', () => {
+      void runSafe(() => activateTab(tab.id), '切换标签页失败');
+    });
+    item.addEventListener('auxclick', (event) => {
+      if (event.button === 1 && closable) {
+        event.preventDefault();
+        void runSafe(() => closeTab(tab.id), '关闭标签页失败');
+      }
+    });
+    item.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        void runSafe(() => activateTab(tab.id), '切换标签页失败');
+      }
+    });
+    return item;
+  }
+
+  function renderSessionDrawer() {
+    if (!els.sessionGroups) return;
+    const tabs = sessionTabs();
+    if (!tabs.length) {
+      els.sessionGroups.replaceChildren(el('div', { class: 'empty-state', text: '暂无会话标签' }));
+      return;
+    }
+    const groups = new Map();
+    for (const tab of tabs) {
+      const key = tab.sessionTitle || tab.sessionId || '__session__';
+      if (!groups.has(key)) {
+        groups.set(key, { title: tab.sessionTitle || tab.sessionId || '未命名会话', tabs: [] });
+      }
+      groups.get(key).tabs.push(tab);
+    }
+    const fragment = document.createDocumentFragment();
+    for (const group of groups.values()) {
+      const section = el('section', { class: 'session-group' });
+      section.append(
+        el(
+          'div',
+          { class: 'session-group-title' },
+          el('span', { text: group.title }),
+          el('span', { class: 'count-badge', text: String(group.tabs.length) }),
+        ),
+      );
+      for (const tab of group.tabs) {
+        const active = sameId(tab.id, state.activeTabId);
+        const item = el('button', {
+          type: 'button',
+          class: `session-item${active ? ' is-active' : ''}`,
+          title: tabDisplayTitle(tab),
+          dataset: { sessionTabId: String(tab.id) },
+        });
+        item.append(createFavicon(tab));
+        const main = el(
+          'span',
+          { class: 'session-item-main' },
+          el('span', { class: 'session-item-title', text: tabDisplayTitle(tab) }),
+          el('span', { class: 'session-item-url', text: tabDisplayUrl(tab) || '新标签页' }),
+        );
+        item.append(main);
+        if (tab.delivered) item.append(el('span', { class: 'tab-badge-delivered', text: '交付' }));
+        item.addEventListener('click', () => {
+          closeDrawer();
+          void runSafe(() => activateTab(tab.id), '切换标签页失败');
+        });
+        section.append(item);
+      }
+      fragment.append(section);
+    }
+    els.sessionGroups.replaceChildren(fragment);
+  }
+
+  function renderToolbar() {
+    if (!els.backBtn) return;
+    const active = activeTab();
+    const connected = state.connected;
+    const hasPage = !!active && !isBlankUrl(active.url);
+    const nav = active ? state.navState.get(String(active.id)) : null;
+    const canBack = hasPage && !(nav && nav.canGoBack === false);
+    const canForward = hasPage && !(nav && nav.canGoForward === false);
+    els.backBtn.disabled = !connected || !canBack;
+    els.forwardBtn.disabled = !connected || !canForward;
+    els.reloadBtn.disabled = !connected || !hasPage;
+    if (els.addressInput) els.addressInput.disabled = !connected;
+    els.starBtn.disabled = !connected || !hasPage;
+    els.menuBtn.disabled = !connected;
+    if (els.sessionHereBtn) els.sessionHereBtn.disabled = !connected;
+
+    const loading = !!active && !!active.loading;
+    if (els.reloadGlyph) els.reloadGlyph.hidden = loading;
+    if (els.stopGlyph) els.stopGlyph.hidden = !loading;
+    const reloadLabel = loading ? '停止加载' : '刷新';
+    els.reloadBtn.title = reloadLabel;
+    els.reloadBtn.setAttribute('aria-label', reloadLabel);
+    els.reloadBtn.dataset.mode = loading ? 'stop' : 'reload';
+
+    const activeId = active ? active.id : null;
+    if (els.addressInput && !state.addressDirty) {
+      const nextAddress = active ? tabDisplayUrl(active) : '';
+      if (els.addressInput.value !== nextAddress) els.addressInput.value = nextAddress;
+      els.addressInput.removeAttribute('aria-invalid');
+      state.addressTabId = activeId;
+    }
+
+    let scheme = '';
+    if (active && !isBlankUrl(active.url)) {
+      try {
+        scheme = new URL(active.url).protocol.replace(':', '');
+      } catch {
+        scheme = '';
+      }
+    }
+    if (els.siteIndicator) {
+      els.siteIndicator.dataset.scheme = scheme;
+      els.siteIndicator.title = scheme ? `协议：${scheme}` : '新标签页';
+    }
+    if (els.indicatorGlobe) els.indicatorGlobe.hidden = scheme === 'https';
+    if (els.indicatorLock) els.indicatorLock.hidden = scheme !== 'https';
+
+    const bookmarked = !!(active && hasPage && state.bookmarkIndex.has(urlKey(active.url)));
+    els.starBtn.classList.toggle('active', bookmarked);
+    els.starBtn.setAttribute('aria-pressed', bookmarked ? 'true' : 'false');
+    els.starBtn.title = bookmarked ? '取消收藏当前页' : '收藏当前页';
+    els.starBtn.setAttribute('aria-label', els.starBtn.title);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 书签模型与书签栏
+  // ---------------------------------------------------------------------------
+
+  function collectBookmarks(node, out = []) {
+    if (!isFolderNode(node)) return out;
+    for (const child of node.children || []) {
+      if (isFolderNode(child)) collectBookmarks(child, out);
+      else if (isBookmarkNode(child)) out.push(child);
+    }
+    return out;
+  }
+
+  function walkFolders(root, depth = 0, out = []) {
+    if (!isFolderNode(root)) return out;
+    out.push({ node: root, depth });
+    for (const child of root.children || []) {
+      if (isFolderNode(child)) walkFolders(child, depth + 1, out);
+    }
+    return out;
+  }
+
+  function findFolderById(root, id) {
+    if (!isFolderNode(root)) return null;
+    if (sameId(root.id, id)) return root;
+    for (const child of root.children || []) {
+      if (!isFolderNode(child)) continue;
+      const found = findFolderById(child, id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function folderPathNodes(root, id, trail = []) {
+    if (!isFolderNode(root)) return null;
+    const nextTrail = [...trail, root];
+    if (sameId(root.id, id)) return nextTrail;
+    for (const child of root.children || []) {
+      if (!isFolderNode(child)) continue;
+      const found = folderPathNodes(child, id, nextTrail);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function rebuildBookmarkIndex() {
+    state.bookmarkIndex = new Map();
+    if (!state.bookmarks) return;
+    for (const bookmark of collectBookmarks(state.bookmarks)) {
+      const key = urlKey(bookmark.url);
+      if (!key) continue;
+      if (!state.bookmarkIndex.has(key)) state.bookmarkIndex.set(key, []);
+      state.bookmarkIndex.get(key).push(bookmark);
+    }
+  }
+
+  function ensureSelectedFolder() {
+    const root = state.bookmarks;
+    if (!root) return null;
+    const selected = state.bookmarkManager.selectedFolderId;
+    if (selected !== null && selected !== undefined) {
+      const found = findFolderById(root, selected);
+      if (found) return found;
+    }
+    state.bookmarkManager.selectedFolderId = root.id;
+    return root;
+  }
+
+  async function refreshBookmarks(options = {}) {
+    const { silent = false, skipRender = false } = options;
+    if (!state.connected) return;
+    try {
+      const tree = await callBridge('bookmarks', 'getTree');
+      if (!isFolderNode(tree)) throw new Error('书签树格式无效');
+      state.bookmarks = tree;
+      rebuildBookmarkIndex();
+    } catch (error) {
+      if (!silent) showToast(`读取书签失败：${errorText(error)}`, 'error');
+    } finally {
+      state.bookmarksLoaded = true;
+    }
+    const root = state.bookmarks;
+    if (root && state.bookmarkManager.selectedFolderId !== null) {
+      if (!findFolderById(root, state.bookmarkManager.selectedFolderId)) {
+        state.bookmarkManager.selectedFolderId = root.id;
+      }
+    }
+    if (skipRender) return;
+    renderBookmarksBar();
+    renderToolbar();
+    if (state.panelMode === 'newtab') renderNewtabSections();
+    if (state.panelMode === 'bookmarks') renderInternalPanel();
+  }
+
+  function renderBookmarksBar() {
+    if (!els.bookmarksBar) return;
+    if (!state.connected) {
+      els.bookmarksBar.replaceChildren(el('span', { class: 'bookmarks-empty', text: '未连接主进程' }));
+      return;
+    }
+    if (!state.bookmarksLoaded) {
+      els.bookmarksBar.replaceChildren(el('span', { class: 'bookmarks-empty', text: '正在加载书签…' }));
+      return;
+    }
+    const root = state.bookmarks;
+    const children = root && Array.isArray(root.children) ? root.children : [];
+    if (!children.length) {
+      els.bookmarksBar.replaceChildren(
+        el('span', { class: 'bookmarks-empty', text: STRINGS.emptyBookmarks }),
+      );
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const child of children) {
+      if (isFolderNode(child)) {
+        const title = nodeTitle(child, '未命名文件夹');
+        const button = el(
+          'button',
+          {
+            type: 'button',
+            class: 'bookmark-bar-item is-folder',
+            title,
+            dataset: { bookmarkFolderId: String(child.id) },
+          },
+          el('span', { class: 'icon' }, makeIcon('folder', 13)),
+          el('span', { text: title }),
+        );
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openBookmarkPopover(child, button);
+        });
+        fragment.append(button);
+      } else if (isBookmarkNode(child)) {
+        const url = child.url.trim();
+        const title = nodeTitle(child, url);
+        const button = el(
+          'button',
+          {
+            type: 'button',
+            class: 'bookmark-bar-item',
+            title: `${title}\n${url}`,
+            dataset: { bookmarkUrl: url },
+          },
+          el('span', { class: 'icon' }, makeIcon('bookmark', 12)),
+          el('span', { text: title }),
+        );
+        button.addEventListener('click', () => {
+          closeBookmarkPopover();
+          void runSafe(() => navigateActive(url), '导航失败');
+        });
+        fragment.append(button);
+      }
+    }
+    els.bookmarksBar.replaceChildren(fragment);
+  }
+
+  function positionPopover(pop, anchor, width) {
+    let left = 8;
+    let top = 8;
+    if (anchor && typeof anchor.getBoundingClientRect === 'function') {
+      const rect = anchor.getBoundingClientRect();
+      const viewportWidth = window.innerWidth || 1024;
+      const viewportHeight = window.innerHeight || 768;
+      const popWidth = Math.max(width || 220, 180);
+      left = pop === els.menuPopover ? rect.right - popWidth : rect.left;
+      left = Math.max(8, Math.min(left, Math.max(8, viewportWidth - popWidth - 8)));
+      top = rect.bottom + 4;
+      if (top > viewportHeight - 180) top = Math.max(8, viewportHeight - 220);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeBookmarkPopover() {
+    if (!els.bookmarkPopover) return;
+    els.bookmarkPopover.hidden = true;
+    els.bookmarkPopover.replaceChildren();
+    state.bookmarkPopoverFolderId = null;
+  }
+
+  function buildBookmarkMenuChildren(folder, depth) {
+    const children = folder && Array.isArray(folder.children) ? folder.children : [];
+    const wrap = el('div', { class: 'bookmark-menu-children' });
+    let rendered = 0;
+    for (const child of children) {
+      if (isFolderNode(child)) {
+        wrap.append(
+          el('div', {
+            class: 'bookmark-menu-folder',
+            text: nodeTitle(child, '未命名文件夹'),
+            styles: { paddingLeft: `${8 + depth * 12}px` },
+          }),
+        );
+        const nested = buildBookmarkMenuChildren(child, depth + 1);
+        if (nested) {
+          wrap.append(nested);
+          rendered += 1;
+        }
+      } else if (isBookmarkNode(child)) {
+        const url = child.url.trim();
+        const link = el('button', {
+          type: 'button',
+          class: 'menu-item bookmark-menu-link',
+          title: url,
+          styles: { paddingLeft: `${8 + depth * 12}px` },
+        });
+        link.append(
+          el('span', { class: 'icon' }, makeIcon('bookmark', 13)),
+          el('span', { text: nodeTitle(child, url) }),
+        );
+        link.addEventListener('click', () => {
+          closeBookmarkPopover();
+          void runSafe(() => navigateActive(url), '导航失败');
+        });
+        wrap.append(link);
+        rendered += 1;
+      }
+    }
+    return rendered ? wrap : null;
+  }
+
+  function openBookmarkPopover(folder, anchor) {
+    if (!els.bookmarkPopover) return;
+    if (
+      state.bookmarkPopoverFolderId !== null &&
+      sameId(state.bookmarkPopoverFolderId, folder.id) &&
+      !els.bookmarkPopover.hidden
+    ) {
+      closeBookmarkPopover();
+      return;
+    }
+    closeMenuPopover();
+    state.bookmarkPopoverFolderId = folder.id;
+    const nodes = [el('div', { class: 'popover-heading', text: nodeTitle(folder, '未命名文件夹') })];
+    const list = buildBookmarkMenuChildren(folder, 0);
+    if (list) nodes.push(list);
+    else nodes.push(el('div', { class: 'empty-state', text: '空文件夹' }));
+    els.bookmarkPopover.replaceChildren(...nodes);
+    els.bookmarkPopover.hidden = false;
+    positionPopover(els.bookmarkPopover, anchor, 280);
+  }
+
+  // ---------------------------------------------------------------------------
+  // webview 管理
+  // ---------------------------------------------------------------------------
+
+  function attachWebviewEvents(webview, tabId) {
+    webview.addEventListener('did-start-loading', () => {
+      applyTabPatch(tabId, { loading: true }, true);
+    });
+    webview.addEventListener('did-stop-loading', () => {
+      applyTabPatch(tabId, { loading: false }, true);
+      updateNavState(tabId, webview);
+    });
+    webview.addEventListener('did-navigate', (event) => {
+      const url = event && typeof event.url === 'string' ? event.url : '';
+      if (url) {
+        webview.dataset.appliedUrl = url;
+        applyTabPatch(tabId, { url, loading: false }, true);
+      } else {
+        applyTabPatch(tabId, { loading: false }, true);
+      }
+      updateNavState(tabId, webview);
+    });
+    webview.addEventListener('did-navigate-in-page', (event) => {
+      if (event && event.isMainFrame === false) return;
+      const url = event && typeof event.url === 'string' ? event.url : '';
+      if (!url) return;
+      webview.dataset.appliedUrl = url;
+      applyTabPatch(tabId, { url }, true);
+    });
+    webview.addEventListener('page-title-updated', (event) => {
+      const title = event && typeof event.title === 'string' ? event.title : '';
+      if (title) applyTabPatch(tabId, { title }, true);
+    });
+    webview.addEventListener('page-favicon-updated', (event) => {
+      const favicons = event && Array.isArray(event.favicons) ? event.favicons : [];
+      if (favicons.length && typeof favicons[0] === 'string') {
+        applyTabPatch(tabId, { faviconUrl: favicons[0] }, true);
+      }
+    });
+    webview.addEventListener('did-fail-load', (event) => {
+      if (event && event.isMainFrame === false) return;
+      if (event && event.errorCode === -3) return;
+      applyTabPatch(tabId, { loading: false }, true);
+      const description =
+        event && typeof event.errorDescription === 'string' && event.errorDescription
+          ? event.errorDescription
+          : event && event.errorCode !== undefined
+            ? `错误码 ${event.errorCode}`
+            : '未知错误';
+      showToast(`加载失败：${description}`, 'error');
+    });
+    webview.addEventListener('before-input-event', (event) => {
+      const input = event && event.input;
+      if (!input) return;
+      const ctrl = !!(input.control || input.meta);
+      const key = typeof input.key === 'string' ? input.key : '';
+      if (handleShortcutKey(ctrl, !!input.shift, !!input.alt, key)) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+      }
+    });
+  }
+
+  function removeWebview(id) {
+    const key = String(id);
+    const webview = state.webviews.get(key);
+    if (webview && webview.parentNode) webview.parentNode.removeChild(webview);
+    state.webviews.delete(key);
+    state.navState.delete(key);
+  }
+
+  function syncWebviews() {
+    if (!els.webviewHost) return;
+    const wanted = new Set();
+    for (const tab of state.tabs) {
+      if (!isSafePageUrl(tab.url)) {
+        removeWebview(tab.id);
+        continue;
+      }
+      const key = String(tab.id);
+      wanted.add(key);
+      let webview = state.webviews.get(key);
+      if (!webview) {
+        webview = document.createElement('webview');
+        webview.setAttribute('partition', STORAGE_PARTITION);
+        webview.setAttribute('allowpopups', '');
+        webview.setAttribute('nodeintegrationinsubframes', '');
+        webview.dataset.tabId = key;
+        attachWebviewEvents(webview, tab.id);
+        webview.addEventListener('dom-ready', () => {
+          try {
+            const id = typeof webview.getWebContentsId === 'function' ? webview.getWebContentsId() : 0;
+            const bridge = getBridge();
+            if (id && bridge && bridge.tabs && typeof bridge.tabs.attachGuest === 'function') {
+              Promise.resolve(bridge.tabs.attachGuest(tab.id, id)).catch(() => {});
+            }
+          } catch {
+            // Attaching the guest is best-effort; navigation still works without it.
+          }
+        });
+        webview.setAttribute('src', tab.url);
+        webview.dataset.appliedUrl = tab.url;
+        state.webviews.set(key, webview);
+        els.webviewHost.appendChild(webview);
+      } else if (webview.dataset.appliedUrl !== tab.url) {
+        webview.dataset.appliedUrl = tab.url;
+        webview.setAttribute('src', tab.url);
+      }
+    }
+    for (const key of Array.from(state.webviews.keys())) {
+      if (!wanted.has(key)) removeWebview(key);
+    }
+    updateWebviewVisibility();
+  }
+
+  function updateWebviewVisibility() {
+    const active = activeTab();
+    const visibleTabId = state.panelMode === null && active ? String(active.id) : null;
+    for (const [key, webview] of state.webviews) {
+      webview.classList.toggle('is-active', visibleTabId !== null && key === visibleTabId);
+    }
+  }
+
+  function updateNavState(tabId, webview) {
+    try {
+      const canGoBack = typeof webview.canGoBack === 'function' ? !!webview.canGoBack() : undefined;
+      const canGoForward = typeof webview.canGoForward === 'function' ? !!webview.canGoForward() : undefined;
+      state.navState.set(String(tabId), { canGoBack, canGoForward });
+    } catch {
+      return;
+    }
+    if (sameId(state.activeTabId, tabId)) renderToolbar();
+  }
+
+  function reportTabUpdate(tabId, patch) {
+    const bridge = getBridge();
+    const tabs = bridge ? bridge.tabs : null;
+    if (!tabs || typeof tabs.updateState !== 'function') return;
+    try {
+      Promise.resolve(tabs.updateState(tabId, patch)).catch(() => {});
+    } catch {
+      // Optional bridge hook must not break UI updates.
+    }
+  }
+
+  function applyTabPatch(tabId, patch, report = true) {
+    const tab = findTab(tabId);
+    if (!tab) return;
+    Object.assign(tab, patch);
+    renderTabStrip();
+    if (sameId(state.activeTabId, tabId)) {
+      renderToolbar();
+    }
+    syncWebviews();
+    updatePanelMode();
+    if (report && patch && Object.keys(patch).length) reportTabUpdate(tabId, patch);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 标签页操作
+  // ---------------------------------------------------------------------------
+
+  function applyTabsPayload(payload, options = {}) {
+    if (!payload || !Array.isArray(payload.tabs)) return;
+    const { render = true } = options;
+    const previousActive = state.activeTabId;
+    const tabs = [];
+    for (const raw of payload.tabs) {
+      const tab = cloneTab(raw);
+      if (tab) tabs.push(tab);
+    }
+    state.tabs = tabs;
+    let nextActive = payload.activeTabId === undefined ? state.activeTabId : payload.activeTabId;
+    if (nextActive !== null && nextActive !== undefined && !tabs.some((tab) => sameId(tab.id, nextActive))) {
+      nextActive = null;
+    }
+    state.activeTabId = nextActive === undefined ? null : nextActive;
+    if (!sameOptionalId(previousActive, state.activeTabId) && state.overlayPanel) {
+      state.overlayPanel = null;
+      state.panelKey = null;
+    }
+    if (render) refreshUi();
+  }
+
+  async function loadInitialTabs() {
+    try {
+      const result = await callBridge('tabs', 'list');
+      if (result && Array.isArray(result.tabs)) {
+        state.tabs = result.tabs.map(cloneTab).filter(Boolean);
+        state.activeTabId = result.activeTabId === undefined ? null : result.activeTabId;
+        if (state.activeTabId !== null && !state.tabs.some((tab) => sameId(tab.id, state.activeTabId))) {
+          state.activeTabId = null;
+        }
+      }
+    } catch {
+      state.tabs = [];
+      state.activeTabId = null;
+    }
+  }
+
+  async function reloadTabsList() {
+    if (!state.connected || !hasBridgeMethod('tabs', 'list')) return;
+    try {
+      const result = await callBridge('tabs', 'list');
+      applyTabsPayload(result);
+    } catch (error) {
+      showToast(`读取标签页失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  async function createTab(url) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return null;
+    }
+    if (!requireBridgeMethod('tabs', 'create')) return null;
+    try {
+      const params = url ? { url, activate: true } : { activate: true };
+      const created = await callBridge('tabs', 'create', params);
+      const tab = cloneTab(created);
+      if (tab) {
+        if (!state.tabs.some((item) => sameId(item.id, tab.id))) state.tabs.push(tab);
+        state.activeTabId = tab.id;
+        state.overlayPanel = null;
+        state.panelKey = null;
+        closePopovers();
+        closeDrawer();
+        refreshUi();
+        return tab;
+      }
+      await reloadTabsList();
+      return activeTab();
+    } catch (error) {
+      showToast(`新建标签页失败：${errorText(error)}`, 'error');
+      return null;
+    }
+  }
+
+  async function closeTab(id) {
+    const tab = findTab(id);
+    if (!tab) return;
+    if (tab.owner === 'session') {
+      showToast('会话标签不可关闭');
+      return;
+    }
+    if (!requireBridgeMethod('tabs', 'close')) return;
+    try {
+      await callBridge('tabs', 'close', id);
+    } catch (error) {
+      showToast(`关闭标签页失败：${errorText(error)}`, 'error');
+      return;
+    }
+    const index = state.tabs.findIndex((item) => sameId(item.id, id));
+    const userTabs = visibleUserTabs();
+    state.tabs = state.tabs.filter((item) => !sameId(item.id, id));
+    removeWebview(id);
+    if (sameId(state.activeTabId, id)) {
+      const removedIndex = userTabs.findIndex((item) => sameId(item.id, id));
+      const remainingUserTabs = userTabs.filter((item) => !sameId(item.id, id));
+      const next =
+        (removedIndex >= 0
+          ? remainingUserTabs[Math.min(removedIndex, remainingUserTabs.length - 1)]
+          : null) ||
+        state.tabs[Math.min(index, state.tabs.length - 1)] ||
+        state.tabs[index - 1] ||
+        null;
+      state.activeTabId = next ? next.id : null;
+    }
+    refreshUi();
+  }
+
+  async function closeActiveTab() {
+    const tab = activeTab();
+    if (!tab) return;
+    if (tab.owner === 'session') {
+      showToast('会话标签不可关闭');
+      return;
+    }
+    await closeTab(tab.id);
+  }
+
+  async function openSessionHere() {
+    if (!requireBridgeMethod('app', 'openSessionHere')) return;
+    const tab = activeTab();
+    const activeTabUrl = tab && !isBlankUrl(tab.url) ? tab.url : '';
+    const result = await callBridge('app', 'openSessionHere', { url: activeTabUrl });
+    if (result && result.canceled === true) return;
+    if (result && result.ok === false) {
+      throw new Error(result.error ? String(result.error) : '打开会话失败');
+    }
+    showToast('已在 ZCode 打开工作区草稿');
+  }
+
+  async function activateTab(id) {
+    const tab = findTab(id);
+    if (!tab) return;
+    closePopovers();
+    closeDrawer();
+    const previousActive = state.activeTabId;
+    state.overlayPanel = null;
+    state.panelKey = null;
+    state.activeTabId = tab.id;
+    refreshUi();
+    if (!hasBridgeMethod('tabs', 'activate')) return;
+    try {
+      await callBridge('tabs', 'activate', tab.id);
+    } catch (error) {
+      state.activeTabId = previousActive;
+      refreshUi();
+      showToast(`切换标签页失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  async function navigateActive(url) {
+    if (typeof url !== 'string' || !url) return;
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    closePopovers();
+    closeDrawer();
+    state.overlayPanel = null;
+    state.panelKey = null;
+    state.addressDirty = false;
+    let tab = activeTab();
+    if (!tab) {
+      await createTab(url);
+      return;
+    }
+    if (!requireBridgeMethod('tabs', 'navigate')) return;
+    const previousUrl = tab.url;
+    const previousLoading = tab.loading;
+    tab.url = url;
+    tab.loading = true;
+    refreshUi();
+    try {
+      await callBridge('tabs', 'navigate', tab.id, url);
+    } catch (error) {
+      tab.url = previousUrl;
+      tab.loading = previousLoading;
+      refreshUi();
+      showToast(`导航失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  async function submitAddress() {
+    const parsed = normalizeAddress(els.addressInput.value);
+    if (parsed.error) {
+      els.addressInput.setAttribute('aria-invalid', 'true');
+      showToast(parsed.error, 'error');
+      return;
+    }
+    els.addressInput.removeAttribute('aria-invalid');
+    state.addressDirty = false;
+    await navigateActive(parsed.url);
+    if (els.addressInput) {
+      try {
+        els.addressInput.blur();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async function goBack() {
+    const tab = activeTab();
+    if (!tab) return;
+    if (!requireBridgeMethod('tabs', 'back')) return;
+    await callBridge('tabs', 'back', tab.id);
+  }
+
+  async function goForward() {
+    const tab = activeTab();
+    if (!tab) return;
+    if (!requireBridgeMethod('tabs', 'forward')) return;
+    await callBridge('tabs', 'forward', tab.id);
+  }
+
+  async function reloadOrStop() {
+    const tab = activeTab();
+    if (!tab || isBlankUrl(tab.url)) return;
+    const wasLoading = !!tab.loading;
+    if (wasLoading) {
+      if (!requireBridgeMethod('tabs', 'stop')) return;
+      await callBridge('tabs', 'stop', tab.id);
+      tab.loading = false;
+    } else {
+      if (!requireBridgeMethod('tabs', 'reload')) return;
+      tab.loading = true;
+      await callBridge('tabs', 'reload', tab.id);
+    }
+    renderTabStrip();
+    renderToolbar();
+  }
+
+  async function toggleStar() {
+    const tab = activeTab();
+    if (!tab || isBlankUrl(tab.url)) {
+      showToast('当前页没有可收藏的地址');
+      return;
+    }
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    if (!state.bookmarksLoaded) {
+      await refreshBookmarks({ silent: true, skipRender: true });
+    }
+    const key = urlKey(tab.url);
+    const matches = state.bookmarkIndex.get(key) || [];
+    if (matches.length) {
+      if (!requireBridgeMethod('bookmarks', 'remove')) return;
+      for (const bookmark of matches) {
+        await callBridge('bookmarks', 'remove', bookmark.id);
+      }
+      showToast('已取消收藏当前页');
+    } else {
+      if (!requireBridgeMethod('bookmarks', 'add')) return;
+      const root = state.bookmarks;
+      if (!root) {
+        showToast('书签尚未加载', 'error');
+        return;
+      }
+      await callBridge('bookmarks', 'add', {
+        parentId: root.id,
+        title: tabDisplayTitle(tab),
+        url: tab.url,
+      });
+      showToast('已收藏当前页');
+    }
+    await refreshBookmarks({ silent: true });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 会话抽屉、菜单与弹层
+  // ---------------------------------------------------------------------------
+
+  function openDrawer() {
+    if (!els.sessionDrawer) return;
+    state.sessionsOpen = true;
+    renderSessionDrawer();
+    els.sessionDrawer.hidden = false;
+    els.drawerBackdrop.hidden = false;
+    els.sessionToggle.setAttribute('aria-expanded', 'true');
+    closeMenuPopover();
+    closeBookmarkPopover();
+  }
+
+  function closeDrawer() {
+    if (!els.sessionDrawer) return;
+    state.sessionsOpen = false;
+    els.sessionDrawer.hidden = true;
+    els.drawerBackdrop.hidden = true;
+    if (els.sessionToggle) els.sessionToggle.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleSessionDrawer() {
+    if (!state.connected) return;
+    if (state.sessionsOpen) closeDrawer();
+    else openDrawer();
+  }
+
+  function closeMenuPopover() {
+    if (!els.menuPopover) return;
+    els.menuPopover.hidden = true;
+    if (els.menuBtn) els.menuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleMenuPopover() {
+    if (!els.menuPopover) return;
+    if (!els.menuPopover.hidden) {
+      closeMenuPopover();
+      return;
+    }
+    closeBookmarkPopover();
+    closeDrawer();
+    els.menuPopover.hidden = false;
+    els.menuBtn.setAttribute('aria-expanded', 'true');
+    positionPopover(els.menuPopover, els.menuBtn, 200);
+  }
+
+  function closePopovers() {
+    closeMenuPopover();
+    closeBookmarkPopover();
+  }
+
+  function onDocumentClick(event) {
+    const target = event ? event.target : null;
+    if (els.menuPopover && !els.menuPopover.hidden) {
+      if (
+        !target ||
+        typeof target.nodeType !== 'number' ||
+        (!els.menuPopover.contains(target) && !els.menuBtn.contains(target))
+      ) {
+        closeMenuPopover();
+      }
+    }
+    if (els.bookmarkPopover && !els.bookmarkPopover.hidden) {
+      const insideFolderButton =
+        target && typeof target.closest === 'function' && target.closest('.bookmark-bar-item.is-folder');
+      if (
+        !target ||
+        typeof target.nodeType !== 'number' ||
+        (!els.bookmarkPopover.contains(target) && !insideFolderButton)
+      ) {
+        closeBookmarkPopover();
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内容区面板与内部页
+  // ---------------------------------------------------------------------------
+
+  function computePanelMode() {
+    if (!state.connected) return 'disconnected';
+    if (state.overlayPanel) return state.overlayPanel;
+    const active = activeTab();
+    if (!active) return 'newtab';
+    if (isBlankUrl(active.url)) return 'newtab';
+    if (!isSafePageUrl(active.url)) return 'unsupported';
+    return null;
+  }
+
+  function updatePanelMode() {
+    if (!els.internalPanel) return;
+    const desired = computePanelMode();
+    const active = activeTab();
+    const key = desired === 'unsupported' ? `unsupported:${active ? active.url : ''}` : desired;
+    if (desired !== state.panelMode || key !== state.panelKey) {
+      state.panelMode = desired;
+      state.panelKey = key;
+      if (desired === null) {
+        els.internalPanel.hidden = true;
+        els.internalPanel.replaceChildren();
+      } else {
+        renderInternalPanel();
+      }
+    } else if (desired === null) {
+      els.internalPanel.hidden = true;
+    }
+    updateWebviewVisibility();
+    if (desired === 'newtab') prepareNewtabData();
+  }
+
+  function renderInternalPanel() {
+    if (!els.internalPanel) return;
+    const mode = state.panelMode;
+    if (!mode) {
+      els.internalPanel.hidden = true;
+      return;
+    }
+    let content = null;
+    switch (mode) {
+      case 'disconnected':
+        content = buildDisconnectedPanel();
+        break;
+      case 'newtab':
+        content = buildNewtabPanel();
+        break;
+      case 'bookmarks':
+        content = buildBookmarksPanel();
+        break;
+      case 'history':
+        content = buildHistoryPanel();
+        break;
+      case 'passwords':
+        content = buildPasswordsPanel();
+        break;
+      case 'capabilities':
+        content = buildCapabilitiesPanel();
+        break;
+      case 'about':
+        content = buildAboutPanel();
+        break;
+      case 'unsupported':
+        content = buildUnsupportedPanel();
+        break;
+      default:
+        content = null;
+    }
+    els.internalPanel.hidden = false;
+    if (content) els.internalPanel.replaceChildren(content);
+    else els.internalPanel.replaceChildren();
+    if (mode === 'newtab') renderNewtabSections();
+  }
+
+  function openInternalPanel(panel) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    closePopovers();
+    closeDrawer();
+    state.overlayPanel = panel;
+    state.panelKey = null;
+    if (panel === 'history') {
+      state.history.query = '';
+      state.history.entries = [];
+      state.history.error = '';
+      state.history.loading = true;
+    }
+    if (panel === 'passwords') {
+      state.passwords.query = '';
+      state.passwords.error = '';
+      state.passwords.loading = false;
+      state.passwords.checked = false;
+    }
+    if (panel === 'capabilities') {
+      state.capabilities.error = '';
+      state.capabilities.loading = true;
+    }
+    updatePanelMode();
+    if (panel === 'bookmarks') {
+      void runSafe(() => refreshBookmarks({ silent: true }), '读取书签失败');
+    } else if (panel === 'history') {
+      void runSafe(loadHistory, '读取历史记录失败');
+    } else if (panel === 'passwords') {
+      void runSafe(checkPasswordStatus, '读取密码库状态失败');
+    } else if (panel === 'capabilities') {
+      void runSafe(loadCapabilities, '读取能力列表失败');
+    }
+  }
+
+  function closeOverlayPanel() {
+    if (!state.overlayPanel) return;
+    state.overlayPanel = null;
+    state.panelKey = null;
+    updatePanelMode();
+  }
+
+  function pageRoot(name) {
+    return el('div', { class: 'page', dataset: { panel: name } });
+  }
+
+  function pageHeader(title, subtitle, actions) {
+    const heading = el('div', { class: 'page-heading' }, el('h1', { class: 'page-title', text: title }));
+    if (subtitle) heading.append(el('p', { class: 'page-subtitle', text: subtitle }));
+    const header = el('div', { class: 'page-header' }, heading);
+    if (actions && actions.length) header.append(el('div', { class: 'page-actions' }, actions));
+    return header;
+  }
+
+  function emptyText(text) {
+    return el('div', { class: 'empty-state', text });
+  }
+
+  function buildInlineError(message, retry) {
+    const box = el('div', { class: 'form-error', attrs: { role: 'alert' } }, el('span', { text: message }));
+    if (retry) {
+      const btn = el('button', {
+        type: 'button',
+        class: 'btn btn-sm',
+        text: '重试',
+        styles: { marginLeft: '8px' },
+      });
+      btn.addEventListener('click', () => retry());
+      box.append(btn);
+    }
+    return box;
+  }
+
+  function buildDisconnectedPanel() {
+    const root = pageRoot('disconnected');
+    const card = el('div', { class: 'card notice-card' });
+    card.append(
+      el('h1', { text: STRINGS.disconnected }),
+      el('p', { text: STRINGS.disconnectedDetail }),
+      el('p', {
+        class: 'muted',
+        text: '标签、导航与本地数据操作已停用；通过主进程 BrowserWindow 加载本页面后将自动恢复。',
+      }),
+    );
+    root.append(card);
+    return root;
+  }
+
+  function buildUnsupportedPanel() {
+    const root = pageRoot('unsupported');
+    const active = activeTab();
+    const card = el('div', { class: 'card notice-card' });
+    card.append(
+      el('h1', { text: '无法打开此地址' }),
+      el('p', { text: '当前地址的协议不在浏览器视图的支持范围内。' }),
+      el('p', { class: 'muted', text: active ? active.url : '' }),
+    );
+    root.append(card);
+    return root;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 新标签页
+  // ---------------------------------------------------------------------------
+
+  function computeQuickLinks() {
+    const rootBookmarks =
+      state.bookmarks && Array.isArray(state.bookmarks.children)
+        ? state.bookmarks.children
+            .filter((node) => isBookmarkNode(node))
+            .slice(0, 8)
+            .map((node) => ({ title: nodeTitle(node, node.url), url: node.url.trim() }))
+        : [];
+    if (rootBookmarks.length) return rootBookmarks;
+    const topHistory = [...state.recentHistory]
+      .filter((entry) => entry && typeof entry.url === 'string' && entry.url.trim())
+      .sort((left, right) => (Number(right.visitCount) || 0) - (Number(left.visitCount) || 0))
+      .slice(0, 6)
+      .map((entry) => ({ title: entry.title || hostLabel(entry.url) || entry.url, url: entry.url.trim() }));
+    if (topHistory.length) return topHistory;
+    return DEFAULT_QUICK_LINKS;
+  }
+
+  function buildNewtabPanel() {
+    const root = pageRoot('newtab');
+    const wrap = el('div', { class: 'newtab' });
+    wrap.append(el('h1', { class: 'newtab-title', text: STRINGS.newTab }));
+    const form = el('form', { class: 'newtab-search', attrs: { role: 'search' } });
+    const input = el('input', {
+      class: 'newtab-search-input',
+      type: 'search',
+      placeholder: '搜索或输入网址',
+      attrs: { 'aria-label': '搜索或输入网址', autocomplete: 'off', spellcheck: 'false' },
+    });
+    const submit = el('button', { class: 'btn btn-primary', type: 'submit' }, el('span', { text: '搜索' }));
+    form.append(input, submit);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void submitNewtabSearch(input.value);
+    });
+    wrap.append(form);
+    wrap.append(
+      el(
+        'section',
+        { class: 'newtab-section' },
+        el('h2', { class: 'section-title', text: '常用入口' }),
+        el('div', { class: 'quick-grid', dataset: { newtab: 'quick' } }),
+      ),
+    );
+    wrap.append(
+      el(
+        'section',
+        { class: 'newtab-section' },
+        el('h2', { class: 'section-title', text: '最近访问' }),
+        el('div', { class: 'recent-list', dataset: { newtab: 'recent' } }),
+      ),
+    );
+    root.append(wrap);
+    return root;
+  }
+
+  function renderNewtabSections() {
+    if (state.panelMode !== 'newtab') return;
+    const quickGrid = els.internalPanel.querySelector('[data-newtab="quick"]');
+    const recentList = els.internalPanel.querySelector('[data-newtab="recent"]');
+    if (!quickGrid || !recentList) return;
+    const quickFragment = document.createDocumentFragment();
+    for (const item of computeQuickLinks()) {
+      const card = el('button', {
+        type: 'button',
+        class: 'quick-card',
+        title: item.url,
+        dataset: { quickUrl: item.url },
+      });
+      card.append(
+        el('span', { class: 'quick-card-title', text: item.title || hostLabel(item.url) || item.url }),
+        el('span', { class: 'quick-card-url', text: item.url }),
+      );
+      card.addEventListener('click', () => {
+        void runSafe(() => navigateActive(item.url), '导航失败');
+      });
+      quickFragment.append(card);
+    }
+    quickGrid.replaceChildren(quickFragment);
+
+    const recentFragment = document.createDocumentFragment();
+    const recent = state.recentHistory.slice(0, 8);
+    if (!recent.length) {
+      recentFragment.append(emptyText(STRINGS.emptyHistory));
+    } else {
+      for (const entry of recent) {
+        const url = typeof entry.url === 'string' ? entry.url : '';
+        if (!url) continue;
+        const button = el('button', {
+          type: 'button',
+          class: 'recent-item',
+          title: url,
+          dataset: { recentUrl: url },
+        });
+        button.append(
+          createFavicon({ url, title: entry.title || '' }),
+          el(
+            'span',
+            { class: 'recent-item-main' },
+            el('span', { class: 'recent-item-title', text: entry.title || hostLabel(url) || url }),
+            el('span', { class: 'recent-item-url', text: url }),
+          ),
+          el('span', { class: 'recent-item-time', text: formatTime(entry.lastVisitAt) }),
+        );
+        button.addEventListener('click', () => {
+          void runSafe(() => navigateActive(url), '导航失败');
+        });
+        recentFragment.append(button);
+      }
+    }
+    recentList.replaceChildren(recentFragment);
+  }
+
+  function prepareNewtabData(force = false) {
+    if (!state.connected || state.newtabLoading) return;
+    if (state.newtabLoaded && !force) return;
+    state.newtabLoading = true;
+    void (async () => {
+      let entries = [];
+      if (hasBridgeMethod('history', 'search')) {
+        try {
+          const result = await callBridge('history', 'search', '', 8);
+          if (Array.isArray(result)) entries = result;
+        } catch {
+          entries = [];
+        }
+      }
+      state.recentHistory = entries;
+      state.newtabLoaded = true;
+      state.newtabLoading = false;
+      if (state.panelMode === 'newtab') renderNewtabSections();
+    })();
+  }
+
+  async function submitNewtabSearch(raw) {
+    const value = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!value) return;
+    const parsed = normalizeAddress(value);
+    let target;
+    if (!parsed.error && parsed.url && !isBlankUrl(parsed.url)) target = parsed.url;
+    else target = `${SEARCH_URL}${encodeURIComponent(value)}`;
+    await navigateActive(target);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 书签管理页
+  // ---------------------------------------------------------------------------
+
+  function buildBookmarksPanel() {
+    const root = pageRoot('bookmarks');
+    const actions = [
+      buttonNode('新建书签', { kind: 'btn-primary', icon: 'plus', onClick: () => openBookmarkForm(null) }),
+      buttonNode('新建文件夹', { icon: 'folder', onClick: () => openFolderForm(null) }),
+      buttonNode('导入 Firefox HTML', {
+        onClick: () => {
+          if (requireBridgeMethod('bookmarks', 'importFirefoxHtml')) els.bookmarkImportFile.click();
+        },
+      }),
+      buttonNode('从 Firefox 导入', { onClick: () => importBookmarksFromFirefox() }),
+      buttonNode('导出 HTML', { onClick: () => exportBookmarks() }),
+      buttonNode('刷新', { onClick: () => refreshBookmarks() }),
+    ];
+    root.append(
+      pageHeader('书签管理', '管理本地书签与文件夹，支持 Firefox / Netscape 书签 HTML 导入导出', actions),
+    );
+    const tree = state.bookmarks;
+    if (!tree) {
+      root.append(emptyText(state.bookmarksLoaded ? '书签不可用' : '正在加载书签…'));
+      return root;
+    }
+    const selected = ensureSelectedFolder() || tree;
+    const folders = walkFolders(tree);
+    const layout = el('div', { class: 'manager-layout' });
+    const aside = el('aside', { class: 'folder-tree', attrs: { 'aria-label': '书签文件夹' } });
+    for (const { node, depth } of folders) {
+      const item = el('button', {
+        type: 'button',
+        class: `folder-tree-item${sameId(node.id, selected.id) ? ' is-active' : ''}`,
+        title: nodeTitle(node, '未命名文件夹'),
+        dataset: { folderId: String(node.id) },
+        styles: { paddingLeft: `${8 + depth * 14}px` },
+      });
+      item.append(
+        el('span', { class: 'icon' }, makeIcon('folder', 13)),
+        el('span', { text: nodeTitle(node, '书签') }),
+      );
+      item.addEventListener('click', () => {
+        state.bookmarkManager.selectedFolderId = node.id;
+        renderInternalPanel();
+      });
+      aside.append(item);
+    }
+    const pathNodes = folderPathNodes(tree, selected.id) || [tree];
+    const breadcrumb = pathNodes.map((node) => nodeTitle(node, '书签')).join(' / ');
+    const children = Array.isArray(selected.children) ? selected.children : [];
+    const list = el('div', { class: 'folder-list' });
+    if (!children.length) list.append(emptyText('此文件夹为空'));
+    for (const child of children) {
+      if (isFolderNode(child)) list.append(buildBookmarkRow(child, true));
+      else if (isBookmarkNode(child)) list.append(buildBookmarkRow(child, false));
+    }
+    const main = el(
+      'section',
+      { class: 'manager-main' },
+      el(
+        'div',
+        { class: 'manager-main-header' },
+        el('div', { class: 'breadcrumb', text: breadcrumb }),
+        el('span', { class: 'muted', text: `${children.length} 项` }),
+      ),
+      list,
+    );
+    layout.append(aside, main);
+    root.append(layout);
+    return root;
+  }
+
+  function buildBookmarkRow(node, isFolder) {
+    const row = el('div', { class: 'list-row', dataset: { bookmarkId: String(node.id) } });
+    const mainBtn = el('button', { type: 'button', class: 'row-main' });
+    mainBtn.append(
+      el('span', { class: 'icon' }, makeIcon(isFolder ? 'folder' : 'bookmark', 14)),
+      el(
+        'span',
+        { class: 'row-text' },
+        el('span', { class: 'row-title', text: nodeTitle(node, isFolder ? '未命名文件夹' : node.url) }),
+        el('span', {
+          class: 'row-subtitle',
+          text: isFolder ? `文件夹 · ${(node.children || []).length} 项` : node.url,
+        }),
+      ),
+    );
+    if (isFolder) {
+      mainBtn.addEventListener('click', () => {
+        state.bookmarkManager.selectedFolderId = node.id;
+        renderInternalPanel();
+      });
+    } else {
+      mainBtn.addEventListener('click', () => {
+        closeOverlayPanel();
+        void runSafe(() => navigateActive(node.url.trim()), '导航失败');
+      });
+    }
+    const actions = el('div', { class: 'row-actions' });
+    if (!isFolder) {
+      actions.append(
+        buttonNode('打开', {
+          kind: 'btn-sm',
+          onClick: () => {
+            closeOverlayPanel();
+            return navigateActive(node.url.trim());
+          },
+        }),
+      );
+    }
+    actions.append(
+      buttonNode(isFolder ? '重命名' : '编辑', {
+        kind: 'btn-sm',
+        onClick: () => {
+          if (isFolder) openFolderForm(node);
+          else openBookmarkForm(node);
+        },
+      }),
+      buttonNode('删除', { kind: 'btn-sm btn-danger', onClick: () => confirmDeleteBookmark(node, isFolder) }),
+    );
+    row.append(mainBtn, actions);
+    return row;
+  }
+
+  function populateFolderSelect(select, folders, selectedId) {
+    for (const { node, depth } of folders) {
+      const option = el('option', {
+        value: String(node.id),
+        text: `${'\u00a0\u00a0'.repeat(depth)}${nodeTitle(node, '书签')}`,
+      });
+      if (selectedId !== null && selectedId !== undefined && sameId(node.id, selectedId))
+        option.selected = true;
+      select.append(option);
+    }
+  }
+
+  function openBookmarkForm(editNode) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    const tree = state.bookmarks;
+    if (!tree) {
+      showToast('书签尚未加载', 'error');
+      return;
+    }
+    const editing = !!editNode;
+    if (!editing && !requireBridgeMethod('bookmarks', 'add')) return;
+    if (editing && !requireBridgeMethod('bookmarks', 'update')) return;
+    const defaultParent = ensureSelectedFolder() || tree;
+    const folders = walkFolders(tree);
+    const byId = new Map(folders.map(({ node }) => [String(node.id), node]));
+    let titleInput = null;
+    let urlInput = null;
+    let parentSelect = null;
+    openFormModal({
+      title: editing ? '编辑书签' : '新建书签',
+      submitLabel: editing ? '保存' : '添加',
+      build(body) {
+        const active = activeTab();
+        const initialUrl = editing ? editNode.url : active && !isBlankUrl(active.url) ? active.url : '';
+        titleInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: editing ? nodeTitle(editNode, '') : '',
+          placeholder: '书签标题',
+          attrs: { spellcheck: 'false' },
+        });
+        urlInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: initialUrl || '',
+          placeholder: 'https://example.com',
+          attrs: { spellcheck: 'false' },
+        });
+        body.append(formField('标题', titleInput, '留空时使用网址作为标题'), formField('网址', urlInput));
+        if (!editing) {
+          parentSelect = el('select', { class: 'select' });
+          populateFolderSelect(parentSelect, folders, defaultParent.id);
+          body.append(formField('父文件夹', parentSelect));
+        }
+      },
+      async onSubmit() {
+        const parsed = normalizeAddress(urlInput.value);
+        if (parsed.error) throw new Error(parsed.error);
+        if (!parsed.url || isBlankUrl(parsed.url)) throw new Error('请输入有效的书签网址');
+        const title = String(titleInput.value || '').trim() || parsed.url;
+        const url = parsed.url;
+        if (editing) {
+          await callBridge('bookmarks', 'update', editNode.id, { title, url });
+          showToast('书签已更新');
+        } else {
+          const parentNode = byId.get(parentSelect.value) || defaultParent;
+          await callBridge('bookmarks', 'add', { parentId: parentNode.id, title, url });
+          state.bookmarkManager.selectedFolderId = parentNode.id;
+          showToast('已添加书签');
+        }
+        await refreshBookmarks({ silent: true });
+      },
+    });
+  }
+
+  function canCreateFolder() {
+    return hasBridgeMethod('bookmarks', 'addFolder') || hasBridgeMethod('bookmarks', 'add');
+  }
+
+  async function addBookmarkFolder(parentId, title) {
+    if (hasBridgeMethod('bookmarks', 'addFolder')) {
+      return callBridge('bookmarks', 'addFolder', { parentId, title });
+    }
+    // 约定之外的兼容形态：bookmarks.add 仅传 parentId/title/kind 创建文件夹。
+    return callBridge('bookmarks', 'add', { parentId, title, kind: 'folder' });
+  }
+
+  function openFolderForm(editNode) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    const tree = state.bookmarks;
+    if (!tree) {
+      showToast('书签尚未加载', 'error');
+      return;
+    }
+    const editing = !!editNode;
+    if (!editing && !canCreateFolder()) {
+      showToast('当前主进程未提供新建文件夹接口。', 'error');
+      return;
+    }
+    if (editing && !requireBridgeMethod('bookmarks', 'update')) return;
+    const defaultParent = ensureSelectedFolder() || tree;
+    const folders = walkFolders(tree);
+    const byId = new Map(folders.map(({ node }) => [String(node.id), node]));
+    let nameInput = null;
+    let parentSelect = null;
+    openFormModal({
+      title: editing ? '重命名文件夹' : '新建文件夹',
+      submitLabel: editing ? '保存' : '创建',
+      build(body) {
+        nameInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: editing ? nodeTitle(editNode, '') : '',
+          placeholder: '文件夹名称',
+          attrs: { spellcheck: 'false' },
+        });
+        body.append(formField('名称', nameInput));
+        if (!editing) {
+          parentSelect = el('select', { class: 'select' });
+          populateFolderSelect(parentSelect, folders, defaultParent.id);
+          body.append(formField('父文件夹', parentSelect));
+        }
+      },
+      async onSubmit() {
+        const title = String(nameInput.value || '').trim();
+        if (!title) throw new Error('请输入文件夹名称');
+        if (editing) {
+          await callBridge('bookmarks', 'update', editNode.id, { title });
+          showToast('文件夹已重命名');
+        } else {
+          const parentNode = byId.get(parentSelect.value) || defaultParent;
+          await addBookmarkFolder(parentNode.id, title);
+          state.bookmarkManager.selectedFolderId = parentNode.id;
+          showToast('已新建文件夹');
+        }
+        await refreshBookmarks({ silent: true });
+      },
+    });
+  }
+
+  function confirmDeleteBookmark(node, isFolder) {
+    if (!requireBridgeMethod('bookmarks', 'remove')) return;
+    const title = nodeTitle(node, isFolder ? '未命名文件夹' : node.url);
+    const message = isFolder ? `确认删除文件夹「${title}」及其中的全部书签？` : `确认删除书签「${title}」？`;
+    confirmAction({
+      title: '删除书签',
+      message,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        await callBridge('bookmarks', 'remove', node.id);
+        if (isFolder && state.bookmarks) {
+          const root = state.bookmarks;
+          const selected = state.bookmarkManager.selectedFolderId;
+          if (selected !== null && (sameId(selected, node.id) || findFolderById(node, selected))) {
+            state.bookmarkManager.selectedFolderId = root.id;
+          }
+        }
+        showToast('已删除');
+        await refreshBookmarks({ silent: true });
+      },
+    });
+  }
+
+  async function exportBookmarks() {
+    if (!requireBridgeMethod('bookmarks', 'exportHtml')) return;
+    const html = await callBridge('bookmarks', 'exportHtml');
+    if (typeof html !== 'string') throw new Error('导出内容为空');
+    if (downloadText('bookmarks.html', html, 'text/html;charset=utf-8')) {
+      showToast('已导出书签 HTML');
+    } else {
+      openTextExportModal('导出书签 HTML', html, 'bookmarks.html', 'text/html;charset=utf-8');
+    }
+  }
+
+  function readFileText(file) {
+    if (file && typeof file.text === 'function') return file.text();
+    return new Promise((resolve, reject) => {
+      if (typeof FileReader !== 'function') {
+        reject(new Error('当前环境不支持文件读取'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+      reader.readAsText(file);
+    });
+  }
+
+  async function handleBookmarkImportFile() {
+    const input = els.bookmarkImportFile;
+    const file = input && input.files && input.files[0];
+    if (input) input.value = '';
+    if (!file) return;
+    if (!requireBridgeMethod('bookmarks', 'importFirefoxHtml')) return;
+    const text = await readFileText(file);
+    await callBridge('bookmarks', 'importFirefoxHtml', text);
+    await refreshBookmarks({ silent: true });
+    showToast('已导入 Firefox 书签');
+  }
+
+  async function importBookmarksFromFirefox() {
+    if (!requireBridgeMethod('bookmarks', 'importFirefoxProfile')) return;
+    try {
+      const result = await callBridge('bookmarks', 'importFirefoxProfile');
+      if (result && typeof result === 'object' && result.ok === false) {
+        throw new Error(errorText(result.error || '导入失败'));
+      }
+      const imported =
+        result && typeof result === 'object' && typeof result.imported === 'number' ? result.imported : 0;
+      await refreshBookmarks({ silent: true });
+      showToast(`已导入 ${imported} 条书签`);
+    } catch (error) {
+      showToast(`导入 Firefox 书签失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 历史记录页
+  // ---------------------------------------------------------------------------
+
+  function buildHistoryPanel() {
+    const root = pageRoot('history');
+    root.append(
+      pageHeader('历史记录', '本地浏览记录，可按标题或网址搜索', [
+        buttonNode('从 Firefox 导入', { onClick: () => importHistoryFromFirefox() }),
+        buttonNode('清空全部', { kind: 'btn-danger', onClick: () => confirmClearHistory() }),
+        buttonNode('刷新', { onClick: () => loadHistory() }),
+      ]),
+    );
+    const searchWrap = el('form', { class: 'password-search' });
+    const input = el('input', {
+      class: 'input',
+      type: 'search',
+      value: state.history.query,
+      placeholder: '搜索标题或网址',
+      attrs: { 'aria-label': '搜索历史记录' },
+    });
+    searchWrap.append(input);
+    searchWrap.addEventListener('submit', (event) => {
+      event.preventDefault();
+      state.history.query = input.value;
+      void loadHistory();
+    });
+    input.addEventListener('input', () => {
+      state.history.query = input.value;
+      if (state.searchTimers.history) {
+        clearTimeout(state.searchTimers.history);
+        state.timers.delete(state.searchTimers.history);
+      }
+      state.searchTimers.history = setManagedTimeout(() => {
+        state.searchTimers.history = null;
+        void runSafe(loadHistory, '搜索历史记录失败');
+      }, 160);
+    });
+    root.append(searchWrap);
+    const results = el('div', { class: 'history-results', dataset: { historyResults: '1' } });
+    root.append(results);
+    renderHistoryResults(results);
+    return root;
+  }
+
+  function updateHistoryResults() {
+    if (state.panelMode !== 'history') return;
+    const container = els.internalPanel.querySelector('[data-history-results]');
+    if (container) renderHistoryResults(container);
+    else renderInternalPanel();
+  }
+
+  function renderHistoryResults(container) {
+    if (!container) return;
+    const h = state.history;
+    if (h.loading) {
+      container.replaceChildren(emptyText('正在加载历史记录…'));
+      return;
+    }
+    if (h.error) {
+      container.replaceChildren(buildInlineError(h.error, () => void loadHistory()));
+      return;
+    }
+    if (!h.entries.length) {
+      container.replaceChildren(emptyText(h.query ? '没有匹配的历史记录' : STRINGS.emptyHistory));
+      return;
+    }
+    const table = el('table', { class: 'data-table' });
+    table.append(
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', { text: '标题与网址' }),
+          el('th', { text: '最近访问' }),
+          el('th', { text: '次数' }),
+          el('th', { text: '操作' }),
+        ),
+      ),
+    );
+    const tbody = el('tbody');
+    for (const entry of h.entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const url = typeof entry.url === 'string' ? entry.url : '';
+      const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : url;
+      const row = el('tr', { dataset: { historyUrl: url } });
+      const titleCell = el('td', { class: 'cell-wrap' });
+      const link = el('button', { type: 'button', class: 'link-btn', title: url, text: title });
+      link.addEventListener('click', () => {
+        closeOverlayPanel();
+        void runSafe(() => navigateActive(url), '导航失败');
+      });
+      titleCell.append(link, el('span', { class: 'cell-url', text: url }));
+      const actionCell = el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'row-actions-cell' },
+          buttonNode('删除', { kind: 'btn-sm btn-danger', onClick: () => deleteHistoryEntry(entry) }),
+        ),
+      );
+      row.append(
+        titleCell,
+        el('td', { class: 'cell-muted', text: formatTime(entry.lastVisitAt) }),
+        el('td', {
+          class: 'cell-muted',
+          text: String(entry.visitCount === undefined ? 1 : entry.visitCount),
+        }),
+        actionCell,
+      );
+      tbody.append(row);
+    }
+    table.append(tbody);
+    container.replaceChildren(el('div', { class: 'table-wrap' }, table));
+  }
+
+  async function loadHistory() {
+    if (!state.connected) return;
+    state.history.loading = true;
+    state.history.error = '';
+    updateHistoryResults();
+    try {
+      if (!hasBridgeMethod('history', 'search')) throw new Error('当前主进程未提供历史记录接口');
+      const entries = await callBridge('history', 'search', state.history.query, HISTORY_LIMIT);
+      state.history.entries = Array.isArray(entries) ? entries : [];
+    } catch (error) {
+      state.history.entries = [];
+      state.history.error = errorText(error);
+    } finally {
+      state.history.loading = false;
+    }
+    updateHistoryResults();
+  }
+
+  async function deleteHistoryEntry(entry) {
+    if (!requireBridgeMethod('history', 'remove')) return;
+    const target = entry.id !== undefined && entry.id !== null ? entry.id : entry.url;
+    await callBridge('history', 'remove', target);
+    const hasId = entry.id !== undefined && entry.id !== null;
+    state.history.entries = state.history.entries.filter((item) => {
+      if (hasId && item.id !== undefined && item.id !== null) return !sameId(item.id, entry.id);
+      return item.url !== entry.url;
+    });
+    state.newtabLoaded = false;
+    updateHistoryResults();
+    showToast('已删除该条历史记录');
+  }
+
+  async function importHistoryFromFirefox() {
+    if (!requireBridgeMethod('history', 'importFirefoxProfile')) return;
+    try {
+      const result = await callBridge('history', 'importFirefoxProfile');
+      if (result && typeof result === 'object' && result.ok === false) {
+        throw new Error(errorText(result.error || '导入失败'));
+      }
+      const imported =
+        result && typeof result === 'object' && typeof result.imported === 'number' ? result.imported : 0;
+      await loadHistory();
+      showToast(`已导入 ${imported} 条历史记录`);
+    } catch (error) {
+      showToast(`导入 Firefox 历史记录失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  function confirmClearHistory() {
+    if (!requireBridgeMethod('history', 'clear')) return;
+    confirmAction({
+      title: '清空历史记录',
+      message: '确认清空全部历史记录？此操作无法撤销。',
+      confirmLabel: '清空',
+      onConfirm: async () => {
+        await callBridge('history', 'clear');
+        state.history.entries = [];
+        state.newtabLoaded = false;
+        updateHistoryResults();
+        showToast('历史记录已清空');
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 密码页
+  // ---------------------------------------------------------------------------
+
+  function buildPasswordsPanel() {
+    const root = pageRoot('passwords');
+    const p = state.passwords;
+    const actions = [];
+    if (p.unlocked) {
+      actions.push(
+        buttonNode('新增密码', { kind: 'btn-primary', icon: 'plus', onClick: () => openPasswordForm(null) }),
+        buttonNode('导入 JSON', { onClick: () => openPasswordImportModal() }),
+        buttonNode('从 Firefox 导入', { onClick: () => importPasswordsFromFirefox() }),
+        buttonNode('导出 JSON', { onClick: () => exportPasswords() }),
+        buttonNode('锁定', { onClick: () => lockPasswords() }),
+      );
+    }
+    root.append(pageHeader('密码', '本地加密保存站点凭据，主口令只在本地用于解密', actions));
+    if (!p.checked) {
+      root.append(emptyText('正在检查密码库状态…'));
+      return root;
+    }
+    if (!p.unlocked) {
+      root.append(buildPasswordsLockedView());
+      return root;
+    }
+    const searchWrap = el('div', { class: 'password-search' });
+    const input = el('input', {
+      class: 'input',
+      type: 'search',
+      value: p.query,
+      placeholder: '搜索站点、用户名或备注',
+      attrs: { 'aria-label': '搜索密码' },
+    });
+    input.addEventListener('input', () => {
+      state.passwords.query = input.value;
+      if (state.searchTimers.passwords) {
+        clearTimeout(state.searchTimers.passwords);
+        state.timers.delete(state.searchTimers.passwords);
+      }
+      state.searchTimers.passwords = setManagedTimeout(() => {
+        state.searchTimers.passwords = null;
+        void runSafe(refreshPasswordList, '搜索密码失败');
+      }, 160);
+    });
+    searchWrap.append(input);
+    root.append(searchWrap);
+    const listContainer = el('div', { class: 'password-results', dataset: { passwordResults: '1' } });
+    root.append(listContainer);
+    renderPasswordResults(listContainer);
+    return root;
+  }
+
+  function buildPasswordsLockedView() {
+    const p = state.passwords;
+    const card = el('div', { class: 'card locked-card' });
+    card.append(
+      el('span', { class: 'locked-icon' }, makeIcon('lock', 20)),
+      el('h2', { class: 'locked-title', text: '密码库已锁定' }),
+      el('p', { class: 'muted', text: '输入主口令解锁本地密码库。口令仅用于本地解密，不会离开本机。' }),
+    );
+    const form = el('form', { class: 'unlock-form' });
+    const input = el('input', {
+      class: 'input',
+      type: 'password',
+      placeholder: '主口令',
+      attrs: { 'aria-label': '主口令', autocomplete: 'current-password' },
+    });
+    const submit = el('button', { class: 'btn btn-primary', type: 'submit', text: '解锁' });
+    form.append(input, submit);
+    const error = el('div', { class: 'form-error', hidden: true, attrs: { role: 'alert' } });
+    if (p.error) {
+      error.textContent = p.error;
+      error.hidden = false;
+    }
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const passphrase = input.value;
+      if (!passphrase) {
+        error.textContent = '请输入主口令';
+        error.hidden = false;
+        return;
+      }
+      void (async () => {
+        submit.disabled = true;
+        error.hidden = true;
+        try {
+          const result = await callBridge('passwords', 'unlock', passphrase);
+          if (result && (result.ok === false || result.error)) {
+            error.textContent = (result && result.error) || '口令不正确';
+            error.hidden = false;
+            return;
+          }
+          input.value = '';
+          state.passwords.unlocked = true;
+          state.passwords.checked = true;
+          state.passwords.error = '';
+          await refreshPasswordList();
+          if (state.panelMode === 'passwords') renderInternalPanel();
+          showToast('密码库已解锁');
+        } catch (err) {
+          error.textContent = errorText(err);
+          error.hidden = false;
+        } finally {
+          submit.disabled = false;
+        }
+      })();
+    });
+    card.append(form, error);
+    return card;
+  }
+
+  async function loadPasswordEntries() {
+    if (!hasBridgeMethod('passwords', 'list')) throw new Error('当前主进程未提供密码接口');
+    const result = await callBridge('passwords', 'list', state.passwords.query || undefined);
+    if (Array.isArray(result)) {
+      state.passwords.entries = result;
+      state.passwords.error = '';
+    } else if (result && typeof result === 'object' && result.error) {
+      throw new Error(String(result.error));
+    } else {
+      state.passwords.entries = [];
+      state.passwords.error = '';
+    }
+  }
+
+  function updatePasswordResults() {
+    if (state.panelMode !== 'passwords') return;
+    const container = els.internalPanel.querySelector('[data-password-results]');
+    if (container) renderPasswordResults(container);
+    else renderInternalPanel();
+  }
+
+  async function refreshPasswordList() {
+    state.passwords.loading = true;
+    state.passwords.error = '';
+    updatePasswordResults();
+    try {
+      await loadPasswordEntries();
+    } catch (error) {
+      state.passwords.error = errorText(error);
+      const status = await callBridge('passwords', 'status').catch(() => null);
+      if (status && status.unlocked === false) {
+        state.passwords.unlocked = false;
+        state.passwords.entries = [];
+        state.passwords.loading = false;
+        if (state.panelMode === 'passwords') renderInternalPanel();
+        return;
+      }
+    }
+    state.passwords.loading = false;
+    updatePasswordResults();
+  }
+
+  async function checkPasswordStatus() {
+    try {
+      const status = await callBridge('passwords', 'status');
+      state.passwords.unlocked = !!(status && status.unlocked);
+      state.passwords.error = '';
+      if (state.passwords.unlocked) {
+        state.passwords.loading = true;
+        try {
+          await loadPasswordEntries();
+        } catch (error) {
+          state.passwords.error = errorText(error);
+          state.passwords.entries = [];
+        }
+        state.passwords.loading = false;
+      } else {
+        state.passwords.entries = [];
+      }
+    } catch (error) {
+      state.passwords.unlocked = false;
+      state.passwords.entries = [];
+      state.passwords.error = errorText(error);
+    } finally {
+      state.passwords.checked = true;
+    }
+    if (state.panelMode === 'passwords') renderInternalPanel();
+  }
+
+  function renderPasswordResults(container) {
+    if (!container) return;
+    const p = state.passwords;
+    if (p.loading) {
+      container.replaceChildren(emptyText('正在加载密码条目…'));
+      return;
+    }
+    if (p.error) {
+      container.replaceChildren(el('div', { class: 'form-error', text: p.error }));
+      return;
+    }
+    if (!p.entries.length) {
+      container.replaceChildren(emptyText(p.query ? '没有匹配的密码条目' : STRINGS.emptyPasswords));
+      return;
+    }
+    const table = el('table', { class: 'data-table' });
+    table.append(
+      el(
+        'thead',
+        {},
+        el('tr', {}, ...['站点', '用户名', '密码', '备注', '操作'].map((label) => el('th', { text: label }))),
+      ),
+    );
+    const tbody = el('tbody');
+    for (const entry of p.entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const idKey = String(entry.id);
+      const revealed = p.revealed.has(idKey);
+      const row = el('tr', { dataset: { passwordId: idKey } });
+      const originCell = el('td', { class: 'cell-wrap' }, el('span', { text: entry.origin || '—' }));
+      const usernameCell = el('td', { class: 'cell-wrap' }, el('span', { text: entry.username || '—' }));
+      const passwordCell = el('td', { class: 'cell-nowrap' });
+      const secret = el('span', {
+        class: 'password-secret',
+        text: revealed ? String(entry.password === undefined ? '' : entry.password) : '••••••••',
+      });
+      const toggle = el('button', {
+        type: 'button',
+        class: 'btn btn-sm password-toggle',
+        text: revealed ? '隐藏' : '显示',
+        title: revealed ? '隐藏密码' : '显示密码',
+      });
+      toggle.addEventListener('click', () => {
+        if (state.passwords.revealed.has(idKey)) state.passwords.revealed.delete(idKey);
+        else state.passwords.revealed.add(idKey);
+        updatePasswordResults();
+      });
+      passwordCell.append(secret, toggle);
+      const notesCell = el(
+        'td',
+        { class: 'cell-wrap' },
+        el('span', { text: entry.notes ? entry.notes : '—' }),
+      );
+      const actionCell = el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'row-actions-cell' },
+          buttonNode('编辑', { kind: 'btn-sm', onClick: () => openPasswordForm(entry) }),
+          buttonNode('删除', { kind: 'btn-sm btn-danger', onClick: () => confirmDeletePassword(entry) }),
+        ),
+      );
+      row.append(originCell, usernameCell, passwordCell, notesCell, actionCell);
+      tbody.append(row);
+    }
+    table.append(tbody);
+    container.replaceChildren(el('div', { class: 'table-wrap' }, table));
+  }
+
+  function openPasswordForm(editEntry) {
+    if (!state.connected) {
+      showToast(STRINGS.disconnected, 'error');
+      return;
+    }
+    if (!state.passwords.unlocked) {
+      showToast('请先解锁密码库', 'error');
+      return;
+    }
+    const editing = !!editEntry;
+    if (!editing && !requireBridgeMethod('passwords', 'add')) return;
+    if (editing && !requireBridgeMethod('passwords', 'update')) return;
+    let originInput = null;
+    let usernameInput = null;
+    let passwordInput = null;
+    let notesInput = null;
+    openFormModal({
+      title: editing ? '编辑密码' : '新增密码',
+      submitLabel: editing ? '保存' : '添加',
+      build(body) {
+        originInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: editing ? editEntry.origin || '' : '',
+          placeholder: 'https://example.com',
+          attrs: { spellcheck: 'false' },
+        });
+        usernameInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: editing ? editEntry.username || '' : '',
+          placeholder: '用户名或邮箱',
+          attrs: { spellcheck: 'false' },
+        });
+        passwordInput = el('input', {
+          class: 'input',
+          type: 'password',
+          value: editing ? editEntry.password || '' : '',
+          placeholder: '密码',
+          attrs: { autocomplete: 'new-password' },
+        });
+        const toggle = el('button', { type: 'button', class: 'btn', text: '显示' });
+        toggle.addEventListener('click', () => {
+          const nextType = passwordInput.type === 'password' ? 'text' : 'password';
+          passwordInput.type = nextType;
+          toggle.textContent = nextType === 'text' ? '隐藏' : '显示';
+        });
+        notesInput = el('textarea', {
+          class: 'textarea',
+          value: editing ? editEntry.notes || '' : '',
+          placeholder: '备注（可选）',
+        });
+        body.append(
+          formField('站点', originInput, '通常填写来源，例如 https://example.com'),
+          formField('用户名', usernameInput),
+          formField('密码', el('div', { class: 'form-row' }, passwordInput, toggle)),
+          formField('备注', notesInput),
+        );
+      },
+      async onSubmit() {
+        const origin = String(originInput.value || '').trim();
+        const username = String(usernameInput.value || '');
+        const password = String(passwordInput.value || '');
+        const notes = String(notesInput.value || '').trim();
+        if (!origin) throw new Error('请输入站点来源');
+        if (!password) throw new Error('请输入密码');
+        if (editing) {
+          await callBridge('passwords', 'update', editEntry.id, {
+            origin,
+            username,
+            password,
+            notes: notes ? notes : null,
+          });
+          showToast('密码条目已更新');
+        } else {
+          const payload = { origin, username, password };
+          if (notes) payload.notes = notes;
+          await callBridge('passwords', 'add', payload);
+          showToast('已添加密码');
+        }
+        await refreshPasswordList();
+      },
+    });
+  }
+
+  function confirmDeletePassword(entry) {
+    if (!requireBridgeMethod('passwords', 'remove')) return;
+    confirmAction({
+      title: '删除密码',
+      message: `确认删除「${entry.origin || '未知站点'}」的密码条目？`,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        await callBridge('passwords', 'remove', entry.id);
+        state.passwords.revealed.delete(String(entry.id));
+        showToast('密码条目已删除');
+        await refreshPasswordList();
+      },
+    });
+  }
+
+  async function lockPasswords() {
+    if (!requireBridgeMethod('passwords', 'lock')) return;
+    await callBridge('passwords', 'lock');
+    state.passwords.unlocked = false;
+    state.passwords.entries = [];
+    state.passwords.query = '';
+    state.passwords.revealed = new Set();
+    state.passwords.error = '';
+    state.passwords.loading = false;
+    if (state.panelMode === 'passwords') renderInternalPanel();
+    showToast('密码库已锁定');
+  }
+
+  async function importPasswordsFromFirefox() {
+    if (!state.passwords.unlocked) {
+      showToast('请先解锁密码库', 'error');
+      return;
+    }
+    if (!requireBridgeMethod('passwords', 'importFirefoxProfile')) return;
+    try {
+      const result = await callBridge('passwords', 'importFirefoxProfile');
+      if (result && typeof result === 'object' && result.ok === false) {
+        throw new Error(errorText(result.error || '导入失败'));
+      }
+      const imported =
+        result && typeof result === 'object' && typeof result.imported === 'number' ? result.imported : 0;
+      const skipped =
+        result && typeof result === 'object' && typeof result.skipped === 'number' ? result.skipped : 0;
+      await refreshPasswordList();
+      showToast(
+        skipped > 0 ? `已导入 ${imported} 条密码，${skipped} 条已存在并更新` : `已导入 ${imported} 条密码`,
+      );
+    } catch (error) {
+      showToast(`导入 Firefox 密码失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  async function exportPasswords() {
+    if (!requireBridgeMethod('passwords', 'exportJson')) return;
+    const json = await callBridge('passwords', 'exportJson');
+    if (typeof json !== 'string') throw new Error('导出内容为空');
+    openTextExportModal(
+      '导出密码 JSON',
+      json,
+      'zcode-passwords.json',
+      'application/json;charset=utf-8',
+      '导出内容包含明文密码，请妥善保管。',
+    );
+  }
+
+  function openPasswordImportModal() {
+    if (!requireBridgeMethod('passwords', 'importJson')) return;
+    let textarea = null;
+    openFormModal({
+      title: '导入密码 JSON',
+      wide: true,
+      submitLabel: '导入',
+      build(body, errorBox) {
+        const fileInput = el('input', {
+          type: 'file',
+          accept: '.json,application/json',
+          hidden: true,
+        });
+        const pickButton = el('button', { type: 'button', class: 'btn btn-sm', text: '选择 JSON 文件' });
+        pickButton.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => {
+          const file = fileInput.files && fileInput.files[0];
+          if (!file) return;
+          void (async () => {
+            try {
+              textarea.value = await readFileText(file);
+              errorBox.hidden = true;
+            } catch (error) {
+              errorBox.textContent = errorText(error);
+              errorBox.hidden = false;
+            } finally {
+              fileInput.value = '';
+            }
+          })();
+        });
+        textarea = el('textarea', {
+          class: 'textarea',
+          placeholder: '在此粘贴密码 JSON，或选择本地 JSON 文件…',
+          styles: { minHeight: '190px' },
+          attrs: { spellcheck: 'false' },
+        });
+        body.append(
+          el('p', { class: 'form-hint', text: '导入内容仅在本机处理，不会上传；请确认 JSON 来自可信来源。' }),
+          textarea,
+          el('div', { class: 'form-row', styles: { marginTop: '8px' } }, pickButton, fileInput),
+        );
+      },
+      async onSubmit() {
+        const text = String(textarea.value || '').trim();
+        if (!text) throw new Error('请粘贴或选择密码 JSON 文件');
+        await callBridge('passwords', 'importJson', text);
+        showToast('已导入密码 JSON');
+        await refreshPasswordList();
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 能力页
+  // ---------------------------------------------------------------------------
+
+  async function loadCapabilities() {
+    if (!state.connected) return;
+    state.capabilities.loading = true;
+    state.capabilities.error = '';
+    if (state.panelMode === 'capabilities') renderInternalPanel();
+    try {
+      if (!hasBridgeMethod('capabilities', 'list')) throw new Error('当前主进程未提供能力接口');
+      const items = await callBridge('capabilities', 'list');
+      state.capabilities.items = Array.isArray(items) ? items : [];
+    } catch (error) {
+      state.capabilities.items = [];
+      state.capabilities.error = errorText(error);
+    } finally {
+      state.capabilities.loading = false;
+    }
+    if (state.panelMode === 'capabilities') renderInternalPanel();
+  }
+
+  function buildCapabilitiesPanel() {
+    const root = pageRoot('capabilities');
+    const caps = state.capabilities;
+    root.append(
+      pageHeader('能力', '管理已安装能力的启用状态、重载、回滚与源文件', [
+        buttonNode('刷新', { onClick: () => loadCapabilities() }),
+      ]),
+    );
+    if (caps.error) root.append(buildInlineError(caps.error, () => void loadCapabilities()));
+    if (caps.loading && !caps.items.length) {
+      root.append(emptyText('正在加载能力列表…'));
+      return root;
+    }
+    if (!caps.items.length) {
+      if (!caps.error) root.append(emptyText(STRINGS.emptyCapabilities));
+      return root;
+    }
+    const grid = el('div', { class: 'capability-grid' });
+    for (const cap of caps.items) grid.append(buildCapabilityCard(cap));
+    root.append(grid);
+    return root;
+  }
+
+  function buildCapabilityCard(cap) {
+    const busy = state.capabilities.busy.has(String(cap.id));
+    const card = el('article', { class: 'card capability-card', dataset: { capabilityId: String(cap.id) } });
+    const titleWrap = el('div', { class: 'cap-title-wrap' });
+    const displayName = cap.name || cap.id || '未命名能力';
+    titleWrap.append(el('h2', { class: 'cap-name', text: String(displayName) }));
+    if (cap.name && cap.id && String(cap.name) !== String(cap.id)) {
+      titleWrap.append(el('div', { class: 'cap-id', text: String(cap.id) }));
+    }
+    const badges = el('div', { class: 'cap-badges' });
+    if (cap.version !== undefined && cap.version !== null && cap.version !== '') {
+      badges.append(
+        el('span', { class: 'badge badge-version', text: `v${String(cap.version).replace(/^v/i, '')}` }),
+      );
+    }
+    const rawStatus = cap.status === undefined || cap.status === null ? '' : String(cap.status);
+    badges.append(
+      el('span', {
+        class: `badge ${statusClass(rawStatus)}`.trim(),
+        text: statusLabel(rawStatus),
+        title: rawStatus,
+      }),
+    );
+    titleWrap.append(badges);
+    const toggleLabel = el('label', { class: 'toggle', title: cap.enabled ? '点击停用' : '点击启用' });
+    const checkbox = el('input', {
+      type: 'checkbox',
+      checked: !!cap.enabled,
+      disabled: busy || !state.connected,
+      attrs: { 'aria-label': `${displayName} 启用开关` },
+    });
+    checkbox.addEventListener('change', () => {
+      void setCapabilityEnabled(cap, checkbox.checked);
+    });
+    toggleLabel.append(
+      checkbox,
+      el('span', { class: 'toggle-track' }),
+      el('span', { text: cap.enabled ? '已启用' : '已停用' }),
+    );
+    const header = el('div', { class: 'cap-header' }, titleWrap, toggleLabel);
+    card.append(header);
+    if (cap.description) card.append(el('p', { class: 'cap-description', text: String(cap.description) }));
+    const meta = el('div', { class: 'cap-meta' }, el('span', { text: `应用：${formatAppValue(cap.app)}` }));
+    const permissions = Array.isArray(cap.permissions) ? cap.permissions.map(String) : [];
+    const chips = el('div', { class: 'chip-list' });
+    if (permissions.length) {
+      for (const permission of permissions) chips.append(el('span', { class: 'chip', text: permission }));
+    } else {
+      chips.append(el('span', { class: 'muted', text: '无额外权限' }));
+    }
+    card.append(meta, chips);
+    const actions = el('div', { class: 'cap-actions' });
+    actions.append(
+      buttonNode('查看源码', {
+        kind: 'btn-sm',
+        onClick: () => openCapabilitySource(cap),
+      }),
+      buttonNode('重载', {
+        kind: 'btn-sm',
+        disabled: busy,
+        onClick: () => runCapabilityAction(cap, 'reload', '已重载能力', '重载能力失败'),
+      }),
+      buttonNode('回滚', {
+        kind: 'btn-sm',
+        disabled: busy || cap.hasVersions === false,
+        title: cap.hasVersions === false ? '没有可回滚的版本' : '回滚到上一个版本',
+        onClick: () => runCapabilityAction(cap, 'rollback', '已回滚能力', '回滚能力失败'),
+      }),
+      buttonNode('删除', {
+        kind: 'btn-sm btn-danger',
+        disabled: busy,
+        onClick: () => confirmRemoveCapability(cap),
+      }),
+    );
+    card.append(actions);
+    return card;
+  }
+
+  async function setCapabilityEnabled(cap, enabled) {
+    if (!requireBridgeMethod('capabilities', 'setEnabled')) {
+      if (state.panelMode === 'capabilities') renderInternalPanel();
+      return;
+    }
+    const key = String(cap.id);
+    if (state.capabilities.busy.has(key)) return;
+    const previous = cap.enabled;
+    cap.enabled = !!enabled;
+    state.capabilities.busy.add(key);
+    if (state.panelMode === 'capabilities') renderInternalPanel();
+    try {
+      await callBridge('capabilities', 'setEnabled', cap.id, !!enabled);
+      showToast(enabled ? '已启用能力' : '已停用能力');
+    } catch (error) {
+      cap.enabled = previous;
+      showToast(`更新能力状态失败：${errorText(error)}`, 'error');
+    } finally {
+      state.capabilities.busy.delete(key);
+      await loadCapabilities();
+    }
+  }
+
+  async function runCapabilityAction(cap, method, successMessage, failureLabel) {
+    if (!requireBridgeMethod('capabilities', method)) return;
+    const key = String(cap.id);
+    if (state.capabilities.busy.has(key)) return;
+    state.capabilities.busy.add(key);
+    if (state.panelMode === 'capabilities') renderInternalPanel();
+    try {
+      await callBridge('capabilities', method, cap.id);
+      showToast(successMessage);
+    } catch (error) {
+      showToast(`${failureLabel}：${errorText(error)}`, 'error');
+    } finally {
+      state.capabilities.busy.delete(key);
+      await loadCapabilities();
+    }
+  }
+
+  function confirmRemoveCapability(cap) {
+    if (!requireBridgeMethod('capabilities', 'remove')) return;
+    const name = cap.name || cap.id;
+    confirmAction({
+      title: '删除能力',
+      message: `确认删除能力「${name}」？`,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        await callBridge('capabilities', 'remove', cap.id);
+        showToast('已删除能力');
+        await loadCapabilities();
+      },
+    });
+  }
+
+  async function openCapabilitySource(cap) {
+    if (!requireBridgeMethod('capabilities', 'readSource')) return;
+    const result = await callBridge('capabilities', 'readSource', cap.id);
+    const manifest = result && result.manifest !== undefined ? result.manifest : {};
+    const files = result && Array.isArray(result.files) ? result.files : [];
+    const body = el('div');
+    body.append(
+      el(
+        'section',
+        { class: 'source-section' },
+        el('h3', { class: 'source-heading', text: 'manifest' }),
+        el('pre', { class: 'source-pre', text: stringifySafe(manifest) }),
+      ),
+    );
+    const filesSection = el(
+      'section',
+      { class: 'source-section' },
+      el('h3', { class: 'source-heading', text: `文件（${files.length}）` }),
+    );
+    if (!files.length) filesSection.append(emptyText('没有可显示的文件'));
+    for (const file of files) {
+      const pathText =
+        file && file.path !== undefined && file.path !== null ? String(file.path) : '未命名文件';
+      const text = file && file.text !== undefined && file.text !== null ? String(file.text) : '';
+      filesSection.append(
+        el('div', { class: 'source-path', text: pathText }),
+        el('pre', { class: 'source-pre', text }),
+      );
+    }
+    body.append(filesSection);
+    openModal({ title: `源码 · ${cap.name || cap.id}`, wide: true, body });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 设置 / 关于
+  // ---------------------------------------------------------------------------
+
+  function buildAboutPanel() {
+    const root = pageRoot('about');
+    root.append(pageHeader('设置与关于', '独立浏览器窗口的本地信息与快捷键'));
+    const grid = el('div', { class: 'about-grid' });
+    const bookmarkCount = state.bookmarks ? collectBookmarks(state.bookmarks).length : 0;
+    const userCount = state.tabs.filter((tab) => tab.owner !== 'session').length;
+    const sessionCount = state.tabs.filter((tab) => tab.owner === 'session').length;
+    const infoCard = el('section', { class: 'card about-card' });
+    infoCard.append(el('h2', { text: '关于' }));
+    const info = el('dl', { class: 'info-list' });
+    const rows = [
+      ['应用', STRINGS.appName],
+      ['主进程桥', state.connected ? '已连接（window.zcodeEnvBrowser）' : '未连接'],
+      ['主题', state.theme === 'dark' ? '深色' : '浅色'],
+      ['共享分区', STORAGE_PARTITION],
+      ['标签', `用户 ${userCount} · 会话 ${sessionCount}`],
+      ['书签', state.bookmarksLoaded ? `${bookmarkCount} 条` : '未加载'],
+    ];
+    for (const [label, value] of rows) info.append(el('dt', { text: label }), el('dd', { text: value }));
+    infoCard.append(
+      info,
+      el('p', {
+        class: 'form-hint',
+        text: '本界面与 ZCode 侧栏浏览器共用同一用户级实例；会话标签仅可从会话面板查看与激活，不提供关闭操作。',
+      }),
+    );
+    const shortcutCard = el('section', { class: 'card about-card' });
+    shortcutCard.append(el('h2', { text: '快捷键' }));
+    const list = el('dl', { class: 'shortcut-list' });
+    const shortcuts = [
+      ['Ctrl+L', '聚焦地址栏并全选'],
+      ['Ctrl+T', '新建标签页'],
+      ['Ctrl+W', '关闭当前用户标签页'],
+      ['Ctrl+Tab / Ctrl+Shift+Tab', '切换标签页'],
+      ['Ctrl+R', '刷新当前页'],
+      ['Esc', '关闭弹层、面板或还原地址栏'],
+    ];
+    for (const [key, desc] of shortcuts) list.append(el('dt', { text: key }), el('dd', { text: desc }));
+    shortcutCard.append(list);
+    grid.append(infoCard, shortcutCard);
+    root.append(grid);
+    return root;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 弹窗、导出与剪贴板
+  // ---------------------------------------------------------------------------
+
+  function openModal(options) {
+    const { title, body, actions = [], wide = false, onClose } = options || {};
+    if (!els.modalRoot) return;
+    const dialog = el('div', {
+      class: `modal-dialog${wide ? ' modal-wide' : ''}`,
+      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': title || '对话框' },
+    });
+    const header = el(
+      'div',
+      { class: 'modal-header' },
+      el('h2', { class: 'modal-title', text: title || '' }),
+    );
+    const closeBtn = el('button', {
+      type: 'button',
+      class: 'icon-btn',
+      title: '关闭',
+      attrs: { 'aria-label': '关闭对话框' },
+    });
+    closeBtn.append(el('span', { class: 'icon' }, makeIcon('close', 14)));
+    closeBtn.addEventListener('click', () => closeModal());
+    header.append(closeBtn);
+    const bodyWrap = el('div', { class: 'modal-body' });
+    if (body) bodyWrap.append(body);
+    dialog.append(header, bodyWrap);
+    if (actions.length) {
+      const footer = el('div', { class: 'modal-footer' });
+      for (const action of actions) {
+        const btn = el('button', {
+          type: 'button',
+          class: `btn ${action.kind || ''}`.trim(),
+          text: action.label || '确定',
+          disabled: !!action.disabled,
+        });
+        btn.addEventListener('click', (event) => {
+          event.preventDefault();
+          void invokeAction(() => action.onClick && action.onClick(event, closeModal), '');
+        });
+        footer.append(btn);
+      }
+      dialog.append(footer);
+    }
+    state.modalOnClose = typeof onClose === 'function' ? onClose : null;
+    els.modalRoot.replaceChildren(dialog);
+    els.modalRoot.hidden = false;
+    state.modalOpen = true;
+  }
+
+  function closeModal() {
+    if (!els.modalRoot || els.modalRoot.hidden) return;
+    els.modalRoot.hidden = true;
+    els.modalRoot.replaceChildren();
+    state.modalOpen = false;
+    const callback = state.modalOnClose;
+    state.modalOnClose = null;
+    if (typeof callback === 'function') {
+      try {
+        callback();
+      } catch {
+        // Ignore close callbacks from stale dialogs.
+      }
+    }
+  }
+
+  function openFormModal(options) {
+    const {
+      title,
+      wide = false,
+      build,
+      submitLabel = '保存',
+      cancelLabel = '取消',
+      onSubmit,
+      onClose,
+    } = options || {};
+    if (!els.modalRoot) return;
+    const form = el('form', { class: 'modal-form', attrs: { novalidate: '' } });
+    const body = el('div', { class: 'modal-body' });
+    const errorBox = el('div', { class: 'form-error', hidden: true, attrs: { role: 'alert' } });
+    body.append(errorBox);
+    if (typeof build === 'function') build(body, errorBox);
+    const footer = el('div', { class: 'modal-footer' });
+    const cancelBtn = el('button', { type: 'button', class: 'btn', text: cancelLabel });
+    const submitBtn = el('button', { type: 'submit', class: 'btn btn-primary', text: submitLabel });
+    cancelBtn.addEventListener('click', () => closeModal());
+    footer.append(cancelBtn, submitBtn);
+    form.append(body, footer);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (submitBtn.disabled) return;
+      submitBtn.disabled = true;
+      cancelBtn.disabled = true;
+      errorBox.hidden = true;
+      Promise.resolve()
+        .then(() => (typeof onSubmit === 'function' ? onSubmit() : undefined))
+        .then((result) => {
+          if (result !== false) closeModal();
+        })
+        .catch((error) => {
+          errorBox.textContent = errorText(error);
+          errorBox.hidden = false;
+        })
+        .finally(() => {
+          submitBtn.disabled = false;
+          cancelBtn.disabled = false;
+        });
+    });
+    const dialog = el('div', {
+      class: `modal-dialog${wide ? ' modal-wide' : ''}`,
+      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': title || '对话框' },
+    });
+    const header = el(
+      'div',
+      { class: 'modal-header' },
+      el('h2', { class: 'modal-title', text: title || '' }),
+    );
+    const closeBtn = el('button', {
+      type: 'button',
+      class: 'icon-btn',
+      title: '关闭',
+      attrs: { 'aria-label': '关闭对话框' },
+    });
+    closeBtn.append(el('span', { class: 'icon' }, makeIcon('close', 14)));
+    closeBtn.addEventListener('click', () => closeModal());
+    header.append(closeBtn);
+    dialog.append(header, form);
+    state.modalOnClose = typeof onClose === 'function' ? onClose : null;
+    els.modalRoot.replaceChildren(dialog);
+    els.modalRoot.hidden = false;
+    state.modalOpen = true;
+    const firstField = dialog.querySelector('input:not([type="hidden"]), textarea, select');
+    if (firstField && typeof firstField.focus === 'function') {
+      try {
+        firstField.focus();
+      } catch {
+        // Focus is best-effort.
+      }
+    }
+  }
+
+  function confirmAction(options) {
+    const { title, message, confirmLabel = '确认', onConfirm } = options || {};
+    openModal({
+      title,
+      body: el('p', { class: 'confirm-text', text: message || '' }),
+      actions: [
+        { label: '取消', onClick: (_event, close) => close() },
+        {
+          label: confirmLabel,
+          kind: 'btn-danger-solid',
+          onClick: async (_event, close) => {
+            await onConfirm();
+            close();
+          },
+        },
+      ],
+    });
+  }
+
+  function downloadText(filename, text, mime) {
+    try {
+      if (
+        typeof Blob !== 'function' ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function'
+      ) {
+        return false;
+      }
+      const blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setManagedTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }, 1000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyToClipboard(text) {
+    const value = String(text === null || text === undefined ? '' : text);
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // Fall through to the legacy path.
+    }
+    try {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+      area.remove();
+      return !!ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function openTextExportModal(title, text, filename, mime, warning) {
+    const area = el('textarea', {
+      class: 'textarea',
+      value: text,
+      readOnly: true,
+      styles: { minHeight: '220px' },
+      attrs: { spellcheck: 'false', 'aria-label': title },
+    });
+    const body = el('div');
+    if (warning) body.append(el('p', { class: 'form-hint', text: warning }));
+    body.append(area);
+    openModal({
+      title,
+      wide: true,
+      body,
+      actions: [
+        {
+          label: '复制',
+          onClick: async () => {
+            const ok = await copyToClipboard(text);
+            showToast(ok ? '已复制到剪贴板' : '复制失败', ok ? undefined : 'error');
+          },
+        },
+        {
+          label: '下载文件',
+          kind: 'btn-primary',
+          onClick: (_event, close) => {
+            if (downloadText(filename, text, mime)) {
+              showToast(`已导出 ${filename}`);
+              close();
+            } else {
+              showToast('当前环境不支持直接下载，请手动复制文本。', 'error');
+            }
+          },
+        },
+        { label: '关闭', onClick: (_event, close) => close() },
+      ],
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 快捷键与全局事件
+  // ---------------------------------------------------------------------------
+
+  function focusAddressBar() {
+    if (!els.addressInput || els.addressInput.disabled) return;
+    els.addressInput.focus();
+    try {
+      els.addressInput.select();
+    } catch {
+      // Selection is best-effort in minimal hosts.
+    }
+  }
+
+  function cycleTabs(delta) {
+    const list = visibleUserTabs();
+    if (!list.length) return;
+    let index = list.findIndex((tab) => sameId(tab.id, state.activeTabId));
+    if (index === -1) index = delta > 0 ? -1 : 0;
+    const next = list[(index + delta + list.length) % list.length];
+    if (next) void runSafe(() => activateTab(next.id), '切换标签页失败');
+  }
+
+  function handleShortcutKey(ctrl, shift, alt, key) {
+    if (!ctrl || alt) return false;
+    const lower = String(key || '').toLowerCase();
+    if (lower === 'l' && !shift) {
+      focusAddressBar();
+      return true;
+    }
+    if (lower === 't' && !shift) {
+      void runSafe(() => createTab(), '新建标签页失败');
+      return true;
+    }
+    if (lower === 'w' && !shift) {
+      void runSafe(closeActiveTab, '关闭标签页失败');
+      return true;
+    }
+    if (key === 'Tab') {
+      cycleTabs(shift ? -1 : 1);
+      return true;
+    }
+    if (lower === 'r' && !shift) {
+      void runSafe(reloadOrStop, '刷新失败');
+      return true;
+    }
+    if (lower === 'd' && !shift) {
+      void runSafe(toggleStar, '收藏操作失败');
+      return true;
+    }
+    return false;
+  }
+
+  function onGlobalKeyDown(event) {
+    const key = typeof event.key === 'string' ? event.key : '';
+    if (key === 'Escape') {
+      if (state.modalOpen) {
+        event.preventDefault();
+        closeModal();
+        return;
+      }
+      if (els.menuPopover && !els.menuPopover.hidden) {
+        closeMenuPopover();
+        return;
+      }
+      if (els.bookmarkPopover && !els.bookmarkPopover.hidden) {
+        closeBookmarkPopover();
+        return;
+      }
+      if (state.sessionsOpen) {
+        closeDrawer();
+        return;
+      }
+      if (state.overlayPanel) {
+        event.preventDefault();
+        closeOverlayPanel();
+        return;
+      }
+      if (document.activeElement === els.addressInput) {
+        state.addressDirty = false;
+        renderToolbar();
+        els.addressInput.blur();
+      }
+      return;
+    }
+    if (state.modalOpen) return;
+    if (handleShortcutKey(event.ctrlKey || event.metaKey, event.shiftKey, event.altKey, key)) {
+      event.preventDefault();
+    }
+  }
+
+  function bindEvents() {
+    const controller = new AbortController();
+    state.abortController = controller;
+    const signal = controller.signal;
+
+    window.addEventListener('keydown', onGlobalKeyDown, { signal });
+
+    els.newTabBtn.addEventListener('click', () => void runSafe(() => createTab(), '新建标签页失败'), {
+      signal,
+    });
+    els.sessionToggle.addEventListener(
+      'click',
+      (event) => {
+        event.stopPropagation();
+        toggleSessionDrawer();
+      },
+      { signal },
+    );
+    els.drawerCloseBtn.addEventListener('click', () => closeDrawer(), { signal });
+    els.drawerBackdrop.addEventListener('click', () => closeDrawer(), { signal });
+
+    els.backBtn.addEventListener('click', () => void runSafe(goBack, '后退失败'), { signal });
+    els.forwardBtn.addEventListener('click', () => void runSafe(goForward, '前进失败'), { signal });
+    els.reloadBtn.addEventListener('click', () => void runSafe(reloadOrStop, '刷新失败'), { signal });
+
+    els.addressForm.addEventListener(
+      'submit',
+      (event) => {
+        event.preventDefault();
+        void runSafe(submitAddress, '导航失败');
+      },
+      { signal },
+    );
+    els.addressInput.addEventListener(
+      'focus',
+      () => {
+        try {
+          els.addressInput.select();
+        } catch {
+          // ignore
+        }
+        // 鼠标点击时 mouseup 可能把选区折叠，下一拍再全选一次。
+        setManagedTimeout(() => {
+          if (document.activeElement !== els.addressInput) return;
+          try {
+            els.addressInput.select();
+          } catch {
+            // ignore
+          }
+        }, 0);
+      },
+      { signal },
+    );
+    els.addressInput.addEventListener(
+      'input',
+      () => {
+        state.addressDirty = true;
+        els.addressInput.removeAttribute('aria-invalid');
+      },
+      { signal },
+    );
+    els.addressInput.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Escape') {
+          state.addressDirty = false;
+          renderToolbar();
+          els.addressInput.blur();
+        }
+      },
+      { signal },
+    );
+    els.addressInput.addEventListener(
+      'blur',
+      () => {
+        if (state.addressDirty) {
+          state.addressDirty = false;
+          renderToolbar();
+        }
+      },
+      { signal },
+    );
+    els.starBtn.addEventListener('click', () => void runSafe(toggleStar, '收藏操作失败'), { signal });
+    if (els.sessionHereBtn) {
+      els.sessionHereBtn.addEventListener('click', () => void runSafe(openSessionHere, '打开会话失败'), {
+        signal,
+      });
+    }
+
+    els.menuBtn.addEventListener(
+      'click',
+      (event) => {
+        event.stopPropagation();
+        toggleMenuPopover();
+      },
+      { signal },
+    );
+    els.menuPopover.addEventListener(
+      'click',
+      (event) => {
+        const target = event.target;
+        const item = target && typeof target.closest === 'function' ? target.closest('[data-panel]') : null;
+        if (item) {
+          const panel = item.getAttribute('data-panel');
+          if (panel) openInternalPanel(panel);
+        }
+      },
+      { signal },
+    );
+    els.modalRoot.addEventListener(
+      'click',
+      (event) => {
+        if (event.target === els.modalRoot) closeModal();
+      },
+      { signal },
+    );
+    document.addEventListener('click', onDocumentClick, { signal });
+    els.bookmarkImportFile.addEventListener(
+      'change',
+      () => {
+        void runSafe(handleBookmarkImportFile, '导入书签失败');
+      },
+      { signal },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 总渲染、初始化与清理
+  // ---------------------------------------------------------------------------
+
+  function renderChrome() {
+    if (!els.app) return;
+    renderDisconnected();
+    renderTabStrip();
+    renderToolbar();
+    renderBookmarksBar();
+    renderSessionDrawer();
+    if (els.sessionDrawer) {
+      els.sessionDrawer.hidden = !state.sessionsOpen;
+      els.drawerBackdrop.hidden = !state.sessionsOpen;
+    }
+  }
+
+  function refreshUi() {
+    renderChrome();
+    syncWebviews();
+    updatePanelMode();
+  }
+
+  function cleanup() {
+    if (state.unsubscribeTabs) {
+      try {
+        state.unsubscribeTabs();
+      } catch {
+        // ignore
+      }
+      state.unsubscribeTabs = null;
+    }
+    if (state.abortController) {
+      try {
+        state.abortController.abort();
+      } catch {
+        // ignore
+      }
+      state.abortController = null;
+    }
+    for (const timer of state.timers) clearTimeout(timer);
+    state.timers.clear();
+    if (state.mediaListener && typeof window.matchMedia === 'function') {
+      try {
+        const media = window.matchMedia('(prefers-color-scheme: dark)');
+        if (typeof media.removeEventListener === 'function') {
+          media.removeEventListener('change', state.mediaListener);
+        } else if (typeof media.removeListener === 'function') {
+          media.removeListener(state.mediaListener);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    state.mediaListener = null;
+    for (const webview of state.webviews.values()) {
+      if (webview && webview.parentNode) webview.parentNode.removeChild(webview);
+    }
+    state.webviews.clear();
+    state.navState.clear();
+    if (els.modalRoot) {
+      els.modalRoot.hidden = true;
+      els.modalRoot.replaceChildren();
+    }
+    if (els.sessionHereBtn && els.sessionHereBtn.parentNode) {
+      els.sessionHereBtn.parentNode.removeChild(els.sessionHereBtn);
+      els.sessionHereBtn = null;
+    }
+    state.modalOpen = false;
+    state.modalOnClose = null;
+  }
+
+  async function init() {
+    cacheElements();
+    state.connected = !!getBridge();
+    bindEvents();
+    initTheme();
+    renderChrome();
+    if (!state.connected) {
+      refreshUi();
+      return;
+    }
+    const bridge = getBridge();
+    if (bridge.tabs && typeof bridge.tabs.onChanged === 'function') {
+      try {
+        const unsubscribe = bridge.tabs.onChanged((payload) => {
+          applyTabsPayload(payload);
+        });
+        state.unsubscribeTabs = typeof unsubscribe === 'function' ? unsubscribe : null;
+      } catch {
+        // Subscription is optional; fall back to explicit refreshes.
+      }
+    }
+    await Promise.allSettled([loadInitialTabs(), refreshBookmarks({ silent: true, skipRender: true })]);
+    refreshUi();
+  }
+
+  window.__zcodeEnvBrowserUiCleanup = cleanup;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        void init();
+      },
+      { once: true },
+    );
+  } else {
+    void init();
+  }
+})();

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ZCode 浏览器</title>
+    <link rel="stylesheet" href="browser.css" />
+    <script src="browser.js" defer></script>
+  </head>
+  <body>
+    <div id="app" class="app">
+      <div id="disconnected-banner" class="disconnected-banner" role="status" hidden>
+        <strong>未连接主进程</strong>
+        <span>预加载桥 window.zcodeEnvBrowser 不可用，当前界面保持只读。</span>
+      </div>
+
+      <header class="chrome">
+        <div class="tabstrip">
+          <div id="user-tabs" class="user-tabs" role="tablist" aria-label="标签页"></div>
+          <button
+            id="new-tab-btn"
+            type="button"
+            class="icon-btn new-tab-btn"
+            title="新建标签页 (Ctrl+T)"
+            aria-label="新建标签页"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path
+                d="M8 3.2v9.6M3.2 8h9.6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            id="session-toggle"
+            type="button"
+            class="session-toggle"
+            title="查看会话标签"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+          >
+            <span>会话</span>
+            <span id="session-count" class="count-badge">0</span>
+          </button>
+        </div>
+
+        <div class="toolbar">
+          <button id="back-btn" type="button" class="icon-btn" title="后退" aria-label="后退" disabled>
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path
+                d="M10 3 5 8l5 5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <button id="forward-btn" type="button" class="icon-btn" title="前进" aria-label="前进" disabled>
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path
+                d="m6 3 5 5-5 5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <button id="reload-btn" type="button" class="icon-btn" title="刷新" aria-label="刷新" disabled>
+            <span class="reload-glyph">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path
+                  d="M13 8a5 5 0 1 1-1.46-3.54M13 2.2v2.9h-2.9"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="stop-glyph" hidden>
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </span>
+          </button>
+
+          <form id="address-form" class="address-form" autocomplete="off">
+            <span id="site-indicator" class="site-indicator" title="站点信息">
+              <span class="indicator-globe">
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+                  <path
+                    d="M2.6 8h10.8M8 2.5c2.4 2.4 2.4 8.6 0 11M8 2.5c-2.4 2.4-2.4 8.6 0 11"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.1"
+                  />
+                </svg>
+              </span>
+              <span class="indicator-lock" hidden>
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path
+                    d="M4.3 7.1V5.4a3.7 3.7 0 0 1 7.4 0v1.7"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                  />
+                  <rect
+                    x="3"
+                    y="7.1"
+                    width="10"
+                    height="6.4"
+                    rx="1.2"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                  />
+                </svg>
+              </span>
+            </span>
+            <input
+              id="address-input"
+              class="address-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              placeholder="输入网址"
+              aria-label="地址栏"
+              disabled
+            />
+            <button
+              id="star-btn"
+              type="button"
+              class="icon-btn star-btn"
+              title="收藏当前页"
+              aria-label="收藏当前页"
+              aria-pressed="false"
+              disabled
+            >
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                <path
+                  d="M8 1.9l1.87 3.8 4.18.6-3.03 2.95.72 4.17L8 11.45l-3.74 1.97.72-4.17L1.95 6.3l4.18-.6L8 1.9z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </form>
+
+          <button
+            id="menu-btn"
+            type="button"
+            class="icon-btn"
+            title="菜单"
+            aria-label="菜单"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            disabled
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path
+                d="M2.5 4h11M2.5 8h11M2.5 12h11"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+
+        <nav id="bookmarks-bar" class="bookmarks-bar" aria-label="书签栏"></nav>
+      </header>
+
+      <main id="content" class="content">
+        <div id="webview-host" class="webview-host"></div>
+        <section id="internal-panel" class="internal-panel" aria-live="polite" hidden></section>
+      </main>
+
+      <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+      <aside id="session-drawer" class="session-drawer" role="dialog" aria-label="会话标签" hidden>
+        <div class="drawer-header">
+          <span class="drawer-title">会话标签</span>
+          <button
+            id="drawer-close-btn"
+            type="button"
+            class="icon-btn"
+            title="关闭"
+            aria-label="关闭会话标签面板"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+        <div id="session-groups" class="session-groups"></div>
+      </aside>
+
+      <div id="menu-popover" class="popover menu-popover" role="menu" hidden>
+        <button type="button" class="menu-item" role="menuitem" data-panel="bookmarks">书签管理</button>
+        <button type="button" class="menu-item" role="menuitem" data-panel="history">历史记录</button>
+        <button type="button" class="menu-item" role="menuitem" data-panel="passwords">密码</button>
+        <button type="button" class="menu-item" role="menuitem" data-panel="capabilities">能力</button>
+        <button type="button" class="menu-item" role="menuitem" data-panel="about">设置 / 关于</button>
+      </div>
+
+      <div id="bookmark-popover" class="popover bookmark-popover" hidden></div>
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+      <div id="modal-root" class="modal-root" hidden></div>
+      <input id="bookmark-import-file" type="file" accept=".html,.htm,text/html" hidden />
+    </div>
+  </body>
+</html>
