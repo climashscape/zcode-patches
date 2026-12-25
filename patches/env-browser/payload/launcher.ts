@@ -16,11 +16,18 @@ import {
 } from '../../env-kernel/payload/util.js';
 import {
   BROWSER_LAUNCH_FLAG,
+  materializeBrowserIcon,
   parseBrowserLaunchArgv,
   registerDefaultBrowser,
+  writeDefaultBrowserDesktopEntry,
   type ExecFileLike,
 } from './defaultBrowser.js';
-import { ENV_BROWSER_IPC, ENV_BROWSER_UNIT } from './protocol.js';
+import {
+  ENV_BROWSER_HANDOFF_ARG,
+  ENV_BROWSER_IPC,
+  ENV_BROWSER_UNIT,
+  type EnvBrowserOpenSessionHandoff,
+} from './protocol.js';
 
 export interface LauncherData {
   uiAssets?: unknown;
@@ -105,6 +112,7 @@ export interface RuntimeLayout {
   packageJsonPath: string;
   mainScriptPath: string;
   executablePath: string;
+  iconPath: string;
   userDataDir: string;
   stateDir: string;
 }
@@ -220,6 +228,7 @@ interface LauncherIpcMainLike {
 interface LauncherElectronLike {
   app?: LauncherAppLike;
   ipcMain?: LauncherIpcMainLike;
+  BrowserWindow?: { getAllWindows?(): unknown[] };
 }
 
 export interface MaterializeRuntimeOptions {
@@ -293,6 +302,7 @@ export function resolveRuntimeLayout(options: {
     packageJsonPath: path.join(appDir, 'package.json'),
     mainScriptPath: path.join(appDir, 'main.cjs'),
     executablePath: path.join(runtimeRoot, 'zcode'),
+    iconPath: path.join(root, 'apps', 'browser', 'icon.png'),
     userDataDir: path.join(root, 'apps', 'browser', 'runtime-userdata', key),
     stateDir,
   };
@@ -328,22 +338,39 @@ export function buildStandaloneWrapperScript(options: {
   browserMainCode: string;
   ownUserDataDir: string;
   zcodeUserDataDir: string;
+  runtimeKey: string;
 }): string {
-  const { baseData, browserMainCode, ownUserDataDir, zcodeUserDataDir } = options;
+  const { baseData, browserMainCode, ownUserDataDir, zcodeUserDataDir, runtimeKey } = options;
   return [
     "'use strict';",
     "const { app } = require('electron');",
     "const fs = require('node:fs');",
     "const path = require('node:path');",
     `const data = ${JSON.stringify(baseData)};`,
+    `const sharedSessionDir = ${JSON.stringify(zcodeUserDataDir)};`,
     `app.setPath('userData', ${JSON.stringify(ownUserDataDir)});`,
-    `try { app.setPath('sessionData', ${JSON.stringify(zcodeUserDataDir)}); } catch {}`,
+    `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
+    'try {',
+    '  if (sharedSessionDir) {',
+    "    const sharedPartition = path.join(sharedSessionDir, 'Partitions', 'zcode-embedded-browser');",
+    "    const sharedCookies = path.join(sharedPartition, 'Cookies');",
+    `    const privatePartition = path.join(${JSON.stringify(ownUserDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
+    "    const privateCookies = path.join(privatePartition, 'Cookies');",
+    '    let linked = false;',
+    '    try { linked = fs.lstatSync(privateCookies).isSymbolicLink(); } catch {}',
+    '    if (!linked && !fs.existsSync(privateCookies)) {',
+    '      fs.mkdirSync(sharedPartition, { recursive: true, mode: 0o700 });',
+    '      fs.mkdirSync(privatePartition, { recursive: true, mode: 0o700 });',
+    '      fs.symlinkSync(sharedCookies, privateCookies);',
+    '    }',
+    '  }',
+    '} catch {}',
     'if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }',
     "globalThis.__zcodePatches = { version: data.version || 'standalone', catalog: [], flags: { 'env-browser': true }, values: { 'env-browser.openOnStartup': true, 'env-browser.defaultBrowser': false }, apply() {}, subscribe() { return () => {}; } };",
-    "try { fs.mkdirSync(data.stateDir, { recursive: true, mode: 0o700 }); try { fs.chmodSync(data.stateDir, 0o700); } catch {} fs.writeFileSync(path.join(data.stateDir, 'browser.pid'), String(process.pid), { mode: 0o600 }); } catch {}",
+    `try { fs.mkdirSync(data.stateDir, { recursive: true, mode: 0o700 }); try { fs.chmodSync(data.stateDir, 0o700); } catch {} const pidPath = path.join(data.stateDir, 'browser.pid'); const instancePath = path.join(data.stateDir, 'browser-instance.json'); fs.writeFileSync(pidPath, String(process.pid), { mode: 0o600 }); fs.writeFileSync(instancePath, JSON.stringify({ schemaVersion: 1, pid: process.pid, runtimeKey: ${JSON.stringify(runtimeKey)}, startedAt: new Date().toISOString() }), { mode: 0o600 }); } catch {}`,
     `const payload = (${browserMainCode});`,
     'payload({ require: require }, Object.assign({}, data, { standalone: true, argv: process.argv }));',
-    "app.on('will-quit', () => { try { fs.unlinkSync(path.join(data.stateDir, 'browser.pid')); } catch {} });",
+    "app.on('will-quit', () => { try { const p = path.join(data.stateDir, 'browser.pid'); if (fs.readFileSync(p, 'utf8').trim() === String(process.pid)) fs.unlinkSync(p); } catch {} try { const i = path.join(data.stateDir, 'browser-instance.json'); const current = JSON.parse(fs.readFileSync(i, 'utf8')); if (current && current.pid === process.pid) fs.unlinkSync(i); } catch {} });",
     '',
   ].join('\n');
 }
@@ -466,6 +493,8 @@ export function materializeRuntime(options: MaterializeRuntimeOptions): RuntimeL
   ensurePrivateDir(fs, layout.appDir);
   ensurePrivateDir(fs, layout.userDataDir);
   ensurePrivateDir(fs, stateDir);
+  const uiRecord = readRecord(data.uiAssets);
+  materializeBrowserIcon({ fs, iconPath: layout.iconPath, iconBase64: uiRecord?.icon });
 
   const sourceRoot = path.resolve(runtimeSourceDir);
   for (const spec of RUNTIME_SUPPORT_FILES) {
@@ -517,6 +546,7 @@ export function materializeRuntime(options: MaterializeRuntimeOptions): RuntimeL
     browserMainCode,
     ownUserDataDir: layout.userDataDir,
     zcodeUserDataDir,
+    runtimeKey: layout.key,
   });
   writeIfChanged(fs, layout.mainScriptPath, wrapper, 0o600);
   return layout;
@@ -549,8 +579,8 @@ function assertAppSender(event: unknown): void {
   if (!isAppWindow(url)) throw new Error('env-browser: untrusted sender');
   const record = readRecord(event);
   if (typeof sender.getType === 'function') {
-    const getType = sender.getType as () => unknown;
-    if (getType() !== 'window') throw new Error('env-browser: untrusted sender');
+    const getType = sender.getType as (this: unknown) => unknown;
+    if (getType.call(sender) !== 'window') throw new Error('env-browser: untrusted sender');
   }
   if (
     record?.senderFrame !== undefined &&
@@ -586,6 +616,45 @@ function resolveArgv(data: LauncherData): string[] {
   return [];
 }
 
+/** Parse the browser-side workspace/session handoff argument. */
+export function parseOpenSessionHandoffArgv(argv: readonly unknown[]): EnvBrowserOpenSessionHandoff | null {
+  for (const raw of argv) {
+    if (typeof raw !== 'string' || !raw.startsWith(ENV_BROWSER_HANDOFF_ARG)) continue;
+    const encoded = raw.slice(ENV_BROWSER_HANDOFF_ARG.length);
+    if (!encoded) continue;
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(encoded);
+    } catch {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(decoded);
+    } catch {
+      continue;
+    }
+    const record = readRecord(parsed);
+    if (!record) continue;
+    const workspacePath = typeof record.workspacePath === 'string' ? record.workspacePath.trim() : '';
+    if (!isSafeAbsolutePath(workspacePath)) continue;
+    const handoff: EnvBrowserOpenSessionHandoff = { workspacePath };
+    const workspaceIdentity =
+      typeof record.workspaceIdentity === 'string' ? record.workspaceIdentity.trim() : '';
+    if (workspaceIdentity && workspaceIdentity.length <= 4096) {
+      handoff.workspaceIdentity = workspaceIdentity;
+    }
+    const taskId = typeof record.taskId === 'string' ? record.taskId.trim() : '';
+    if (taskId && taskId.length <= 512) handoff.taskId = taskId;
+    const prompt = typeof record.prompt === 'string' ? record.prompt.trim().slice(0, 8000) : '';
+    if (prompt) handoff.prompt = prompt;
+    const url = typeof record.url === 'string' ? record.url.trim().slice(0, 4096) : '';
+    if (url) handoff.url = url;
+    return handoff;
+  }
+  return null;
+}
+
 function isAllowedLaunchUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -615,11 +684,13 @@ function resolveZcodeUserData(electron: LauncherElectronLike | undefined, data: 
   try {
     const app = electron?.app;
     if (app && typeof app.getPath === 'function') {
-      const value = app.getPath('userData');
-      if (typeof value === 'string' && value.length > 0) return value;
+      const sessionData = app.getPath('sessionData');
+      if (typeof sessionData === 'string' && sessionData.length > 0) return sessionData;
+      const userData = app.getPath('userData');
+      if (typeof userData === 'string' && userData.length > 0) return userData;
     }
   } catch {
-    // Missing userData path simply skips sharing session storage.
+    // Missing sessionData/userData path simply skips sharing session storage.
   }
   return '';
 }
@@ -647,6 +718,8 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
       ? data.stateDir
       : paths.stateDir('browser', 'personal');
   const pidFile = join(stateDir, 'browser.pid');
+  const instanceFile = join(stateDir, 'browser-instance.json');
+  const runtimeKeyFile = join(stateDir, 'runtime-key');
   const browserLogPath = join(root, 'apps', 'browser', 'logs', 'browser.log');
   const log = (message: string): void => {
     appendLog(fs, browserLogPath, message);
@@ -659,6 +732,124 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
   let pendingUrl: string | null = null;
   let startupOpened = false;
   let defaultBrowserAttempted = false;
+  let lastDesktopSignature = '';
+
+  // Workspace/session handoff from the standalone browser. The official
+  // --open-workspace flow only opens a draft, so this path delivers a
+  // structured request to the ZCode renderer instead.
+  let pendingOpenSession = parseOpenSessionHandoffArgv(resolveArgv(data));
+  const trackedAppWindows: unknown[] = [];
+  let openSessionWatcherInstalled = false;
+  const sendOpenSessionToWindow = (window: unknown, handoff: EnvBrowserOpenSessionHandoff): boolean => {
+    const win = readRecord(window);
+    const wc = win ? readRecord(win.webContents) : null;
+    if (!win || !wc || typeof wc.send !== 'function') return false;
+    let url = '';
+    try {
+      const raw = typeof wc.getURL === 'function' ? (wc.getURL as () => unknown)() : '';
+      url = typeof raw === 'string' ? raw : '';
+    } catch {
+      return false;
+    }
+    if (!isAppWindow(url)) return false;
+    try {
+      if (typeof wc.isLoading === 'function' && (wc.isLoading as () => unknown)()) return false;
+    } catch {
+      // Missing isLoading still allows the send below.
+    }
+    try {
+      (wc.send as (channel: string, ...args: unknown[]) => unknown).call(
+        wc,
+        ENV_BROWSER_IPC.openSessionRequest,
+        handoff,
+      );
+    } catch {
+      return false;
+    }
+    try {
+      if (typeof win.show === 'function') (win.show as () => unknown).call(win);
+      if (typeof win.focus === 'function') (win.focus as () => unknown).call(win);
+    } catch {
+      // Focus is best effort.
+    }
+    return true;
+  };
+  const deliverPendingOpenSession = (): boolean => {
+    if (!pendingOpenSession) return false;
+    const handoff = pendingOpenSession;
+    for (const window of [...trackedAppWindows]) {
+      if (sendOpenSessionToWindow(window, handoff)) {
+        pendingOpenSession = null;
+        return true;
+      }
+    }
+    return false;
+  };
+  const watchAppWindow = (window: unknown): void => {
+    trackedAppWindows.push(window);
+    const win = readRecord(window);
+    const wc = win ? readRecord(win.webContents) : null;
+    if (wc && typeof wc.once === 'function') {
+      try {
+        (wc.once as (event: string, listener: () => void) => unknown).call(wc, 'did-finish-load', () => {
+          deliverPendingOpenSession();
+        });
+      } catch {
+        // Missing event support leaves the pending handoff undelivered.
+      }
+    }
+    deliverPendingOpenSession();
+  };
+  const installOpenSessionWatcher = (): void => {
+    if (openSessionWatcherInstalled || !app) return;
+    openSessionWatcherInstalled = true;
+    if (typeof app.on === 'function') {
+      try {
+        app.on('browser-window-created', (_event: unknown, window: unknown) => {
+          watchAppWindow(window);
+        });
+      } catch {
+        // Event registration failure falls back to existing windows below.
+      }
+      try {
+        app.on('second-instance', (_event: unknown, commandLine: unknown) => {
+          const argv = Array.isArray(commandLine)
+            ? commandLine.filter((item): item is string => typeof item === 'string')
+            : [];
+          const handoff = parseOpenSessionHandoffArgv(argv);
+          if (!handoff) return;
+          pendingOpenSession = handoff;
+          if (deliverPendingOpenSession()) return;
+          for (const window of [...trackedAppWindows]) {
+            const wc = readRecord(readRecord(window)?.webContents);
+            if (wc && typeof wc.once === 'function') {
+              try {
+                (wc.once as (event: string, listener: () => void) => unknown).call(
+                  wc,
+                  'did-finish-load',
+                  () => {
+                    deliverPendingOpenSession();
+                  },
+                );
+              } catch {
+                // Best effort; another window may still accept it.
+              }
+            }
+          }
+        });
+      } catch {
+        // Second-instance listening is required for the running-app path.
+      }
+    }
+    try {
+      const existing = electron?.BrowserWindow?.getAllWindows?.();
+      if (Array.isArray(existing)) {
+        for (const window of existing) watchAppWindow(window);
+      }
+    } catch {
+      // Missing BrowserWindow access is fine; browser-window-created still fires.
+    }
+  };
 
   const killProcess: KillFn =
     typeof data.kill === 'function'
@@ -691,14 +882,58 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     }
   }
 
-  function livePid(): number | null {
-    const pid = readPid();
-    if (pid === null) return null;
+  interface LiveBrowserInstance {
+    pid: number;
+    runtimeKey: string | null;
+  }
+
+  function readRuntimeKey(): string {
     try {
-      return pidAlive(pid) ? pid : null;
+      if (!fs.existsSync(runtimeKeyFile)) return '';
+      return fs.readFileSync(runtimeKeyFile, 'utf8').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function readInstanceFile(): { pid: number; runtimeKey: string | null } | null {
+    try {
+      if (!fs.existsSync(instanceFile)) return null;
+      const parsed = readRecord(JSON.parse(fs.readFileSync(instanceFile, 'utf8')));
+      if (!parsed) return null;
+      const pid =
+        typeof parsed.pid === 'number' && Number.isSafeInteger(parsed.pid) && parsed.pid > 0
+          ? parsed.pid
+          : null;
+      if (pid === null) return null;
+      const key =
+        typeof parsed.runtimeKey === 'string' && parsed.runtimeKey.trim() ? parsed.runtimeKey.trim() : null;
+      return { pid, runtimeKey: key };
     } catch {
       return null;
     }
+  }
+
+  function pidIsAlive(pid: number): boolean {
+    try {
+      return pidAlive(pid);
+    } catch {
+      return false;
+    }
+  }
+
+  function liveInstance(): LiveBrowserInstance | null {
+    const instance = readInstanceFile();
+    if (instance && pidIsAlive(instance.pid)) return instance;
+    const pid = readPid();
+    if (pid !== null && pidIsAlive(pid)) {
+      return { pid, runtimeKey: readRuntimeKey() || null };
+    }
+    return null;
+  }
+
+  function livePid(): number | null {
+    return liveInstance()?.pid ?? null;
   }
 
   function hasLiveWindow(): boolean {
@@ -711,13 +946,41 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
   }
 
   function closeWindow(): void {
-    const pid = readPid();
-    if (pid === null) return;
+    const pid = readInstanceFile()?.pid ?? readPid();
+    if (pid === null || !pidIsAlive(pid)) return;
     try {
       killProcess(pid, 'SIGTERM');
     } catch (error) {
       log(`close standalone browser failed: ${errorMessage(error)}`);
     }
+  }
+
+  function removeStaleDirectories(baseDir: string, keep: Set<string>, label: string): void {
+    if (typeof fs.readdirSync !== 'function') return;
+    let names: string[];
+    try {
+      if (!fs.existsSync(baseDir)) return;
+      names = fs.readdirSync(baseDir);
+    } catch (error) {
+      log(`stale ${label} scan failed: ${errorMessage(error)}`);
+      return;
+    }
+    for (const name of names) {
+      if (!name || keep.has(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) continue;
+      try {
+        fs.rmSync(path.join(baseDir, name), { recursive: true, force: true });
+        log(`removed stale ${label}: ${name}`);
+      } catch (error) {
+        log(`remove stale ${label} failed: ${name}: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  function cleanupStaleRuntimes(layout: RuntimeLayout, liveKey: string | null): void {
+    const keep = new Set<string>([layout.key]);
+    if (liveKey) keep.add(liveKey);
+    removeStaleDirectories(path.dirname(layout.runtimeRoot), keep, 'runtime');
+    removeStaleDirectories(path.join(root, 'apps', 'browser', 'runtime-userdata'), keep, 'runtime-userdata');
   }
 
   function ensureRuntime(): RuntimeLayout | null {
@@ -744,7 +1007,7 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
           : 'unknown';
     const zcodeUserDataDir = resolveZcodeUserData(electron, data);
     try {
-      return materializeRuntime({
+      const layout = materializeRuntime({
         fs,
         path,
         crypto,
@@ -758,10 +1021,33 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
         data,
         log,
       });
+      rotateRuntimeIfNeeded(layout);
+      syncDefaultBrowserEntry(layout.executablePath, fs.existsSync(layout.iconPath) ? layout.iconPath : null);
+      return layout;
     } catch (error) {
       log(`materialize runtime failed: ${errorMessage(error)}`);
       return null;
     }
+  }
+
+  function rotateRuntimeIfNeeded(layout: RuntimeLayout): void {
+    const live = liveInstance();
+    const storedKey = readRuntimeKey();
+    const previousKey = live?.runtimeKey || storedKey;
+    if (previousKey !== layout.key) {
+      if (live) {
+        log(`runtime changed ${previousKey || 'unknown'} -> ${layout.key}; stopping browser pid ${live.pid}`);
+        closeWindow();
+      }
+      try {
+        ensurePrivateDir(fs, stateDir);
+        writeFileAtomic(fs, runtimeKeyFile, `${layout.key}\n`, 0o600);
+      } catch (error) {
+        log(`write runtime key failed: ${errorMessage(error)}`);
+      }
+    }
+    if (live && live.runtimeKey === null) return;
+    cleanupStaleRuntimes(layout, live?.runtimeKey ?? null);
   }
 
   function spawnWithLayout(layout: RuntimeLayout, targetUrl: string | null): LauncherHandle | null {
@@ -857,22 +1143,52 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     });
   }
 
-  function maybeRegisterDefaultBrowser(executablePath: string): void {
-    if (defaultBrowserAttempted) return;
+  function syncDefaultBrowserEntry(executablePath: string, iconPath?: string | null): void {
     if (!flag(ENV_BROWSER_UNIT, false)) return;
-    if (!value('env-browser.defaultBrowser', true)) return;
-    defaultBrowserAttempted = true;
+    const signature = `${executablePath}\n${iconPath ?? ''}`;
+    if (lastDesktopSignature === signature) return;
+    lastDesktopSignature = signature;
     try {
-      const childProcess = host.require('node:child_process') as { execFile?: ExecFileLike };
       const os = host.require('node:os') as { homedir?(): string };
       const env = readProcessEnv();
       const home = typeof os.homedir === 'function' ? os.homedir() : undefined;
+      if (!value('env-browser.defaultBrowser', true)) {
+        // The user opted out of claiming defaults, but an entry left from an
+        // earlier runtime must still point at the current runtime or external
+        // launches keep using stale browser code.
+        const refreshed = writeDefaultBrowserDesktopEntry({
+          fs,
+          path,
+          env,
+          home,
+          execPath: executablePath,
+          iconPath,
+          onlyIfExists: true,
+        });
+        for (const failure of refreshed.failures) log(failure);
+        return;
+      }
+      if (defaultBrowserAttempted) {
+        const refreshed = writeDefaultBrowserDesktopEntry({
+          fs,
+          path,
+          env,
+          home,
+          execPath: executablePath,
+          iconPath,
+        });
+        for (const failure of refreshed.failures) log(failure);
+        return;
+      }
+      defaultBrowserAttempted = true;
+      const childProcess = host.require('node:child_process') as { execFile?: ExecFileLike };
       void registerDefaultBrowser({
         fs,
         path,
         env,
         home,
         execPath: executablePath,
+        iconPath,
         execFile: childProcess.execFile,
         onLog: (message) => {
           log(message);
@@ -930,6 +1246,7 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
       return statusPayload();
     });
   }
+  installOpenSessionWatcher();
   if (ipcMain && typeof ipcMain.on === 'function') {
     ipcMain.on(SIDE_PANE_REPORT_CHANNEL, (event, payload) => {
       try {
@@ -974,7 +1291,6 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
       if (enabled) {
         const layout = ensureRuntime();
         if (layout) {
-          maybeRegisterDefaultBrowser(layout.executablePath);
           const openOnStartup = value('env-browser.openOnStartup', true);
           const launch = parseBrowserLaunchArgv(resolveArgv(data));
           const shouldOpen =

@@ -309,13 +309,12 @@ interface RuntimeConfig {
   world: CapabilityWorld;
   runAt: CapabilityRunAt;
   url: string | null;
+  /** Host-issued grant kept in the injected closure; pages never see it. */
+  token: string | null;
 }
 
-function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): string {
+function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
   return [
-    `/* env-browser capability=${config.marker} world=${config.world} runAt=${config.runAt} */`,
-    '(function () {',
-    "  'use strict';",
     `  var __config = Object.freeze(${jsonForJavaScript(config)});`,
     "  var __scope = typeof window !== 'undefined' ? window : globalThis;",
     '  var __request = function (channel, payload) {',
@@ -338,6 +337,7 @@ function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): strin
     '    };',
     '    try {',
     '      return Promise.resolve(host.request({',
+    '        token: __config.token,',
     '        capabilityId: __config.capabilityId,',
     '        manifestId: __config.manifestId,',
     '        entryId: __config.entryId,',
@@ -356,6 +356,9 @@ function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): strin
     '  var __options = function (options, callback) {',
     "    if (typeof options === 'function') return { options: null, callback: options };",
     '    return { options: options == null ? null : options, callback: callback };',
+    '  };',
+    '  var __payload = function (value) {',
+    "    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};",
     '  };',
     '  var cap = Object.freeze({',
     '    id: __config.capabilityId,',
@@ -382,6 +385,21 @@ function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): strin
     "        return __settle(__request('storage.clear', {}), callback);",
     '      }',
     '    }),',
+    '    page: Object.freeze({',
+    '      fetch: function (url, callback) {',
+    "        return __settle(__request('page.fetch', { url: url }), callback);",
+    '      },',
+    '      capture: function (options, callback) {',
+    '        var args = __options(options, callback);',
+    "        return __settle(__request('page.capture', __payload(args.options)), args.callback);",
+    '      }',
+    '    }),',
+    '    downloads: Object.freeze({',
+    '      save: function (options, callback) {',
+    '        var args = __options(options, callback);',
+    "        return __settle(__request('downloads.save', __payload(args.options)), args.callback);",
+    '      }',
+    '    }),',
     '    notify: function (message, options, callback) {',
     '      var args = __options(options, callback);',
     "      return __settle(__request('notify', { message: message, options: args.options }), args.callback);",
@@ -391,17 +409,61 @@ function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): strin
     "      return __settle(__request('sendMessage', { message: message, options: args.options }), args.callback);",
     '    }',
     '  });',
-    '  try {',
-    "    Object.defineProperty(__scope, '__envCapability', {",
-    '      value: cap,',
-    '      configurable: true,',
-    '      enumerable: false,',
-    '      writable: false',
-    '    });',
-    '  } catch (_) {',
-    '    __scope.__envCapability = cap;',
-    '  }',
+  ];
+}
+
+function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): string {
+  return [
+    `/* env-browser capability=${config.marker} world=${config.world} runAt=${config.runAt} */`,
+    '(function () {',
+    "  'use strict';",
+    ...buildCapabilityBridgeLines(config),
     '  (function (cap) {',
+    sourceCode,
+    '  })(cap);',
+    '})();',
+    '',
+  ].join('\n');
+}
+
+/** Build the injectable script for a capability action (runs in the active page with `cap`). */
+export function buildCapabilityActionScript(
+  manifest: { id?: string },
+  action: { id: string },
+  sourceCode: string,
+  token: string | null = null,
+): string {
+  if (typeof sourceCode !== 'string') {
+    throw new CapabilityError('invalid-source', 'capability action source must be a string');
+  }
+  if (!manifest || typeof manifest !== 'object') {
+    throw new CapabilityError('invalid-source', 'capability manifest must be an object');
+  }
+  if (!action || typeof action !== 'object') {
+    throw new CapabilityError('invalid-source', 'capability action must be an object');
+  }
+  const manifestId = manifest.id === undefined ? null : validateCapabilityId(manifest.id, 'manifest');
+  const actionId = validateCapabilityId(action.id, 'action');
+  const entryId = `action:${actionId}`;
+  const marker = manifestId
+    ? `env-browser:${manifestId}:action:${actionId}`
+    : `env-browser:action:${actionId}`;
+  const config: RuntimeConfig = {
+    capabilityId: entryId,
+    entryId,
+    manifestId,
+    marker,
+    world: 'main',
+    runAt: 'document_idle',
+    url: null,
+    token,
+  };
+  return [
+    `/* env-browser capability=${marker} action=${actionId} */`,
+    '(function () {',
+    "  'use strict';",
+    ...buildCapabilityBridgeLines(config),
+    '  return (async function (cap) {',
     sourceCode,
     '  })(cap);',
     '})();',
@@ -435,16 +497,17 @@ function buildStyleScript(config: RuntimeConfig, cssText: string): string {
 }
 
 /**
- * Wrap capability source with capability/world markers and a `cap` /
- * `window.__envCapability` bridge. The generated bridge only delegates to
- * `globalThis.__envBrowserHost.request(...)` when a host installs one; otherwise
- * its calls reject with `ENV_BRIDGE_UNAVAILABLE`. No host transport is built here.
+ * Wrap capability source with capability/world markers and a closure-only
+ * `cap` bridge. The generated bridge delegates to
+ * `globalThis.__envBrowserHost.request(...)` with a host-issued per-injection
+ * token; without a host it rejects with `ENV_BRIDGE_UNAVAILABLE`.
  */
 export function buildPageInjection(
   manifest: CapabilityManifest,
   entry: CapabilityEntry,
   sourceCode: string,
   cssText = '',
+  options: { token?: string | null } = {},
 ): PageInjection {
   if (typeof sourceCode !== 'string') {
     throw new CapabilityError('invalid-source', 'capability sourceCode must be a string');
@@ -471,6 +534,7 @@ export function buildPageInjection(
     world,
     runAt,
     url: null,
+    token: typeof options.token === 'string' && options.token ? options.token : null,
   };
   return {
     capabilityId: entryId,
@@ -537,6 +601,7 @@ export function buildCdpInjection(
     world,
     runAt,
     url: targetUrl,
+    token: null,
   };
   const normalized = normalizeCdpBundle(bundle);
   const worldName = world === 'isolated' ? `env-browser:${entryId}` : undefined;

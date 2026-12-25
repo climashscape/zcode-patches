@@ -191,6 +191,62 @@ describe('findFirefoxProfiles', () => {
     expect(profiles[3]!.path).toBe(nodePath.join(root, 'abc.default'));
   });
 
+  it('discovers modern XDG config profiles and honors XDG_CONFIG_HOME', () => {
+    const home = makeTempDir();
+    const xdgRoot = nodePath.join(home, '.config', 'mozilla', 'firefox');
+    writeFile(
+      nodePath.join(xdgRoot, 'profiles.ini'),
+      [
+        '[Install4F96D1932A9F858E]',
+        'Default=abc.default-release',
+        'Locked=1',
+        '',
+        '[Profile0]',
+        'Name=default-release',
+        'IsRelative=1',
+        'Path=abc.default-release',
+        '',
+        '[Profile1]',
+        'Name=default',
+        'IsRelative=1',
+        'Path=abc.default',
+        'Default=1',
+      ].join('\n'),
+    );
+    const profiles = findFirefoxProfiles({ home, fs: nodeFsAdapter, path: nodePathAdapter });
+    expect(profiles).toEqual([
+      {
+        id: 'Profile0',
+        name: 'default-release',
+        path: nodePath.join(xdgRoot, 'abc.default-release'),
+        isDefault: true,
+        root: xdgRoot,
+      },
+      {
+        id: 'Profile1',
+        name: 'default',
+        path: nodePath.join(xdgRoot, 'abc.default'),
+        isDefault: false,
+        root: xdgRoot,
+      },
+    ]);
+
+    const customXdg = nodePath.join(home, 'custom-config');
+    const customRoot = nodePath.join(customXdg, 'mozilla', 'firefox');
+    writeFile(
+      nodePath.join(customRoot, 'profiles.ini'),
+      ['[Profile0]', 'Name=custom-xdg', 'IsRelative=1', 'Path=custom.default', 'Default=1'].join('\n'),
+    );
+    expect(
+      findFirefoxProfiles({
+        home,
+        env: { XDG_CONFIG_HOME: customXdg },
+        fs: nodeFsAdapter,
+        path: nodePathAdapter,
+      }).map((profile) => [profile.name, profile.isDefault, profile.root]),
+    ).toEqual([['custom-xdg', true, customRoot]]);
+  });
+
   it('returns an empty list when roots or profiles.ini are missing', () => {
     const home = makeTempDir();
     expect(findFirefoxProfiles({ home, fs: nodeFsAdapter, path: nodePathAdapter })).toEqual([]);
@@ -509,6 +565,9 @@ describe('readFirefoxLogins', () => {
     expect(FIREFOX_HISTORY_SCRIPT).toContain('moz_places');
     expect(FIREFOX_BOOKMARKS_SCRIPT).toContain('moz_bookmarks');
     expect(FIREFOX_LOGINS_SCRIPT).toContain('PK11SDR_Decrypt');
+    expect(FIREFOX_LOGINS_SCRIPT).toContain('encryptedUsername');
+    expect(FIREFOX_LOGINS_SCRIPT).toContain('encryptedPassword');
+    expect(FIREFOX_LOGINS_SCRIPT).toContain('load_bundled_nss');
     compilePython(FIREFOX_HISTORY_SCRIPT);
     compilePython(FIREFOX_BOOKMARKS_SCRIPT);
     compilePython(FIREFOX_LOGINS_SCRIPT);

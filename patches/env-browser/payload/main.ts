@@ -35,13 +35,16 @@ import {
   createBookmarkRoot,
   findBookmarkNode,
   flattenBookmarks,
+  moveBookmarkNode,
   parseBookmarks,
   parseNetscapeBookmarks,
   removeBookmarkNode,
   serializeBookmarks,
   serializeNetscapeBookmarks,
+  stableBookmarkId,
   updateBookmarkNode,
   type BookmarkFolder,
+  type BookmarkItem,
 } from '../lib/bookmarks.js';
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
 import {
@@ -61,6 +64,7 @@ import {
   type BrowserIpcResponse,
 } from '../lib/browser-ipc.js';
 import {
+  buildCapabilityActionScript,
   buildPageInjection,
   matchUrl,
   normalizeRunAt,
@@ -83,9 +87,11 @@ import { importFirefoxPasswords } from '../lib/firefox-import.js';
 import {
   findFirefoxProfiles,
   readFirefoxBookmarks,
+  readFirefoxCookies,
   readFirefoxHistory,
   readFirefoxLogins,
   type FirefoxBookmarkRecord,
+  type FirefoxCookieRecord,
   type FirefoxProfile,
   type FirefoxRunner,
   type FirefoxRunnerResult,
@@ -96,6 +102,7 @@ import {
   createVaultStore,
   exportPlain,
   importPlain,
+  normalizePasswordOrigin,
   removeEntry,
   searchEntries,
   updateEntry,
@@ -105,11 +112,13 @@ import {
   type VaultFs,
 } from '../lib/password-vault.js';
 import {
+  ENV_BROWSER_HANDOFF_ARG,
   ENV_BROWSER_IPC,
   ENV_BROWSER_UNIT,
   type EnvBrowserCapabilityFailure,
   type EnvBrowserCapabilityRequest,
   type EnvBrowserCapabilityResponse,
+  type EnvBrowserOpenSessionHandoff,
   type EnvBrowserTabInfo,
   type EnvBrowserTabsPayload,
 } from './protocol.js';
@@ -121,7 +130,12 @@ import {
   type BackgroundManager,
   type NodeVmLike,
 } from './background.js';
-import { parseBrowserLaunchArgv, registerDefaultBrowser, type ExecFileLike } from './defaultBrowser.js';
+import {
+  materializeBrowserIcon,
+  parseBrowserLaunchArgv,
+  registerDefaultBrowser,
+  type ExecFileLike,
+} from './defaultBrowser.js';
 import { launcherPayload, type LauncherHandle, type SpawnFn } from './launcher.js';
 
 type AnyRecord = Record<string, unknown>;
@@ -158,6 +172,7 @@ interface WebContentsLike {
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
   send?(channel: string, ...args: unknown[]): void;
   getURL?(): string;
+  getTitle?(): string;
   isDestroyed?(): boolean;
   loadURL?(url: string): unknown;
   reload?(): unknown;
@@ -168,6 +183,12 @@ interface WebContentsLike {
   insertCSS?(css: string): unknown;
   setWindowOpenHandler?(handler: (details: unknown) => unknown): void;
   destroy?(): void;
+  debugger?: {
+    attach?(protocolVersion: string): void;
+    detach?(): void;
+    isAttached?(): boolean;
+    sendCommand?(method: string, params?: unknown): Promise<unknown>;
+  };
 }
 
 interface BrowserWindowLike {
@@ -180,11 +201,16 @@ interface BrowserWindowLike {
   destroy?(): void;
   show?(): void;
   focus?(): void;
+  setMenu?(menu: unknown): unknown;
+  setMenuBarVisibility?(visible: boolean): unknown;
 }
 
 interface ElectronAppLike {
   whenReady?(): Promise<unknown>;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  getPath?(name: string): string;
+  quit?(): unknown;
+  userAgentFallback?: string;
 }
 
 interface IpcMainLike {
@@ -194,15 +220,67 @@ interface IpcMainLike {
 
 interface ElectronDialogLike {
   showOpenDialog?(...args: unknown[]): unknown;
+  showSaveDialog?(...args: unknown[]): unknown;
+}
+
+interface ElectronCookieRecord {
+  name: string;
+  value: string;
+  domain?: string;
+  hostOnly?: boolean;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  session?: boolean;
+  expirationDate?: number;
+  sameSite?: string;
+}
+
+interface ElectronCookieSetDetails {
+  url: string;
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  expirationDate?: number;
+  sameSite?: string;
+}
+
+interface ElectronCookiesLike {
+  get(filter?: Record<string, unknown>): Promise<unknown>;
+  set(details: ElectronCookieSetDetails): Promise<unknown>;
+  remove(url: string, name: string): Promise<unknown>;
+  flushStore?(): Promise<unknown>;
+}
+
+interface ElectronWebRequestLike {
+  onCompleted?(filter: { urls: string[] }, listener: (details: unknown) => void): void;
+  onErrorOccurred?(filter: { urls: string[] }, listener: (details: unknown) => void): void;
+}
+
+interface ElectronBrowserSessionLike {
+  cookies?: ElectronCookiesLike;
+  clearStorageData?(options?: unknown): Promise<unknown>;
+  fetch?(url: string): Promise<unknown>;
+  webRequest?: ElectronWebRequestLike;
 }
 
 interface ElectronLike {
   app?: ElectronAppLike;
   ipcMain?: IpcMainLike;
   BrowserWindow?: new (options: Record<string, unknown>) => BrowserWindowLike;
+  Menu?: { setApplicationMenu?(menu: unknown): unknown };
   dialog?: ElectronDialogLike;
   shell?: { openExternal?(url: string): unknown };
   nativeTheme?: { shouldUseDarkColors?: boolean };
+  safeStorage?: {
+    isEncryptionAvailable?(): boolean;
+    encryptString?(plainText: string): Uint8Array;
+    decryptString?(encrypted: Uint8Array): string;
+  };
+  session?: { fromPartition?(partition: string): ElectronBrowserSessionLike };
   webContents?: { fromId?(id: number): WebContentsLike | undefined };
 }
 
@@ -211,6 +289,7 @@ export interface MainPayloadData {
   html?: unknown;
   css?: unknown;
   js?: unknown;
+  icon?: unknown;
   version?: unknown;
   preloadCode?: unknown;
   guestPreloadCode?: unknown;
@@ -234,8 +313,11 @@ export interface MainPayloadData {
   zcodeExecPath?: unknown;
   zcodeSpawn?: unknown;
   showOpenDialog?: unknown;
+  showSaveDialog?: unknown;
   sessionTabsPollIntervalMs?: unknown;
   sessionTabsPollMs?: unknown;
+  cookiesBackupDir?: unknown;
+  reloadSharedNetwork?: unknown;
 }
 
 export interface BrowserController {
@@ -266,6 +348,14 @@ const SESSION_TABS_FILE = 'session-tabs.json';
 const MAX_SESSION_TABS = 200;
 const MAX_BOOTSTRAP_SCRIPT_CHARS = 256 * 1024;
 const MAX_BOOTSTRAP_TOTAL_CHARS = 512 * 1024;
+const MAX_CAPABILITY_RESOURCE_BYTES = 25 * 1024 * 1024;
+const MAX_CAPABILITY_SAVE_BYTES = 100 * 1024 * 1024;
+const MAX_LONG_SCREENSHOT_WIDTH = 32000;
+const MAX_LONG_SCREENSHOT_HEIGHT = 30000;
+const MAX_CAPTURE_CANVAS_SIDE = 30000;
+const MAX_CAPTURE_CANVAS_PIXELS = 128 * 1024 * 1024;
+const MAX_CAPTURE_TILES = 512;
+const CAPTURE_STATE_KEY = '__zcodePatchesCaptureState';
 const CAPABILITY_CHANNEL_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
   'storage.get': 'storage',
   'storage.set': 'storage',
@@ -274,6 +364,271 @@ const CAPABILITY_CHANNEL_PERMISSIONS: Readonly<Record<string, string>> = Object.
   'storage.clear': 'storage',
   notify: 'notify',
   sendMessage: 'messages',
+  'page.fetch': 'page-fetch',
+  'page.capture': 'page-capture',
+  'downloads.save': 'downloads',
+});
+const SCREENSHOT_METRICS_SCRIPT = String.raw`(function () {
+  var docEl = document.documentElement;
+  var body = document.body;
+  var width = Math.max(
+    docEl ? docEl.scrollWidth : 0,
+    body ? body.scrollWidth : 0,
+    docEl ? docEl.clientWidth : 0,
+    window.innerWidth || 0
+  );
+  var height = Math.max(
+    docEl ? docEl.scrollHeight : 0,
+    body ? body.scrollHeight : 0,
+    docEl ? docEl.clientHeight : 0,
+    window.innerHeight || 0
+  );
+  return {
+    width: width,
+    height: height,
+    scrollX: window.scrollX || window.pageXOffset || 0,
+    scrollY: window.scrollY || window.pageYOffset || 0,
+    viewportWidth: window.innerWidth || (docEl ? docEl.clientWidth : 0) || width,
+    viewportHeight: window.innerHeight || (docEl ? docEl.clientHeight : 0) || height,
+    devicePixelRatio: window.devicePixelRatio || 1
+  };
+})()`;
+const SCREENSHOT_SCROLL_SCRIPT = String.raw`(function () {
+  var docEl = document.documentElement;
+  var body = document.body;
+  var hadStyleAttr = docEl ? docEl.hasAttribute('style') : false;
+  var previousBehavior = docEl ? docEl.style.getPropertyValue('scroll-behavior') : '';
+  var previousBehaviorPriority = docEl ? docEl.style.getPropertyPriority('scroll-behavior') : '';
+  if (docEl) docEl.style.scrollBehavior = 'auto';
+  var height = Math.max(
+    docEl ? docEl.scrollHeight : 0,
+    body ? body.scrollHeight : 0,
+    window.innerHeight || 0
+  );
+  var step = Math.max(400, Math.floor((window.innerHeight || 800) * 0.85));
+  var steps = Math.min(80, Math.max(1, Math.ceil(height / step)));
+  var index = 0;
+  function done() {
+    window.scrollTo(0, 0);
+    if (docEl) {
+      if (previousBehavior) {
+        docEl.style.setProperty('scroll-behavior', previousBehavior, previousBehaviorPriority);
+      } else {
+        docEl.style.removeProperty('scroll-behavior');
+        if (!hadStyleAttr && docEl.getAttribute('style') === '') docEl.removeAttribute('style');
+      }
+    }
+    return true;
+  }
+  function next() {
+    if (index >= steps) return Promise.resolve(done());
+    var y = Math.min(height, index * step);
+    index += 1;
+    window.scrollTo(0, y);
+    return new Promise(function (resolve) { setTimeout(resolve, 60); }).then(next);
+  }
+  return next();
+})()`;
+const SCREENSHOT_LAZY_SETTLE_SCRIPT = String.raw`new Promise(function (resolve) {
+  setTimeout(function () { resolve(true); }, 150);
+})`;
+function buildCaptureSetupScript(
+  key: string,
+  pageWidth: number,
+  pageHeight: number,
+  pixelWidth: number,
+  pixelHeight: number,
+): string {
+  return `(function () {
+  var key = ${JSON.stringify(key)};
+  var doc = document;
+  var root = doc.documentElement;
+  var state = {};
+  var canvas = doc.createElement('canvas');
+  canvas.width = ${JSON.stringify(pixelWidth)};
+  canvas.height = ${JSON.stringify(pixelHeight)};
+  var ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('CAPTURE_CANVAS_UNAVAILABLE');
+  state.canvas = canvas;
+  state.ctx = ctx;
+  state.pageWidth = ${JSON.stringify(pageWidth)};
+  state.pageHeight = ${JSON.stringify(pageHeight)};
+  state.viewportWidth = Math.max(1, window.innerWidth || (root ? root.clientWidth : 1) || 1);
+  state.viewportHeight = Math.max(1, window.innerHeight || (root ? root.clientHeight : 1) || 1);
+  state.originalScrollX = window.scrollX || window.pageXOffset || 0;
+  state.originalScrollY = window.scrollY || window.pageYOffset || 0;
+  state.originalRootStyleAttr = root ? root.getAttribute('style') : null;
+  state.originalScrollBehavior = root ? root.style.getPropertyValue('scroll-behavior') : '';
+  state.originalScrollBehaviorPriority = root ? root.style.getPropertyPriority('scroll-behavior') : '';
+  state.fixed = [];
+  state.overlays = [];
+  var nodes = doc.querySelectorAll('*');
+  for (var i = 0; i < nodes.length; i += 1) {
+    var node = nodes[i];
+    if (node.hasAttribute && node.hasAttribute('data-zcode-autofill')) {
+      state.overlays.push(node);
+      continue;
+    }
+    var position = '';
+    try { position = window.getComputedStyle(node).position; } catch (error) {}
+    if (position === 'fixed' || position === 'sticky') state.fixed.push(node);
+  }
+  state.savedFixed = [];
+  for (var j = 0; j < state.fixed.length; j += 1) {
+    state.savedFixed.push([
+      state.fixed[j].style.getPropertyValue('visibility'),
+      state.fixed[j].style.getPropertyPriority('visibility'),
+      state.fixed[j].hasAttribute('style')
+    ]);
+  }
+  state.savedOverlays = [];
+  for (var o = 0; o < state.overlays.length; o += 1) {
+    state.savedOverlays.push([
+      state.overlays[o].style.getPropertyValue('visibility'),
+      state.overlays[o].style.getPropertyPriority('visibility'),
+      state.overlays[o].hasAttribute('style')
+    ]);
+  }
+  state.restoreOne = function (element, entry) {
+    if (entry[0]) element.style.setProperty('visibility', entry[0], entry[1]);
+    else {
+      element.style.removeProperty('visibility');
+      if (!entry[2] && element.getAttribute('style') === '') element.removeAttribute('style');
+    }
+  };
+  state.restoreVisibility = function () {
+    var k;
+    for (k = 0; k < state.fixed.length; k += 1) {
+      state.restoreOne(state.fixed[k], state.savedFixed[k]);
+    }
+    for (k = 0; k < state.overlays.length; k += 1) {
+      state.restoreOne(state.overlays[k], state.savedOverlays[k]);
+    }
+  };
+  state.applyVisibility = function (hideFixed) {
+    var k;
+    for (k = 0; k < state.fixed.length; k += 1) {
+      if (hideFixed) state.fixed[k].style.setProperty('visibility', 'hidden', 'important');
+      else state.restoreOne(state.fixed[k], state.savedFixed[k]);
+    }
+    for (k = 0; k < state.overlays.length; k += 1) {
+      state.overlays[k].style.setProperty('visibility', 'hidden', 'important');
+    }
+  };
+  state.scrollTo = function (x, y) {
+    if (root) root.style.scrollBehavior = 'auto';
+    try { window.scrollTo({ left: x, top: y, behavior: 'instant' }); }
+    catch (error) { window.scrollTo(x, y); }
+    return { x: window.scrollX || window.pageXOffset || 0, y: window.scrollY || window.pageYOffset || 0 };
+  };
+  state.wait = function () {
+    return new Promise(function (resolve) {
+      var settled = false;
+      function finish() { if (settled) return; settled = true; resolve(true); }
+      try {
+        window.requestAnimationFrame(function () {
+          window.requestAnimationFrame(function () { window.setTimeout(finish, 30); });
+        });
+      } catch (error) { window.setTimeout(finish, 80); }
+      window.setTimeout(finish, 240);
+    });
+  };
+  state.addTile = function (base64, tileX, tileY, sourceX, sourceY, tileWidth, tileHeight) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var binary = window.atob(base64);
+        var bytes = new Uint8Array(binary.length);
+        for (var b = 0; b < binary.length; b += 1) bytes[b] = binary.charCodeAt(b);
+        var blob = new Blob([bytes], { type: 'image/png' });
+        window.createImageBitmap(blob).then(function (bitmap) {
+          try {
+            var scaleX = bitmap.width / state.viewportWidth;
+            var scaleY = bitmap.height / state.viewportHeight;
+            var sx = Math.round(sourceX * scaleX);
+            var sy = Math.round(sourceY * scaleY);
+            var sw = Math.max(1, Math.round(tileWidth * scaleX));
+            var sh = Math.max(1, Math.round(tileHeight * scaleY));
+            var outX = state.canvas.width / state.pageWidth;
+            var outY = state.canvas.height / state.pageHeight;
+            var dx = Math.round(tileX * outX);
+            var dy = Math.round(tileY * outY);
+            var dw = Math.max(1, Math.round((tileX + tileWidth) * outX) - dx);
+            var dh = Math.max(1, Math.round((tileY + tileHeight) * outY) - dy);
+            state.ctx.drawImage(bitmap, sx, sy, sw, sh, dx, dy, dw, dh);
+            if (typeof bitmap.close === 'function') bitmap.close();
+            resolve(true);
+          } catch (error) { reject(error); }
+        }, reject);
+      } catch (error) { reject(error); }
+    });
+  };
+  state.finish = function () {
+    var url = state.canvas.toDataURL('image/png');
+    var index = url.indexOf(',');
+    return index >= 0 ? url.slice(index + 1) : '';
+  };
+  state.cleanup = function () {
+    try { state.restoreVisibility(); } catch (error) {}
+    try {
+      if (root) {
+        if (state.originalScrollBehavior) {
+          root.style.setProperty(
+            'scroll-behavior',
+            state.originalScrollBehavior,
+            state.originalScrollBehaviorPriority
+          );
+        } else {
+          root.style.removeProperty('scroll-behavior');
+          if (state.originalRootStyleAttr === null && root.getAttribute('style') === '') {
+            root.removeAttribute('style');
+          }
+        }
+      }
+    } catch (error) {}
+    try {
+      window.scrollTo({ left: state.originalScrollX, top: state.originalScrollY, behavior: 'instant' });
+    } catch (error) {}
+    try { delete window[key]; } catch (error) {
+      try { window[key] = undefined; } catch (ignored) {}
+    }
+    return true;
+  };
+  Object.defineProperty(window, key, {
+    value: state,
+    configurable: true,
+    enumerable: false,
+    writable: false
+  });
+  return true;
+})();`;
+}
+const RESOURCE_MIME_TYPES: Readonly<Record<string, string>> = Object.freeze({
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  eot: 'application/vnd.ms-fontobject',
+  css: 'text/css',
+  html: 'text/html',
+  htm: 'text/html',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  json: 'application/json',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  wasm: 'application/wasm',
 });
 
 function resolveReloadPollInterval(value: unknown): number {
@@ -340,6 +695,13 @@ function errorCode(error: unknown): string {
   return 'internal-error';
 }
 
+/** Format only primitive values for diagnostic log lines. */
+function diagnosticText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+}
+
 function senderOf(event: unknown): WebContentsLike | undefined {
   const record = readObject(event);
   const sender = record ? readObject(record.sender) : null;
@@ -379,9 +741,23 @@ function isAllowedGuestUrl(raw: unknown): boolean {
   }
 }
 
+function isInternalTabUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'zcode:') return false;
+    const panel = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
+    return ['bookmarks', 'history', 'passwords', 'capabilities', 'about', 'settings', 'newtab'].includes(
+      panel,
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isAllowedTabProtocol(url: string): boolean {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === 'zcode:') return isInternalTabUrl(url);
     return ['http:', 'https:', 'file:', 'about:', 'zcode-browser-restore:'].includes(parsed.protocol);
   } catch {
     return false;
@@ -459,6 +835,21 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const app = electron?.app;
   const ipcMain = electron?.ipcMain;
   const BrowserWindowCtor = electron?.BrowserWindow;
+  // Present a regular Chrome user agent to websites; the packaged app and
+  // Electron tokens make some sites' risk control stall or reject requests
+  // (for example Bilibili message lists and comment submission).
+  try {
+    const currentUa = typeof app?.userAgentFallback === 'string' ? app.userAgentFallback : '';
+    if (currentUa) {
+      const cleanedUa = currentUa
+        .replace(/\s+Electron\/\S+/gi, '')
+        .replace(/\s+zcode-env-browser\/\S+/gi, '')
+        .trim();
+      if (cleanedUa && cleanedUa !== currentUa && app) app.userAgentFallback = cleanedUa;
+    }
+  } catch {
+    // User-agent cleanup must never block startup.
+  }
 
   const root = resolveRoot(host, rootOverride(data));
   const paths: EnvPaths = envPaths(root, join);
@@ -479,6 +870,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const bookmarksFile = join(stateDir, 'bookmarks.json');
   const historyFile = join(stateDir, 'history.json');
   const vaultFile = join(stateDir, 'passwords.vault');
+  const rememberedUnlockFile = join(stateDir, 'passwords-unlock.json');
   const capabilityReloadFile = join(stateDir, 'capability-reload.json');
   const reloadPollIntervalMs = resolveReloadPollInterval(data.pollIntervalMs);
   const browserIpcDirs: BrowserIpcPaths = browserIpcPaths(stateDir, join);
@@ -491,6 +883,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const cssText =
     typeof uiRecord?.css === 'string' ? uiRecord.css : typeof data.css === 'string' ? data.css : '';
   const jsText = typeof uiRecord?.js === 'string' ? uiRecord.js : typeof data.js === 'string' ? data.js : '';
+  const appIconPath = join(root, 'apps', 'browser', 'icon.png');
+  const appIconBase64 =
+    typeof uiRecord?.icon === 'string' ? uiRecord.icon : typeof data.icon === 'string' ? data.icon : '';
   const versionText = typeof data.version === 'string' ? data.version : 'unknown';
   const preloadCode = typeof data.preloadCode === 'string' ? data.preloadCode : '';
   const guestPreloadCode = typeof data.guestPreloadCode === 'string' ? data.guestPreloadCode : '';
@@ -500,6 +895,65 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   };
   const logCapability = (message: string): void => {
     appendLog(fs, capabilityLogPath, message);
+  };
+
+  const installRequestDiagnostics = (): void => {
+    if (data.standalone !== true) return;
+    const webRequest = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION)?.webRequest;
+    if (!webRequest) return;
+    const filter = { urls: ['http://*/*', 'https://*/*'] };
+    const isBilibili = (url: string): boolean => {
+      const lower = url.toLowerCase();
+      return (
+        lower.includes('bilibili.com') ||
+        lower.includes('hdslb.com') ||
+        lower.includes('bilivideo.com') ||
+        lower.includes('biliapi.net')
+      );
+    };
+    const tabForDetails = (record: AnyRecord): string => {
+      const wcId = typeof record.webContentsId === 'number' ? record.webContentsId : -1;
+      const tabId = wcId >= 0 ? wcToTab.get(wcId) : undefined;
+      return tabId ?? '?';
+    };
+    try {
+      webRequest.onCompleted?.(filter, (details) => {
+        const record = readObject(details);
+        if (!record) return;
+        const url = typeof record.url === 'string' ? record.url : '';
+        if (!url || !isBilibili(url)) return;
+        const method = typeof record.method === 'string' ? record.method : '';
+        const status = typeof record.statusCode === 'number' ? record.statusCode : 0;
+        const resourceType = typeof record.resourceType === 'string' ? record.resourceType : '';
+        if (
+          method === 'GET' &&
+          status < 400 &&
+          resourceType !== 'xhr' &&
+          resourceType !== 'mainFrame' &&
+          resourceType !== 'subFrame'
+        ) {
+          return;
+        }
+        logBrowser(
+          `request tab=${tabForDetails(record)} method=${method} status=${status} type=${resourceType} url=${url.slice(0, 300)}`,
+        );
+      });
+      webRequest.onErrorOccurred?.(filter, (details) => {
+        const record = readObject(details);
+        if (!record) return;
+        const url = typeof record.url === 'string' ? record.url : '';
+        if (!url) return;
+        const resourceType = typeof record.resourceType === 'string' ? record.resourceType : '';
+        const error = typeof record.error === 'string' ? record.error : '';
+        if (!isBilibili(url) && resourceType !== 'mainFrame' && resourceType !== 'xhr') return;
+        if (error.includes('ERR_ABORTED')) return;
+        logBrowser(
+          `request error tab=${tabForDetails(record)} type=${resourceType} error=${error.slice(0, 120)} url=${url.slice(0, 300)}`,
+        );
+      });
+    } catch (error) {
+      logBrowser(`install request diagnostics failed: ${errorMessage(error)}`);
+    }
   };
 
   const manager = createCapabilityManager({ fs: envFs, paths, now: () => new Date() });
@@ -528,6 +982,55 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   let browserIpcPollTimer: ReturnType<typeof setInterval> | null = null;
   let sessionTabsPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastSessionTabsRaw: string | null = null;
+
+  // Capability bridge grants: the host issues a random token per injected entry
+  // (or per action run) and keeps it inside the injected closure. Page scripts
+  // only see the generic IPC bridge and cannot name another capability.
+  interface CapabilityGrant {
+    capabilityId: string;
+    entryId: string;
+    guestId: number;
+  }
+  const capabilityGrants = new Map<string, CapabilityGrant>();
+  let capabilityGrantFallback = 0;
+
+  function issueCapabilityGrant(guestId: number, capabilityId: string, entryId: string): string {
+    let token = '';
+    try {
+      const nodeCrypto = host.require('node:crypto') as { randomBytes?(size: number): Uint8Array };
+      if (typeof nodeCrypto.randomBytes === 'function') {
+        token = Array.from(nodeCrypto.randomBytes(18), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      }
+    } catch {
+      token = '';
+    }
+    if (!token) {
+      capabilityGrantFallback += 1;
+      token = `${Date.now().toString(36)}-${capabilityGrantFallback.toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2)}${Math.random().toString(36).slice(2)}`;
+    }
+    capabilityGrants.set(token, { capabilityId, entryId, guestId });
+    return token;
+  }
+
+  function revokeCapabilityGrantsForGuest(guestId: number): void {
+    for (const [token, grant] of capabilityGrants) {
+      if (grant.guestId === guestId) capabilityGrants.delete(token);
+    }
+  }
+
+  function grantEntryExists(capability: CapabilityRecord, entryId: string): boolean {
+    if (entryId.startsWith('action:')) {
+      const actionId = entryId.slice('action:'.length);
+      return (capability.manifest.actions ?? []).some((action) => action.id === actionId);
+    }
+    const match = /^page-(\d+)$/.exec(entryId);
+    if (!match) return false;
+    const index = Number(match[1]);
+    const pages = capability.manifest.page;
+    return Array.isArray(pages) && Number.isInteger(index) && index >= 0 && index < pages.length;
+  }
 
   let vmModule: NodeVmLike | null = null;
   try {
@@ -731,11 +1234,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (!isAllowedTabProtocol(url)) {
       throw new Error(`env-browser: unsupported tab URL protocol: ${url}`);
     }
-    const changed = applyTabPatchFields(tab, { url, loading: true });
+    const internal = isInternalTabUrl(url);
+    const changed = applyTabPatchFields(tab, internal ? { url, loading: false } : { url, loading: true });
     if (changed) {
       sendTabsChanged();
       persistTabs();
     }
+    if (internal) return;
     const guest = guestForTab(id);
     if (guest && typeof guest.loadURL === 'function') {
       try {
@@ -798,6 +1303,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     registeredGuests.delete(wcId);
     knownGuestIds.delete(wcId);
     guestReady.delete(wcId);
+    revokeCapabilityGrantsForGuest(wcId);
     const tabId = wcToTab.get(wcId);
     if (tabId !== undefined) {
       wcToTab.delete(wcId);
@@ -814,6 +1320,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     registeredGuests.clear();
     knownGuestIds.clear();
     guestReady.clear();
+    capabilityGrants.clear();
   }
 
   function recordHistoryVisit(rawUrl: string, title?: string): void {
@@ -839,6 +1346,20 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function registerGuest(guest: WebContentsLike, wcId: number): void {
     if (registeredGuests.has(wcId)) return;
     registeredGuests.add(wcId);
+    if (typeof guest.setWindowOpenHandler === 'function') {
+      guest.setWindowOpenHandler((details) => {
+        const record = readObject(details);
+        const rawUrl = record && typeof record.url === 'string' ? record.url.trim() : '';
+        if (rawUrl && isAllowedGuestUrl(rawUrl)) {
+          try {
+            createTab({ url: rawUrl, activate: record?.disposition !== 'background-tab' });
+          } catch (error) {
+            logBrowser(`open new tab failed: ${errorMessage(error)}`);
+          }
+        }
+        return { action: 'deny' };
+      });
+    }
     const on = (event: string, listener: (...args: unknown[]) => void): void => {
       if (typeof guest.on === 'function') guest.on(event, listener);
     };
@@ -870,6 +1391,17 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     on('did-stop-loading', () => {
       const tabId = tabIdFor();
       if (tabId) updateTab(tabId, { loading: false }, { persist: false });
+    });
+    on('did-finish-load', () => {
+      let title = '';
+      try {
+        title = typeof guest.getTitle === 'function' ? guest.getTitle() : '';
+      } catch {
+        title = '';
+      }
+      logBrowser(
+        `guest loaded tab=${tabIdFor() ?? '?'} url=${currentUrl().slice(0, 300)} title=${title.slice(0, 120)}`,
+      );
     });
     on('did-navigate', (event, url) => {
       const nextUrl = currentUrl(event, url);
@@ -909,12 +1441,39 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     on('did-fail-load', (event, errorCode, _description, validatedUrl, isMainFrame) => {
       if (isMainFrame === false) return;
       if (typeof errorCode === 'number' && errorCode === -3) return;
+      const failedUrl = typeof validatedUrl === 'string' ? validatedUrl : currentUrl(event);
+      logBrowser(
+        `guest load failed tab=${tabIdFor() ?? '?'} code=${diagnosticText(errorCode)} url=${failedUrl.slice(0, 300)} desc=${diagnosticText(_description).slice(0, 200)}`,
+      );
       const tabId = tabIdFor();
       if (!tabId) return;
       const patch: AnyRecord = { loading: false };
-      const failedUrl = typeof validatedUrl === 'string' ? validatedUrl : currentUrl(event);
       if (failedUrl && isAllowedTabProtocol(failedUrl)) patch.url = failedUrl;
       updateTab(tabId, patch);
+    });
+    on('console-message', (...args: unknown[]) => {
+      const first = readObject(args[1]);
+      const details = first ?? readObject(args[0]) ?? {};
+      const levelRaw = first ? details.level : args[1];
+      const level =
+        typeof levelRaw === 'number' ? levelRaw : levelRaw === 'error' ? 3 : levelRaw === 'warning' ? 2 : 0;
+      if (level < 2) return;
+      const message = typeof details.message === 'string' ? details.message : diagnosticText(args[2]);
+      if (!message.trim()) return;
+      const source = typeof details.sourceId === 'string' ? details.sourceId : diagnosticText(args[4]);
+      const line = typeof details.lineNumber === 'number' ? details.lineNumber : Number(args[3] ?? 0) || 0;
+      logBrowser(
+        `guest console tab=${tabIdFor() ?? '?'} level=${level} ${source.slice(0, 200)}:${line} ${message.slice(0, 500)}`,
+      );
+    });
+    on('render-process-gone', (...args: unknown[]) => {
+      const details = readObject(args[1]) ?? readObject(args[0]) ?? {};
+      logBrowser(
+        `guest renderer gone tab=${tabIdFor() ?? '?'} reason=${diagnosticText(details.reason)} exit=${diagnosticText(details.exitCode)}`,
+      );
+    });
+    on('unresponsive', () => {
+      logBrowser(`guest unresponsive tab=${tabIdFor() ?? '?'} url=${currentUrl().slice(0, 300)}`);
     });
     on('dom-ready', () => {
       guestReady.add(wcId);
@@ -967,6 +1526,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     url: string,
     context: string,
     runAtFilter?: CapabilityRunAt,
+    guestId?: number,
   ): PreparedPageInjection[] {
     const pages = cap.manifest.page;
     if (!Array.isArray(pages) || pages.length === 0) return [];
@@ -1029,7 +1589,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       const entry = runtimeManifest.entries[index]!;
       let injection: PageInjection;
       try {
-        injection = buildPageInjection(runtimeManifest, entry, jsText ?? '', cssText ?? '');
+        const token =
+          guestId === undefined ? null : issueCapabilityGrant(guestId, cap.id, entryIdForPage(index));
+        injection = buildPageInjection(runtimeManifest, entry, jsText ?? '', cssText ?? '', { token });
       } catch (error) {
         logCapability(`inject build failed capability=${cap.id} page=${index}: ${errorMessage(error)}`);
         continue;
@@ -1071,7 +1633,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       if (!cap.enabled) continue;
       const pages = cap.manifest.page;
       if (!Array.isArray(pages) || pages.length === 0) continue;
-      const prepared = preparePageInjections(cap, guestUrl, `wc=${wcId}`);
+      const prepared = preparePageInjections(cap, guestUrl, `wc=${wcId}`, undefined, wcId);
       for (const item of prepared) {
         const label = `inject capability=${cap.id} version=${cap.version} page=${item.pageIndex} url=${guestUrl || '(unknown)'} wc=${wcId}`;
         if (item.runAt !== 'document_start') {
@@ -1131,7 +1693,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     let totalChars = 0;
     for (const cap of listResult.capabilities) {
       if (!cap.enabled) continue;
-      const prepared = preparePageInjections(cap, rawUrl, `wc=${senderId} bootstrap`, 'document_start');
+      const prepared = preparePageInjections(
+        cap,
+        rawUrl,
+        `wc=${senderId} bootstrap`,
+        'document_start',
+        senderId,
+      );
       for (const item of prepared) {
         const length = item.javascript.length;
         if (length > MAX_BOOTSTRAP_SCRIPT_CHARS) {
@@ -1261,8 +1829,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           return { status: null, stdout: '', stderr: 'node:child_process.spawnSync is unavailable' };
         }
         const result = childProcess.spawnSync('python3', ['-c', script, ...args], {
-          timeout: 15000,
-          maxBuffer: 16 * 1024 * 1024,
+          timeout: 60000,
+          maxBuffer: 64 * 1024 * 1024,
           encoding: 'utf8',
         });
         const stdout = typeof result?.stdout === 'string' ? result.stdout : '';
@@ -1285,6 +1853,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return `${action}失败：Firefox 配置文件路径无效`;
       case 'missing-places-db':
         return `${action}失败：未找到 Firefox 的 places.sqlite 数据库`;
+      case 'missing-cookies-db':
+        return `${action}失败：未找到 Firefox 的 cookies.sqlite 数据库`;
+      case 'cookies-copy-failed':
+        return `${action}失败：无法读取 Firefox 的 cookies.sqlite 数据库`;
       case 'missing-key4-db':
         return `${action}失败：未找到 Firefox 的 key4.db 密钥数据库`;
       case 'missing-logins-json':
@@ -1298,42 +1870,789 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
+  const SHARED_COOKIE_PARTITION = 'persist:zcode-embedded-browser';
+  const MULTI_PART_SUFFIXES = new Set([
+    'com.cn',
+    'net.cn',
+    'org.cn',
+    'gov.cn',
+    'edu.cn',
+    'ac.cn',
+    'co.uk',
+    'org.uk',
+    'ac.uk',
+    'co.jp',
+    'co.kr',
+    'com.hk',
+    'com.tw',
+    'com.au',
+    'com.sg',
+    'com.br',
+    'co.in',
+    'co.nz',
+  ]);
+
+  function sharedBrowserSession(): ElectronBrowserSessionLike {
+    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+    if (!sessionApi || !sessionApi.cookies) throw new Error('共享浏览器会话不可用');
+    return sessionApi;
+  }
+
+  function cookieSiteBase(host: string): string {
+    let value = String(host || '')
+      .trim()
+      .toLowerCase();
+    while (value.startsWith('.')) value = value.slice(1);
+    if (!value) return '';
+    if (/^[0-9.]+$/.test(value)) return value;
+    const parts = value.split('.');
+    if (parts.length < 2) return value;
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (parts.length >= 3 && MULTI_PART_SUFFIXES.has(lastTwo)) {
+      return `${parts[parts.length - 3]}.${lastTwo}`;
+    }
+    return lastTwo;
+  }
+
+  function normalizeCookieRecord(raw: unknown): ElectronCookieRecord | null {
+    const record = readObject(raw);
+    if (!record) return null;
+    if (typeof record.name !== 'string' || !record.name) return null;
+    const value = typeof record.value === 'string' ? record.value : '';
+    const result: ElectronCookieRecord = { name: record.name, value };
+    if (typeof record.domain === 'string') result.domain = record.domain;
+    if (typeof record.path === 'string') result.path = record.path;
+    if (typeof record.secure === 'boolean') result.secure = record.secure;
+    if (typeof record.httpOnly === 'boolean') result.httpOnly = record.httpOnly;
+    if (typeof record.session === 'boolean') result.session = record.session;
+    if (typeof record.hostOnly === 'boolean') result.hostOnly = record.hostOnly;
+    if (typeof record.expirationDate === 'number' && Number.isFinite(record.expirationDate)) {
+      result.expirationDate = record.expirationDate;
+    }
+    if (typeof record.sameSite === 'string') result.sameSite = record.sameSite;
+    return result;
+  }
+
+  async function readSharedCookies(): Promise<ElectronCookieRecord[]> {
+    const sessionApi = sharedBrowserSession();
+    const raw = await sessionApi.cookies!.get({});
+    if (!Array.isArray(raw)) return [];
+    const cookies: ElectronCookieRecord[] = [];
+    for (const entry of raw) {
+      const cookie = normalizeCookieRecord(entry);
+      if (cookie) cookies.push(cookie);
+    }
+    return cookies;
+  }
+
+  function cookieDetailsFromRecord(
+    cookie: ElectronCookieRecord | FirefoxCookieRecord,
+  ): ElectronCookieSetDetails {
+    const host = ('host' in cookie ? cookie.host : cookie.domain || '').trim();
+    const cleanHost = host.startsWith('.') ? host.slice(1) : host;
+    const cookiePath = cookie.path && cookie.path.startsWith('/') ? cookie.path : '/';
+    const secure = 'isSecure' in cookie ? cookie.isSecure === true : cookie.secure === true;
+    const httpOnly = 'isHttpOnly' in cookie ? cookie.isHttpOnly === true : cookie.httpOnly === true;
+    const details: ElectronCookieSetDetails = {
+      url: `${secure ? 'https' : 'http'}://${cleanHost}${cookiePath}`,
+      name: cookie.name,
+      value: cookie.value,
+      path: cookiePath,
+      secure,
+      httpOnly,
+    };
+    if (host.startsWith('.')) details.domain = host;
+    let sameSite = typeof cookie.sameSite === 'string' ? cookie.sameSite : 'unspecified';
+    if (!['unspecified', 'no_restriction', 'lax', 'strict'].includes(sameSite)) sameSite = 'unspecified';
+    if (sameSite === 'no_restriction' && !secure) sameSite = 'unspecified';
+    details.sameSite = sameSite;
+    if (typeof cookie.expirationDate === 'number' && cookie.expirationDate > 0) {
+      details.expirationDate = cookie.expirationDate;
+    }
+    return details;
+  }
+
+  function cookieRemovalUrl(cookie: ElectronCookieRecord): string {
+    const host = (cookie.domain || '').trim().replace(/^\./, '');
+    const cookiePath = cookie.path && cookie.path.startsWith('/') ? cookie.path : '/';
+    return `${cookie.secure ? 'https' : 'http'}://${host}${cookiePath}`;
+  }
+
+  async function setSharedCookie(details: ElectronCookieSetDetails): Promise<void> {
+    await sharedBrowserSession().cookies!.set(details);
+  }
+
+  async function flushSharedCookies(): Promise<void> {
+    try {
+      await sharedBrowserSession().cookies!.flushStore?.();
+    } catch {
+      // Flush is best-effort; Chromium also commits after cookie mutations settle.
+    }
+  }
+
+  async function clearSharedCookies(): Promise<void> {
+    const sessionApi = sharedBrowserSession();
+    if (typeof sessionApi.clearStorageData === 'function') {
+      await sessionApi.clearStorageData({ storages: ['cookies'] });
+      return;
+    }
+    const cookies = await readSharedCookies();
+    for (const cookie of cookies) {
+      try {
+        await sessionApi.cookies!.remove(cookieRemovalUrl(cookie), cookie.name);
+      } catch {
+        // Skip cookies that vanish concurrently.
+      }
+    }
+  }
+
+  function cookiesBackupRoot(): string {
+    const override = data.cookiesBackupDir;
+    if (typeof override === 'string' && isSafeAbsolutePath(override.trim())) return override.trim();
+    try {
+      return join(firefoxHomeDir(), '.zcode', 'browser-session', 'backups');
+    } catch {
+      return join(stateDir, 'cookie-backups');
+    }
+  }
+
+  function backupStamp(): string {
+    const now = new Date();
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    return (
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
+      `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+    );
+  }
+
+  const MAX_COOKIE_BACKUPS = 20;
+
+  function encodeCookieBackup(
+    cookies: readonly ElectronCookieRecord[],
+    createdAt: number,
+    label: string,
+  ): string {
+    const body = JSON.stringify({ schemaVersion: 1, cookies });
+    const safe = electron?.safeStorage;
+    if (safeStorageAvailable() && safe && typeof safe.encryptString === 'function') {
+      const encrypted = safe.encryptString(body);
+      return `${JSON.stringify({
+        schemaVersion: 2,
+        createdAt,
+        label,
+        mode: 'safe',
+        data: Buffer.from(encrypted).toString('base64'),
+      })}\n`;
+    }
+    return `${JSON.stringify({ schemaVersion: 1, createdAt, label, cookies })}\n`;
+  }
+
+  function decodeCookieBackup(
+    parsed: Record<string, unknown>,
+  ): { cookies: unknown[]; createdAt: number; label: string } | null {
+    let rawCookies: unknown = parsed.cookies;
+    if (parsed.mode === 'safe') {
+      const safe = electron?.safeStorage;
+      if (
+        typeof parsed.data !== 'string' ||
+        !safe ||
+        typeof safe.decryptString !== 'function' ||
+        !safeStorageAvailable()
+      ) {
+        return null;
+      }
+      let plain = '';
+      try {
+        plain = safe.decryptString(Buffer.from(parsed.data, 'base64'));
+      } catch {
+        return null;
+      }
+      try {
+        const inner = readObject(JSON.parse(plain));
+        if (!inner) return null;
+        rawCookies = inner.cookies;
+      } catch {
+        return null;
+      }
+    }
+    if (!Array.isArray(rawCookies)) return null;
+    return {
+      cookies: rawCookies,
+      createdAt:
+        typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0,
+      label: typeof parsed.label === 'string' ? parsed.label : '',
+    };
+  }
+
+  function pruneSharedCookieBackups(root: string): void {
+    try {
+      const backups = listSharedCookieBackups();
+      for (const backup of backups.slice(MAX_COOKIE_BACKUPS)) {
+        if (!isPathWithin(root, backup.path)) continue;
+        try {
+          fs.rmSync(backup.path, { recursive: true, force: true });
+        } catch {
+          // Retention cleanup is best-effort.
+        }
+      }
+    } catch {
+      // Retention cleanup is best-effort.
+    }
+  }
+
+  async function backupSharedCookies(label = '手动备份'): Promise<{
+    ok: true;
+    path: string;
+    count: number;
+    label: string;
+  }> {
+    const cookies = await readSharedCookies();
+    const root = cookiesBackupRoot();
+    ensurePrivateDir(fs, root);
+    const cleaned =
+      String(label || '手动备份')
+        .replace(/[\\/'\0\r\n]/g, '')
+        .trim()
+        .slice(0, 40) || '手动备份';
+    let dir = join(root, `${backupStamp()}-${cleaned}`);
+    let suffix = 2;
+    while (fs.existsSync(dir)) {
+      dir = join(root, `${backupStamp()}-${cleaned}-${suffix}`);
+      suffix += 1;
+    }
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Best-effort mode.
+    }
+    const file = join(dir, 'cookies.json');
+    fs.writeFileSync(file, encodeCookieBackup(cookies, Date.now(), cleaned), { mode: 0o600 });
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // Best-effort mode.
+    }
+    pruneSharedCookieBackups(root);
+    return { ok: true, path: dir, count: cookies.length, label: cleaned };
+  }
+
+  function countLegacyCookieFile(filePath: string): number {
+    try {
+      const sqlite = host.require('node:sqlite') as {
+        DatabaseSync?: new (
+          path: string,
+          options?: Record<string, unknown>,
+        ) => { prepare(sql: string): { all(): unknown[] }; close(): void };
+      };
+      if (typeof sqlite.DatabaseSync !== 'function') return 0;
+      const db = new sqlite.DatabaseSync(filePath, { readOnly: true });
+      try {
+        const rows = db.prepare('SELECT COUNT(*) AS n FROM cookies').all();
+        const row = readObject(rows[0]);
+        const raw = row?.n;
+        return typeof raw === 'bigint' ? Number(raw) : typeof raw === 'number' ? raw : Number(raw ?? 0);
+      } finally {
+        db.close();
+      }
+    } catch {
+      return 0;
+    }
+  }
+
+  function readLegacyCookieFile(filePath: string): ElectronCookieRecord[] {
+    const sqlite = host.require('node:sqlite') as {
+      DatabaseSync?: new (
+        path: string,
+        options?: Record<string, unknown>,
+      ) => { prepare(sql: string): { all(): unknown[] }; close(): void };
+    };
+    if (typeof sqlite.DatabaseSync !== 'function') throw new Error('当前环境无法读取旧版 Cookie 备份');
+    const db = new sqlite.DatabaseSync(filePath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare(
+          'SELECT host_key, name, value, hex(encrypted_value) AS enc, path, ' +
+            'CAST(expires_utc AS TEXT) AS expires, is_secure, is_httponly, samesite FROM cookies',
+        )
+        .all();
+      const cookies: ElectronCookieRecord[] = [];
+      for (const raw of rows) {
+        const row = readObject(raw);
+        if (!row) continue;
+        if (typeof row.host_key !== 'string' || typeof row.name !== 'string') continue;
+        if (typeof row.enc !== 'string' || row.enc.length > 0) continue;
+        const expires = typeof row.expires === 'string' && row.expires ? BigInt(row.expires) : 0n;
+        const unixSeconds =
+          expires > 11644473600000000n ? Number((expires - 11644473600000000n) / 1000000n) : 0;
+        const secure = Number(row.is_secure) === 1;
+        const httpOnly = Number(row.is_httponly) === 1;
+        const sameSiteRaw = Number(row.samesite);
+        const sameSite =
+          sameSiteRaw === 0
+            ? secure
+              ? 'no_restriction'
+              : 'unspecified'
+            : sameSiteRaw === 1
+              ? 'lax'
+              : sameSiteRaw === 2
+                ? 'strict'
+                : 'unspecified';
+        const cookie: ElectronCookieRecord = {
+          name: row.name,
+          value: typeof row.value === 'string' ? row.value : '',
+          domain: row.host_key,
+          path: typeof row.path === 'string' && row.path ? row.path : '/',
+          secure,
+          httpOnly,
+          sameSite,
+        };
+        if (unixSeconds > 0) cookie.expirationDate = unixSeconds;
+        cookies.push(cookie);
+      }
+      return cookies;
+    } finally {
+      db.close();
+    }
+  }
+
+  function listSharedCookieBackups(): Array<{
+    path: string;
+    name: string;
+    label: string;
+    createdAt: number;
+    count: number;
+    legacy: boolean;
+  }> {
+    const root = cookiesBackupRoot();
+    if (!fs.existsSync(root)) return [];
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(root);
+    } catch {
+      return [];
+    }
+    const backups: Array<{
+      path: string;
+      name: string;
+      label: string;
+      createdAt: number;
+      count: number;
+      legacy: boolean;
+    }> = [];
+    for (const name of names) {
+      const dir = join(root, name);
+      try {
+        if (!fs.statSync(dir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const jsonFile = join(dir, 'cookies.json');
+      const legacyFile = join(dir, 'Cookies');
+      let label = name;
+      let createdAt = 0;
+      let count = 0;
+      let legacy = false;
+      if (fs.existsSync(jsonFile)) {
+        try {
+          const parsed = readObject(JSON.parse(fs.readFileSync(jsonFile, 'utf8')));
+          if (!parsed) continue;
+          const decoded = decodeCookieBackup(parsed);
+          if (!decoded) continue;
+          if (decoded.label) label = decoded.label;
+          createdAt = decoded.createdAt;
+          count = decoded.cookies.length;
+        } catch {
+          continue;
+        }
+      } else if (fs.existsSync(legacyFile)) {
+        legacy = true;
+        count = countLegacyCookieFile(legacyFile);
+      } else {
+        continue;
+      }
+      backups.push({ path: dir, name, label, createdAt, count, legacy });
+    }
+    backups.sort((left, right) => right.name.localeCompare(left.name));
+    return backups;
+  }
+
+  function deleteSharedCookieBackup(rawPath: unknown): { ok: true; path: string } {
+    const root = cookiesBackupRoot().replace(/\/+$/u, '');
+    const requested = typeof rawPath === 'string' ? rawPath.trim().replace(/\/+$/u, '') : '';
+    if (!requested || !isSafeAbsolutePath(requested) || !isPathWithin(root, requested)) {
+      throw new Error('备份路径无效');
+    }
+    const slash = requested.lastIndexOf('/');
+    if (slash <= 0 || requested.slice(0, slash) !== root || requested === root) {
+      throw new Error('备份路径无效');
+    }
+    let stat: { isDirectory(): boolean; isSymbolicLink(): boolean };
+    try {
+      stat = fs.lstatSync(requested);
+    } catch {
+      throw new Error('备份不存在或已被删除');
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('备份路径无效');
+    if (!fs.existsSync(join(requested, 'cookies.json')) && !fs.existsSync(join(requested, 'Cookies'))) {
+      throw new Error('备份目录中没有 Cookie 数据');
+    }
+    fs.rmSync(requested, { recursive: true, force: true });
+    return { ok: true, path: requested };
+  }
+
+  async function restoreSharedCookiesFromBackup(rawPath: unknown): Promise<unknown> {
+    const root = cookiesBackupRoot();
+    const requested = typeof rawPath === 'string' ? rawPath.trim() : '';
+    let dir = requested;
+    if (!dir) {
+      const latest = listSharedCookieBackups()[0];
+      if (!latest) throw new Error('没有可回滚的登录状态备份');
+      dir = latest.path;
+    }
+    if (!isSafeAbsolutePath(dir) || !isPathWithin(root, dir)) {
+      throw new Error('备份路径无效');
+    }
+    const jsonFile = join(dir, 'cookies.json');
+    const legacyFile = join(dir, 'Cookies');
+    let cookies: ElectronCookieRecord[] = [];
+    if (fs.existsSync(jsonFile)) {
+      const parsed = readObject(JSON.parse(fs.readFileSync(jsonFile, 'utf8')));
+      const decoded = parsed ? decodeCookieBackup(parsed) : null;
+      if (!decoded) throw new Error('备份中的 Cookie 数据无效');
+      for (const item of decoded.cookies) {
+        const cookie = normalizeCookieRecord(item);
+        if (cookie) cookies.push(cookie);
+      }
+    } else if (fs.existsSync(legacyFile)) {
+      cookies = readLegacyCookieFile(legacyFile);
+    } else {
+      throw new Error('备份目录中没有 Cookie 数据');
+    }
+    const safety = await backupSharedCookies('回滚前');
+    await clearSharedCookies();
+    let restored = 0;
+    let failed = 0;
+    for (const cookie of cookies) {
+      try {
+        await setSharedCookie(cookieDetailsFromRecord(cookie));
+        restored += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    await flushSharedCookies();
+    const applied = await reloadSharedCookieNetwork();
+    return {
+      ok: true,
+      restored,
+      failed,
+      backup: safety.path,
+      source: dir,
+      applied,
+    };
+  }
+
+  function serializeNetscapeCookies(cookies: readonly ElectronCookieRecord[]): string {
+    const lines = ['# Netscape HTTP Cookie File', '# Exported by ZCode Browser', ''];
+    const sorted = cookies.slice().sort((left, right) => {
+      const domain = (left.domain || '').localeCompare(right.domain || '');
+      return domain !== 0 ? domain : left.name.localeCompare(right.name);
+    });
+    for (const cookie of sorted) {
+      const domain = cookie.domain || '';
+      if (!domain) continue;
+      const includeSubdomains = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+      const pathValue = cookie.path && cookie.path.startsWith('/') ? cookie.path : '/';
+      const expires =
+        typeof cookie.expirationDate === 'number' && cookie.expirationDate > 0
+          ? Math.floor(cookie.expirationDate)
+          : 0;
+      const clean = (value: string): string => value.replace(/[\t\r\n]/g, '');
+      lines.push(
+        [
+          domain,
+          includeSubdomains,
+          pathValue,
+          cookie.secure ? 'TRUE' : 'FALSE',
+          String(expires),
+          clean(cookie.name),
+          clean(cookie.value),
+        ].join('\t'),
+      );
+    }
+    return `${lines.join('\n')}\n`;
+  }
+
+  async function reloadSharedCookieNetwork(): Promise<{
+    ok: boolean;
+    reloaded: boolean;
+    message?: string;
+    pid?: number;
+  }> {
+    const override = data.reloadSharedNetwork;
+    if (typeof override === 'function') {
+      try {
+        const result = await Promise.resolve((override as () => unknown)());
+        const record = readObject(result);
+        if (record) {
+          const response: { ok: boolean; reloaded: boolean; message?: string; pid?: number } = {
+            ok: record.ok !== false,
+            reloaded: record.reloaded === true,
+          };
+          if (typeof record.message === 'string' && record.message) response.message = record.message;
+          if (typeof record.pid === 'number') response.pid = record.pid;
+          return response;
+        }
+        return { ok: true, reloaded: true };
+      } catch (error) {
+        return { ok: false, reloaded: false, message: errorMessage(error) };
+      }
+    }
+    try {
+      const childProcess = host.require('node:child_process') as {
+        execFileSync?: (command: string, args: string[], options: Record<string, unknown>) => unknown;
+      };
+      if (typeof childProcess.execFileSync !== 'function') {
+        return { ok: false, reloaded: false, message: '无法检查 ZCode 网络服务' };
+      }
+      const psOutput = (): string => {
+        const raw = childProcess.execFileSync!('ps', ['-eww', '-o', 'pid,ppid,args', '--no-headers'], {
+          encoding: 'utf8',
+          timeout: 5000,
+          env: { ...readProcessEnv(), LC_ALL: 'C', LANG: 'C' },
+        });
+        return typeof raw === 'string' ? raw : '';
+      };
+      const parsePs = (output: string): Array<{ pid: string; ppid: string; args: string }> => {
+        const rows: Array<{ pid: string; ppid: string; args: string }> = [];
+        for (const line of output.split(/\r?\n/)) {
+          const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+          if (match) rows.push({ pid: match[1]!, ppid: match[2]!, args: match[3]! });
+        }
+        return rows;
+      };
+      const findMainPid = (rows: Array<{ pid: string; ppid: string; args: string }>): string => {
+        for (const row of rows) {
+          if (
+            row.args === 'ZCode' ||
+            row.args === '/opt/ZCode/zcode' ||
+            row.args.startsWith('/opt/ZCode/zcode ')
+          ) {
+            return row.pid;
+          }
+        }
+        return '';
+      };
+      const findNetworkPid = (
+        rows: Array<{ pid: string; ppid: string; args: string }>,
+        mainPid: string,
+      ): string => {
+        for (const row of rows) {
+          if (row.ppid === mainPid && row.args.includes('--utility-sub-type=network.mojom.NetworkService')) {
+            return row.pid;
+          }
+        }
+        return '';
+      };
+      const firstRows = parsePs(psOutput());
+      const mainPid = findMainPid(firstRows);
+      if (!mainPid) return { ok: true, reloaded: false, message: 'ZCode 未运行，下次启动时生效' };
+      const oldPid = findNetworkPid(firstRows, mainPid);
+      if (!oldPid) {
+        return { ok: false, reloaded: false, message: '找不到 ZCode 网络服务，请重启 ZCode' };
+      }
+      process.kill(Number(oldPid), 'SIGTERM');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      let newPid = '';
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const candidate = findNetworkPid(parsePs(psOutput()), mainPid);
+        if (candidate && candidate !== oldPid) {
+          newPid = candidate;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (newPid) return { ok: true, reloaded: true, pid: Number(newPid) };
+      return { ok: true, reloaded: false, message: '网络服务未自动重建，请重启 ZCode' };
+    } catch (error) {
+      return { ok: false, reloaded: false, message: errorMessage(error) };
+    }
+  }
+
+  function cookiesCall(method: string, args: unknown[]): unknown {
+    switch (method) {
+      case 'status':
+        return (async () => {
+          const cookies = await readSharedCookies();
+          const counts = new Map<string, number>();
+          for (const cookie of cookies) {
+            const site = cookieSiteBase(cookie.domain || '');
+            if (!site) continue;
+            counts.set(site, (counts.get(site) || 0) + 1);
+          }
+          const sites = [...counts.entries()]
+            .map(([domain, count]) => ({ domain, count }))
+            .sort((left, right) => right.count - left.count || left.domain.localeCompare(right.domain));
+          return { ok: true, total: cookies.length, sites, partition: SHARED_COOKIE_PARTITION };
+        })();
+      case 'importFirefox':
+        return (async () => {
+          const profile = resolveFirefoxProfilePath(args[0]);
+          const read = readFirefoxCookies(profile, createFirefoxRunner());
+          if (!read.ok) throw new Error(describeFirefoxError('读取 Firefox 登录状态', read.error));
+          const before = await readSharedCookies();
+          const beforeSites = new Set(
+            before.map((cookie) => cookieSiteBase(cookie.domain || '')).filter(Boolean),
+          );
+          const backup = await backupSharedCookies('导入前');
+          let imported = 0;
+          let failed = 0;
+          for (const record of read.records) {
+            try {
+              await setSharedCookie(cookieDetailsFromRecord(record));
+              imported += 1;
+            } catch {
+              failed += 1;
+            }
+          }
+          await flushSharedCookies();
+          const after = await readSharedCookies();
+          const afterSites = new Set(
+            after.map((cookie) => cookieSiteBase(cookie.domain || '')).filter(Boolean),
+          );
+          const newSites = [...afterSites].filter((site) => !beforeSites.has(site)).length;
+          const applied = await reloadSharedCookieNetwork();
+          return {
+            ok: true,
+            imported,
+            failed,
+            newSites,
+            total: after.length,
+            sites: afterSites.size,
+            profile,
+            backup: backup.path,
+            applied,
+          };
+        })();
+      case 'removeSite':
+        return (async () => {
+          const target = (typeof args[0] === 'string' ? args[0] : '').trim().toLowerCase().replace(/^\./, '');
+          if (!target || !/^[a-z0-9.-]+$/.test(target)) throw new Error('域名无效');
+          const cookies = await readSharedCookies();
+          const matched = cookies.filter((cookie) => {
+            const host = (cookie.domain || '').trim().toLowerCase().replace(/^\./, '');
+            return cookieSiteBase(host) === target || host === target || host.endsWith(`.${target}`);
+          });
+          if (!matched.length) return { ok: true, removed: 0, applied: { ok: true, reloaded: false } };
+          const backup = await backupSharedCookies('删除前');
+          const sessionApi = sharedBrowserSession();
+          let removed = 0;
+          for (const cookie of matched) {
+            try {
+              await sessionApi.cookies!.remove(cookieRemovalUrl(cookie), cookie.name);
+              removed += 1;
+            } catch {
+              // Skip cookies that disappear concurrently.
+            }
+          }
+          await flushSharedCookies();
+          const applied = await reloadSharedCookieNetwork();
+          return { ok: true, removed, backup: backup.path, applied };
+        })();
+      case 'clearAll':
+        return (async () => {
+          const backup = await backupSharedCookies('清空前');
+          await clearSharedCookies();
+          await flushSharedCookies();
+          const applied = await reloadSharedCookieNetwork();
+          return { ok: true, backup: backup.path, applied };
+        })();
+      case 'exportNetscape':
+        return (async () => serializeNetscapeCookies(await readSharedCookies()))();
+      case 'backup':
+        return backupSharedCookies(typeof args[0] === 'string' ? args[0] : '手动备份');
+      case 'listBackups':
+        return Promise.resolve({ ok: true, backups: listSharedCookieBackups() });
+      case 'restoreBackup':
+        return restoreSharedCookiesFromBackup(args[0]);
+      case 'deleteBackup':
+        return deleteSharedCookieBackup(args[0]);
+      case 'undo':
+        return restoreSharedCookiesFromBackup(undefined);
+      case 'apply':
+        return reloadSharedCookieNetwork();
+      default:
+        throw new Error(`env-browser: unknown cookies method: ${method}`);
+    }
+  }
+
   function mergeBookmarkRecords(
     tree: BookmarkFolder,
     items: readonly FirefoxBookmarkRecord[],
   ): { tree: BookmarkFolder; added: number } {
     const now = Date.now();
-    let nextTree = tree;
-    const existingUrls = new Set(flattenBookmarks(nextTree).map((item) => item.url));
+    const usedIds = new Set<string>([tree.id]);
+    const foldersByPath = new Map<string, BookmarkFolder>();
+    const folderKey = (parentId: string, title: string): string => `${parentId}\u0000${title}`;
+    const visit = (folder: BookmarkFolder): void => {
+      for (const child of folder.children) {
+        if (usedIds.has(child.id)) continue;
+        usedIds.add(child.id);
+        if (child.kind !== 'folder') continue;
+        const key = folderKey(folder.id, child.title);
+        if (!foldersByPath.has(key)) foldersByPath.set(key, child);
+        visit(child);
+      }
+    };
+    visit(tree);
+    const nextId = (base: string): string => {
+      let candidate = base;
+      let suffix = 2;
+      while (usedIds.has(candidate)) {
+        candidate = `${base}-${suffix}`;
+        suffix += 1;
+      }
+      usedIds.add(candidate);
+      return candidate;
+    };
+    const existingUrls = new Set(flattenBookmarks(tree).map((item) => item.url));
     let added = 0;
     for (const item of items) {
       if (existingUrls.has(item.url)) continue;
-      let parentId = nextTree.id;
+      let parent = tree;
       for (const folderTitle of item.folderPath) {
-        const parent = findBookmarkNode(nextTree, parentId);
-        if (!parent || parent.kind !== 'folder') break;
-        const existing = parent.children.find(
-          (child): child is BookmarkFolder => child.kind === 'folder' && child.title === folderTitle,
-        );
-        if (existing) {
-          parentId = existing.id;
-          continue;
+        const title = folderTitle.trim();
+        const key = folderKey(parent.id, title);
+        let folder = foldersByPath.get(key);
+        if (!folder) {
+          const folderNow = item.updatedAt || now;
+          const id = nextId(stableBookmarkId('folder', `${parent.id}|${title}|${folderNow}`));
+          folder = { kind: 'folder', id, title, addedAt: folderNow, updatedAt: folderNow, children: [] };
+          parent.children.push(folder);
+          parent.updatedAt = Math.max(parent.updatedAt, folderNow);
+          foldersByPath.set(key, folder);
         }
-        const created = addFolder(nextTree, parentId, { title: folderTitle }, { now: item.updatedAt || now });
-        nextTree = created.tree;
-        parentId = created.node.id;
+        parent = folder;
       }
-      const result = addBookmark(
-        nextTree,
-        parentId,
-        { title: item.title || item.url, url: item.url },
-        { now: item.addedAt || now },
-      );
-      nextTree = result.tree;
+      const url = item.url.trim();
+      const title = (item.title || item.url).trim();
+      const bookmarkNow = item.addedAt || now;
+      const id = nextId(stableBookmarkId('bookmark', `${parent.id}|${title}|${url}|${bookmarkNow}`));
+      const node: BookmarkItem = {
+        kind: 'bookmark',
+        id,
+        title,
+        url,
+        addedAt: bookmarkNow,
+        updatedAt: bookmarkNow,
+      };
+      parent.children.push(node);
+      parent.updatedAt = Math.max(parent.updatedAt, bookmarkNow);
       existingUrls.add(item.url);
       added += 1;
     }
-    return { tree: nextTree, added };
+    return { tree, added };
   }
 
   function bookmarksAdd(input: unknown): unknown {
@@ -1380,6 +2699,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const tree = loadBookmarkTree();
     const result = removeBookmarkNode(tree, id, { now: Date.now() });
     saveBookmarkTree(result.tree);
+  }
+
+  function bookmarksMove(id: string, parentId: string, index?: number): unknown {
+    const tree = loadBookmarkTree();
+    const next = moveBookmarkNode(tree, id, parentId, index, { now: Date.now() });
+    saveBookmarkTree(next);
+    return { ok: true, node: findBookmarkNode(next, id) };
   }
 
   function bookmarksImportFirefox(html: string): unknown {
@@ -1459,6 +2785,78 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return unlockedEntries;
   }
 
+  function safeStorageAvailable(): boolean {
+    const safe = electron?.safeStorage;
+    if (!safe || typeof safe.encryptString !== 'function' || typeof safe.decryptString !== 'function') {
+      return false;
+    }
+    try {
+      return typeof safe.isEncryptionAvailable !== 'function' || safe.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  }
+
+  function rememberUnlockedPassphrase(passphrase: string): void {
+    try {
+      const safe = electron?.safeStorage;
+      if (!safeStorageAvailable() || !safe || typeof safe.encryptString !== 'function') return;
+      const encrypted = safe.encryptString(passphrase);
+      const record = {
+        schemaVersion: 1,
+        mode: 'safe' as const,
+        data: Buffer.from(encrypted).toString('base64'),
+      };
+      ensurePrivateDir(fs, stateDir);
+      writeFileAtomic(fs, rememberedUnlockFile, `${JSON.stringify(record)}\n`, 0o600);
+    } catch (error) {
+      logBrowser(`remember vault unlock failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function forgetRememberedPassphrase(): void {
+    try {
+      if (fs.existsSync(rememberedUnlockFile)) fs.rmSync(rememberedUnlockFile, { force: true });
+    } catch (error) {
+      logBrowser(`forget vault unlock failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function readRememberedPassphrase(): string | null {
+    try {
+      if (!fs.existsSync(rememberedUnlockFile)) return null;
+      const raw = JSON.parse(fs.readFileSync(rememberedUnlockFile, 'utf8')) as unknown;
+      const record = readObject(raw);
+      if (!record || record.schemaVersion !== 1 || typeof record.data !== 'string') return null;
+      if (record.mode !== 'safe') {
+        // Drop legacy plain-base64 unlock records instead of trusting them.
+        forgetRememberedPassphrase();
+        return null;
+      }
+      const safe = electron?.safeStorage;
+      if (!safe || typeof safe.decryptString !== 'function' || !safeStorageAvailable()) return null;
+      const text = safe.decryptString(Buffer.from(record.data, 'base64'));
+      return typeof text === 'string' && text.length > 0 ? text : null;
+    } catch (error) {
+      logBrowser(`read vault unlock failed: ${errorMessage(error)}`);
+      return null;
+    }
+  }
+
+  function tryAutoUnlockVault(): void {
+    if (unlockedEntries !== null) return;
+    const passphrase = readRememberedPassphrase();
+    if (!passphrase) return;
+    try {
+      if (!vaultStore.exists()) return;
+      const entries = vaultStore.load(passphrase);
+      unlockedEntries = entries;
+      unlockedPassphrase = passphrase;
+    } catch (error) {
+      logBrowser(`auto unlock vault failed: ${errorMessage(error)}`);
+    }
+  }
+
   function saveVaultEntries(next: PasswordEntry[]): void {
     if (unlockedPassphrase === null) throw new Error('密码库已锁定');
     ensurePrivateDir(fs, stateDir);
@@ -1530,6 +2928,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     };
     if (cap.manifest.name !== undefined) view.name = cap.manifest.name;
     if (cap.manifest.description !== undefined) view.description = cap.manifest.description;
+    if (Array.isArray(cap.manifest.actions) && cap.manifest.actions.length > 0) {
+      view.actions = cap.manifest.actions.map((action) => {
+        const item: AnyRecord = { id: action.id, label: action.label };
+        if (action.description !== undefined) item.description = action.description;
+        return item;
+      });
+    }
     return view;
   }
 
@@ -1568,6 +2973,47 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     reloadAllGuests();
     startBackgroundFor(result.capability);
     return { ok: true };
+  }
+
+  async function capabilitiesExecuteAction(id: string, actionId: string): Promise<unknown> {
+    const found = manager.readCapability('browser', id);
+    if (!found.ok) throw new Error(found.message);
+    const cap = found.capability;
+    if (!cap.enabled) throw codedError('disabled', `能力 ${cap.manifest.name || cap.id} 已停用`);
+    const actions = Array.isArray(cap.manifest.actions) ? cap.manifest.actions : [];
+    const action = actions.find((item) => item.id === actionId);
+    if (!action) throw codedError('action-not-found', `能力没有动作：${actionId}`);
+    const target = resolveCapabilityTarget();
+    const versionDir = paths.capabilityVersionDir('browser', cap.id, cap.version);
+    let source = '';
+    try {
+      const sourcePath = resolvePackagePath(versionDir, action.js, join);
+      source = fs.readFileSync(sourcePath, 'utf8');
+    } catch (error) {
+      throw codedError('action-source', `读取能力动作失败：${errorMessage(error)}`);
+    }
+    const guestId = typeof target.guest.id === 'number' ? target.guest.id : tabToWc.get(target.tab.id);
+    if (guestId === undefined) throw codedError('page-not-ready', '当前页面尚未就绪');
+    const token = issueCapabilityGrant(guestId, cap.id, `action:${actionId}`);
+    try {
+      let script = '';
+      try {
+        script = buildCapabilityActionScript(cap.manifest, action, source, token);
+      } catch (error) {
+        throw codedError('action-build', `构建能力动作失败：${errorMessage(error)}`);
+      }
+      try {
+        const result = await executeGuestScript<unknown>(target.guest, script);
+        logCapability(
+          `action capability=${cap.id} version=${cap.version} action=${actionId} url=${target.pageUrl}`,
+        );
+        return { ok: true, result: result === undefined ? null : result };
+      } catch (error) {
+        throw codedError('action-failed', `执行能力动作失败：${errorMessage(error)}`);
+      }
+    } finally {
+      capabilityGrants.delete(token);
+    }
   }
 
   function handleCapabilityReloadRequest(raw: string): void {
@@ -1698,6 +3144,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       case 'bookmarks.remove': {
         bookmarksRemove(ipcNonEmptyString(params.id, 'bookmark id'));
         return { ok: true };
+      }
+      case 'bookmarks.move': {
+        const id = ipcNonEmptyString(params.id, 'bookmark id');
+        const parentId = ipcNonEmptyString(params.parentId, 'parentId');
+        if (params.index !== undefined && typeof params.index !== 'number') {
+          throw codedError('invalid-params', 'bookmark move index must be a number');
+        }
+        return bookmarksMove(id, parentId, typeof params.index === 'number' ? params.index : undefined);
       }
       case 'bookmarks.importFirefoxHtml': {
         const html = ipcRequiredString(params.html, 'bookmarks HTML');
@@ -2123,54 +3577,6 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: false, error: { code, message } };
   }
 
-  function resolveRequestCapability(
-    request: EnvBrowserCapabilityRequest,
-  ): { ok: true; capability: CapabilityRecord } | EnvBrowserCapabilityFailure {
-    const manifestId = typeof request.manifestId === 'string' ? request.manifestId : '';
-    const capabilityId = typeof request.capabilityId === 'string' ? request.capabilityId : '';
-    const entryId = typeof request.entryId === 'string' ? request.entryId : '';
-    const candidates: string[] = [];
-    const pushCandidate = (value: string): void => {
-      if (value && !candidates.includes(value)) candidates.push(value);
-    };
-    pushCandidate(manifestId);
-    pushCandidate(capabilityId);
-    pushCandidate(entryId);
-    if (capabilityId.includes(':')) pushCandidate(capabilityId.slice(0, capabilityId.indexOf(':')));
-    if (entryId.includes(':')) pushCandidate(entryId.slice(0, entryId.indexOf(':')));
-    let lastFailure: EnvBrowserCapabilityFailure = capabilityFailure(
-      'not-found',
-      'capability is not installed',
-    );
-    for (const candidate of candidates) {
-      if (!SAFE_SEGMENT.test(candidate)) continue;
-      const result = manager.readCapability('browser', candidate);
-      if (!result.ok) {
-        lastFailure = capabilityFailure(result.code, result.message);
-        continue;
-      }
-      if (!result.capability.enabled) {
-        return capabilityFailure('disabled', `capability ${result.capability.id} is disabled`);
-      }
-      return { ok: true, capability: result.capability };
-    }
-    for (const reference of [capabilityId, entryId]) {
-      const match = /^page-(\d+)$/.exec(reference);
-      if (!match) continue;
-      const index = Number(match[1]);
-      const listed = manager.listCapabilities('browser');
-      if (!listed.ok) continue;
-      for (const candidate of listed.capabilities) {
-        if (!candidate.enabled) continue;
-        const pageCount = candidate.manifest.page?.length ?? 0;
-        if (Number.isInteger(index) && index >= 0 && index < pageCount) {
-          return { ok: true, capability: candidate };
-        }
-      }
-    }
-    return lastFailure;
-  }
-
   function capabilityStorageFile(capabilityId: string): string {
     if (!SAFE_SEGMENT.test(capabilityId)) throw codedError('invalid-id', 'invalid capability id');
     const file = join(storageDir, `${capabilityId}.json`);
@@ -2208,7 +3614,75 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     writeJsonAtomic(envFs, file, payload);
   }
 
-  function handleCapabilityRequest(event: unknown, rawRequest: unknown): EnvBrowserCapabilityResponse {
+  function autofillOriginUrl(event: unknown, guest: WebContentsLike): string {
+    const eventRecord = readObject(event);
+    const frame = eventRecord ? readObject(eventRecord.senderFrame) : null;
+    const frameUrl = frame && typeof frame.url === 'string' ? frame.url.trim() : '';
+    if (frameUrl.startsWith('http://') || frameUrl.startsWith('https://')) return frameUrl;
+    try {
+      const value = typeof guest.getURL === 'function' ? guest.getURL() : '';
+      return typeof value === 'string' ? value : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function handleAutofillRequest(event: unknown): unknown {
+    const senderId = senderIdOf(event);
+    if (senderId === undefined) return { ok: false, error: 'unauthorized' };
+    const guest = guests.get(senderId) ?? electron?.webContents?.fromId?.(senderId);
+    if (!guest || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
+      return { ok: false, error: 'unauthorized' };
+    }
+    const pageUrl = autofillOriginUrl(event, guest);
+    const origin = normalizePasswordOrigin(pageUrl);
+    if (!origin.startsWith('http://') && !origin.startsWith('https://')) {
+      return { ok: true, unlocked: unlockedEntries !== null, entries: [] };
+    }
+    if (unlockedEntries === null) return { ok: true, unlocked: false, entries: [] };
+    const entries = searchEntries(unlockedEntries, '', { origin }).map((entry) => ({
+      id: entry.id,
+      origin: entry.origin,
+      username: entry.username,
+      password: entry.password,
+    }));
+    return { ok: true, unlocked: true, entries };
+  }
+
+  function handleSavePasswordRequest(event: unknown, rawPayload: unknown): unknown {
+    const senderId = senderIdOf(event);
+    if (senderId === undefined) return { ok: false, error: 'unauthorized' };
+    const guest = guests.get(senderId) ?? electron?.webContents?.fromId?.(senderId);
+    if (!guest || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
+      return { ok: false, error: 'unauthorized' };
+    }
+    const pageUrl = autofillOriginUrl(event, guest);
+    const origin = normalizePasswordOrigin(pageUrl);
+    if (!origin.startsWith('http://') && !origin.startsWith('https://')) {
+      return { ok: false, error: 'unsupported-origin' };
+    }
+    const record = readObject(rawPayload) ?? {};
+    const username = typeof record.username === 'string' ? record.username.trim() : '';
+    const password = typeof record.password === 'string' ? record.password : '';
+    if (!password) return { ok: false, error: 'empty-password' };
+    if (unlockedEntries === null) return { ok: false, error: 'locked' };
+    const existing = unlockedEntries.find((entry) => entry.origin === origin && entry.username === username);
+    if (existing) {
+      if (existing.password === password) return { ok: true, saved: false, existing: true, id: existing.id };
+      const next = updateEntry(unlockedEntries, existing.id, { password }, { now: Date.now() });
+      saveVaultEntries(next);
+      return { ok: true, saved: true, updated: true, id: existing.id };
+    }
+    const next = addEntry(unlockedEntries, { origin, username, password }, { now: Date.now() });
+    saveVaultEntries(next);
+    const added = next[next.length - 1]!;
+    return { ok: true, saved: true, id: added.id };
+  }
+
+  function handleCapabilityRequest(
+    event: unknown,
+    rawRequest: unknown,
+  ): EnvBrowserCapabilityResponse | Promise<EnvBrowserCapabilityResponse> {
     try {
       const senderId = senderIdOf(event);
       if (senderId === undefined || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
@@ -2219,9 +3693,22 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       const request = record as EnvBrowserCapabilityRequest;
       const channel = typeof request.channel === 'string' ? request.channel : '';
       if (!channel) return capabilityFailure('invalid-request', 'capability channel is required');
-      const resolved = resolveRequestCapability(request);
-      if (resolved.ok === false) return resolved;
-      const capability = resolved.capability;
+      const token = typeof request.token === 'string' ? request.token.trim() : '';
+      if (!token)
+        return capabilityFailure('unauthorized', 'capability request is missing an injection token');
+      const grant = capabilityGrants.get(token);
+      if (!grant || grant.guestId !== senderId) {
+        return capabilityFailure('unauthorized', 'capability request is not bound to this guest');
+      }
+      const found = manager.readCapability('browser', grant.capabilityId);
+      if (!found.ok) return capabilityFailure(found.code, found.message);
+      const capability = found.capability;
+      if (!capability.enabled) {
+        return capabilityFailure('disabled', `capability ${capability.id} is disabled`);
+      }
+      if (!grantEntryExists(capability, grant.entryId)) {
+        return capabilityFailure('unauthorized', 'capability entry is no longer available');
+      }
       const requiredPermission = CAPABILITY_CHANNEL_PERMISSIONS[channel];
       if (requiredPermission !== undefined && !capabilityHasPermission(capability, requiredPermission)) {
         return capabilityFailure('not-permitted', `capability lacks permission: ${requiredPermission}`);
@@ -2273,6 +3760,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           logCapability(`sendMessage capability=${capability.id} message=${safeLogValue(payload.message)}`);
           return { ok: true };
         }
+        case 'page.fetch':
+          return handleCapabilityPageFetch(event, payload);
+        case 'page.capture':
+          return handleCapabilityPageCapture(event, payload);
+        case 'downloads.save':
+          return handleCapabilityDownloadsSave(payload);
         default:
           return capabilityFailure('unsupported', `unsupported capability channel: ${channel}`);
       }
@@ -2538,6 +4031,16 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return true;
   }
 
+  function materializeAppIcon(): string | null {
+    if (!appIconBase64) return null;
+    try {
+      ensurePrivateDir(fs, join(root, 'apps', 'browser'));
+    } catch {
+      return null;
+    }
+    return materializeBrowserIcon({ fs, iconPath: appIconPath, iconBase64: appIconBase64 });
+  }
+
   function materializeUi(): {
     uiDir: string;
     htmlPath: string;
@@ -2634,12 +4137,19 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
     loadTabsOnce();
     try {
-      const browserWin = new BrowserWindowCtor({
+      try {
+        electron?.Menu?.setApplicationMenu?.(null);
+      } catch {
+        // The standalone window also hides its own menu bar below.
+      }
+      const iconPath = materializeAppIcon();
+      const windowOptions: Record<string, unknown> = {
         width: 1280,
         height: 860,
         minWidth: 800,
         minHeight: 560,
-        title: 'ZCode 浏览器',
+        title: 'ZCode Browser',
+        autoHideMenuBar: true,
         webPreferences: {
           preload: materialized.windowPreloadPath,
           contextIsolation: true,
@@ -2647,8 +4157,16 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           webviewTag: true,
           sandbox: false,
         },
-      });
+      };
+      if (iconPath) windowOptions.icon = iconPath;
+      const browserWin = new BrowserWindowCtor(windowOptions);
       win = browserWin;
+      try {
+        browserWin.setMenu?.(null);
+        browserWin.setMenuBarVisibility?.(false);
+      } catch {
+        // Not every Electron build exposes both window menu methods.
+      }
       const webContents = browserWin.webContents;
       if (webContents) {
         if (typeof webContents.setWindowOpenHandler === 'function') {
@@ -2816,12 +4334,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       const home = typeof os.homedir === 'function' ? os.homedir() : undefined;
       const execPath =
         typeof process !== 'undefined' && typeof process.execPath === 'string' ? process.execPath : '';
+      const iconPath = materializeAppIcon();
       void registerDefaultBrowser({
         fs,
         path,
         env,
         home,
         execPath,
+        iconPath,
         execFile: childProcess.execFile,
         onLog: (message) => {
           logBrowser(message);
@@ -2831,6 +4351,71 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       });
     } catch (error) {
       logBrowser(`default browser registration failed: ${errorMessage(error)}`);
+    }
+  }
+
+  let shutdownRequested = false;
+  function shutdownStandalone(signal: string): void {
+    if (shutdownRequested) return;
+    shutdownRequested = true;
+    logBrowser(`received ${signal}, saving state before exit`);
+    try {
+      persistTabs();
+    } catch (error) {
+      logBrowser(`persist tabs on shutdown failed: ${errorMessage(error)}`);
+    }
+    stopCapabilityReloadPolling();
+    stopBrowserIpcPolling();
+    stopSessionTabsPolling();
+    stopAllBackgrounds();
+    const target = win;
+    if (target) {
+      try {
+        if (typeof target.isDestroyed === 'function' && target.isDestroyed()) {
+          // Window already gone; nothing left to close.
+        } else if (typeof target.close === 'function') {
+          target.close();
+        } else {
+          target.destroy?.();
+        }
+      } catch (error) {
+        logBrowser(`close window on shutdown failed: ${errorMessage(error)}`);
+        try {
+          target.destroy?.();
+        } catch {
+          // Best effort while shutting down.
+        }
+      }
+    }
+    const quitApp = typeof app?.quit === 'function' ? app.quit.bind(app) : null;
+    if (!quitApp) return;
+    try {
+      setTimeout(() => {
+        try {
+          quitApp();
+        } catch {
+          // Best effort; the window close already quits by default.
+        }
+      }, 80);
+    } catch {
+      try {
+        quitApp();
+      } catch {
+        // Best effort.
+      }
+    }
+  }
+
+  if (data.standalone === true && typeof process !== 'undefined' && typeof process.on === 'function') {
+    try {
+      process.on('SIGTERM', () => {
+        shutdownStandalone('SIGTERM');
+      });
+      process.on('SIGINT', () => {
+        shutdownStandalone('SIGINT');
+      });
+    } catch (error) {
+      logBrowser(`register shutdown handlers failed: ${errorMessage(error)}`);
     }
   }
 
@@ -2894,8 +4479,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const record = readObject(event);
     const senderRecord = sender as unknown as AnyRecord;
     if (typeof senderRecord.getType === 'function') {
-      const getType = senderRecord.getType as () => unknown;
-      if (getType() !== 'window') throw new Error('env-browser: untrusted sender');
+      const getType = senderRecord.getType as (this: unknown) => unknown;
+      if (getType.call(senderRecord) !== 'window') throw new Error('env-browser: untrusted sender');
     }
     if (
       record?.senderFrame !== undefined &&
@@ -2976,6 +4561,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       case 'remove':
         bookmarksRemove(nonEmptyString(args[0], 'bookmark id'));
         return { ok: true };
+      case 'move':
+        return bookmarksMove(
+          nonEmptyString(args[0], 'bookmark id'),
+          nonEmptyString(args[1], 'bookmark parent id'),
+          typeof args[2] === 'number' ? args[2] : undefined,
+        );
       case 'importFirefoxHtml':
         return bookmarksImportFirefox(args[0] as string);
       case 'importFirefoxProfile':
@@ -3030,11 +4621,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
             vaultStore.save([], passphrase);
             unlockedEntries = [];
             unlockedPassphrase = passphrase;
-            return { ok: true };
+          } else {
+            const entries = vaultStore.load(passphrase);
+            unlockedEntries = entries;
+            unlockedPassphrase = passphrase;
           }
-          const entries = vaultStore.load(passphrase);
-          unlockedEntries = entries;
-          unlockedPassphrase = passphrase;
+          rememberUnlockedPassphrase(passphrase);
           return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
@@ -3043,6 +4635,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       case 'lock':
         unlockedEntries = null;
         unlockedPassphrase = null;
+        forgetRememberedPassphrase();
         return { ok: true };
       case 'list': {
         const entries = requireUnlocked();
@@ -3129,6 +4722,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return capabilitiesRemove(safeCapabilityId(args[0]));
       case 'readSource':
         return readCapabilitySource(safeCapabilityId(args[0]));
+      case 'execute':
+        return capabilitiesExecuteAction(
+          safeCapabilityId(args[0]),
+          nonEmptyString(args[1], 'capability action id'),
+        );
       default:
         throw new Error(`env-browser: unknown capabilities method: ${method}`);
     }
@@ -3177,6 +4775,17 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return null;
   }
 
+  function resolveSaveDialog(): ((targetWindow: unknown, options: unknown) => unknown) | null {
+    if (typeof data.showSaveDialog === 'function') {
+      return data.showSaveDialog as (targetWindow: unknown, options: unknown) => unknown;
+    }
+    const dialog = electron?.dialog;
+    if (dialog && typeof dialog.showSaveDialog === 'function') {
+      return (targetWindow, options) => dialog.showSaveDialog!(targetWindow, options);
+    }
+    return null;
+  }
+
   function resolveZcodeSpawn(): SpawnFn | undefined {
     if (typeof data.zcodeSpawn === 'function') return data.zcodeSpawn as SpawnFn;
     const hostSpawn = (host as unknown as { spawn?: unknown }).spawn;
@@ -3190,71 +4799,759 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return undefined;
   }
 
-  async function openSessionHere(_options: unknown): Promise<{
+  function resolveZcodeConfigDir(): string {
+    const env = readProcessEnv();
+    const override = readObject(data)?.zcodeDataBaseDir;
+    let base = typeof override === 'string' && isSafeAbsolutePath(override.trim()) ? override.trim() : '';
+    if (!base) {
+      const envBase = typeof env.ZCODE_DATA_BASE_DIR === 'string' ? env.ZCODE_DATA_BASE_DIR.trim() : '';
+      if (envBase && isSafeAbsolutePath(envBase)) base = envBase;
+    }
+    if (!base) {
+      try {
+        const os = host.require('node:os') as { homedir?(): string };
+        const home = typeof os.homedir === 'function' ? os.homedir() : '';
+        if (home && isSafeAbsolutePath(home)) base = home;
+      } catch {
+        // Fall through to empty config dir.
+      }
+    }
+    return base ? join(base, '.zcode', 'v2') : '';
+  }
+
+  function withTasksDatabase<T>(
+    run: (db: { prepare(sql: string): { all(...args: unknown[]): unknown[] } }) => T,
+    fallback: T,
+  ): T {
+    const configDir = resolveZcodeConfigDir();
+    if (!configDir) return fallback;
+    const dbPath = join(configDir, 'tasks-index.sqlite');
+    try {
+      if (!fs.existsSync(dbPath)) return fallback;
+    } catch {
+      return fallback;
+    }
+    let db: { prepare(sql: string): { all(...args: unknown[]): unknown[] }; close?(): void } | null = null;
+    try {
+      const sqlite = host.require('node:sqlite') as {
+        DatabaseSync?: new (
+          path: string,
+          options: { readOnly: boolean },
+        ) => { prepare(sql: string): { all(...args: unknown[]): unknown[] }; close?(): void };
+      };
+      if (typeof sqlite.DatabaseSync !== 'function') return fallback;
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      return run(db);
+    } catch (error) {
+      logBrowser(`read tasks database failed: ${errorMessage(error)}`);
+      return fallback;
+    } finally {
+      try {
+        db?.close?.();
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+
+  function workspaceBaseName(workspacePath: string): string {
+    const parts = workspacePath.replace(/\/+$/u, '').split('/').filter(Boolean);
+    return parts[parts.length - 1] || workspacePath;
+  }
+
+  function listWorkspaces(): { workspaces: Array<{ id: string; name: string; path: string }> } {
+    const workspaces: Array<{ id: string; name: string; path: string }> = [];
+    const seen = new Set<string>();
+    const add = (name: string, rawPath: unknown): void => {
+      if (typeof rawPath !== 'string') return;
+      const workspacePath = rawPath.trim();
+      if (!workspacePath || !isSafeAbsolutePath(workspacePath) || seen.has(workspacePath)) return;
+      try {
+        if (!fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) return;
+      } catch {
+        return;
+      }
+      seen.add(workspacePath);
+      workspaces.push({
+        id: workspacePath,
+        name: name.trim() || workspaceBaseName(workspacePath),
+        path: workspacePath,
+      });
+    };
+    withTasksDatabase((db) => {
+      const rows = db
+        .prepare(
+          'SELECT p.project_id AS projectId, p.name AS name, pr.root_path AS rootPath ' +
+            'FROM projects p JOIN project_roots pr ON pr.project_id = p.project_id ' +
+            'WHERE p.deleted = 0 ORDER BY p.position ASC, p.created_at ASC, pr.is_primary DESC, pr.position ASC',
+        )
+        .all();
+      const projects = new Map<string, { name: string; path: string }>();
+      for (const rawRow of rows) {
+        const row = readObject(rawRow);
+        const projectId = row && typeof row.projectId === 'string' ? row.projectId : '';
+        const rootPath = row && typeof row.rootPath === 'string' ? row.rootPath : '';
+        if (!projectId || !rootPath || projects.has(projectId)) continue;
+        projects.set(projectId, {
+          name: row && typeof row.name === 'string' ? row.name : '',
+          path: rootPath,
+        });
+      }
+      for (const project of projects.values()) add(project.name, project.path);
+    }, undefined);
+    try {
+      const settingPath = join(resolveZcodeConfigDir(), 'setting.json');
+      if (resolveZcodeConfigDir() && fs.existsSync(settingPath)) {
+        const setting = readObject(JSON.parse(fs.readFileSync(settingPath, 'utf8')));
+        const recent = setting && Array.isArray(setting.recentProjects) ? setting.recentProjects : [];
+        for (const item of recent) add('', item);
+      }
+    } catch (error) {
+      logBrowser(`read recent workspaces failed: ${errorMessage(error)}`);
+    }
+    withTasksDatabase((db) => {
+      const rows = db
+        .prepare(
+          'SELECT workspace_path AS workspacePath, MAX(updated_at) AS updatedAt FROM tasks ' +
+            'WHERE deleted = 0 AND archived = 0 GROUP BY workspace_path ORDER BY updatedAt DESC LIMIT 100',
+        )
+        .all();
+      for (const rawRow of rows) {
+        const row = readObject(rawRow);
+        if (row && typeof row.workspacePath === 'string') add('', row.workspacePath);
+      }
+    }, undefined);
+    return { workspaces };
+  }
+
+  function listSessions(rawWorkspacePath: unknown): {
+    sessions: Array<{ id: string; title: string; updatedAt: number }>;
+  } {
+    const workspacePath = typeof rawWorkspacePath === 'string' ? rawWorkspacePath.trim() : '';
+    if (!isSafeAbsolutePath(workspacePath)) {
+      throw codedError('invalid-workspace', 'env-browser: 工作区路径无效');
+    }
+    const sessions: Array<{ id: string; title: string; updatedAt: number }> = [];
+    withTasksDatabase((db) => {
+      const rows = db
+        .prepare(
+          "SELECT task_id AS id, COALESCE(NULLIF(trim(title), ''), NULLIF(trim(cli_title), ''), '') AS title, " +
+            'updated_at AS updatedAt FROM tasks WHERE deleted = 0 AND archived = 0 AND workspace_path = ? ' +
+            'ORDER BY pinned DESC, updated_at DESC LIMIT 80',
+        )
+        .all(workspacePath);
+      for (const rawRow of rows) {
+        const row = readObject(rawRow);
+        const id = row && typeof row.id === 'string' ? row.id : '';
+        if (!id) continue;
+        const title = row && typeof row.title === 'string' ? row.title.trim().slice(0, 300) : '';
+        const updatedAt =
+          row && typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : 0;
+        sessions.push({ id, title, updatedAt });
+      }
+    }, undefined);
+    return { sessions };
+  }
+
+  function isPromptUrl(value: string): boolean {
+    try {
+      const parsed = new URL(value);
+      return ['http:', 'https:', 'file:'].includes(parsed.protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  async function openSessionHere(rawOptions: unknown): Promise<{
     ok: boolean;
     canceled?: boolean;
     workspacePath?: string;
+    taskId?: string;
   }> {
+    const options = readObject(rawOptions) ?? {};
     const zcodeExecPath = typeof data.zcodeExecPath === 'string' ? data.zcodeExecPath.trim() : '';
     if (!isSafeAbsolutePath(zcodeExecPath)) {
       throw codedError('zcode-exec-missing', 'env-browser: 缺少 ZCode 可执行文件路径，无法打开工作区');
     }
-    const showDialog = resolveOpenDialog();
-    if (!showDialog) {
-      throw codedError('dialog-unavailable', 'env-browser: 目录选择对话框不可用');
+    const requestedWorkspace = typeof options.workspacePath === 'string' ? options.workspacePath.trim() : '';
+    const chooseDirectory = options.chooseDirectory === true || !requestedWorkspace;
+    let workspacePath = requestedWorkspace;
+    if (chooseDirectory) {
+      const showDialog = resolveOpenDialog();
+      if (!showDialog) {
+        throw codedError('dialog-unavailable', 'env-browser: 目录选择对话框不可用');
+      }
+      let selection: unknown;
+      try {
+        selection = await showDialog(win ?? undefined, {
+          title: '选择工作区',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+      } catch (error) {
+        throw codedError('dialog-failed', `env-browser: 选择工作区失败：${errorMessage(error)}`);
+      }
+      const result = readObject(selection);
+      const filePaths =
+        result && Array.isArray(result.filePaths)
+          ? result.filePaths.filter((item): item is string => typeof item === 'string')
+          : [];
+      if (result?.canceled === true || filePaths.length === 0) {
+        return { ok: false, canceled: true };
+      }
+      workspacePath = filePaths[0]!.trim();
     }
-    let selection: unknown;
-    try {
-      selection = await showDialog(win ?? undefined, {
-        title: '选择工作区',
-        properties: ['openDirectory', 'createDirectory'],
-      });
-    } catch (error) {
-      throw codedError('dialog-failed', `env-browser: 选择工作区失败：${errorMessage(error)}`);
-    }
-    const result = readObject(selection);
-    const filePaths =
-      result && Array.isArray(result.filePaths)
-        ? result.filePaths.filter((item): item is string => typeof item === 'string')
-        : [];
-    if (result?.canceled === true || filePaths.length === 0) {
-      return { ok: false, canceled: true };
-    }
-    const workspacePath = filePaths[0]!.trim();
     if (!isSafeAbsolutePath(workspacePath)) {
       throw codedError('invalid-workspace', 'env-browser: 选择的工作区路径无效');
     }
+    const workspaceIdentity =
+      typeof options.workspaceIdentity === 'string' ? options.workspaceIdentity.trim().slice(0, 4096) : '';
+    const taskId = typeof options.taskId === 'string' ? options.taskId.trim().slice(0, 512) : '';
+    const pageUrl = typeof options.url === 'string' ? options.url.trim().slice(0, 4096) : '';
+    const prompt = !taskId && pageUrl && isPromptUrl(pageUrl) ? `请查看这个页面：${pageUrl}` : '';
+    const handoff: EnvBrowserOpenSessionHandoff = { workspacePath };
+    if (workspaceIdentity) handoff.workspaceIdentity = workspaceIdentity;
+    if (taskId) handoff.taskId = taskId;
+    if (prompt) handoff.prompt = prompt;
+    if (pageUrl) handoff.url = pageUrl;
     const spawnFn = resolveZcodeSpawn();
     if (!spawnFn) {
       throw codedError('spawn-unavailable', 'env-browser: 无法启动 ZCode 打开工作区');
     }
     const env = readProcessEnv();
     try {
-      const child = spawnFn(zcodeExecPath, ['--open-workspace', workspacePath], {
-        detached: true,
-        stdio: 'ignore',
-        env,
-      });
+      const child = spawnFn(
+        zcodeExecPath,
+        [`${ENV_BROWSER_HANDOFF_ARG}${encodeURIComponent(JSON.stringify(handoff))}`],
+        { detached: true, stdio: 'ignore', env },
+      );
       if (!child) throw new Error('spawn returned no child');
       if (typeof child.unref === 'function') child.unref();
       if (typeof child.on === 'function') {
         child.on('error', (error: unknown) => {
-          logBrowser(`open workspace child error: ${errorMessage(error)}`);
+          logBrowser(`open session child error: ${errorMessage(error)}`);
         });
       }
     } catch (error) {
       throw codedError('spawn-failed', `env-browser: 打开工作区失败：${errorMessage(error)}`);
     }
-    return { ok: true, workspacePath };
+    return { ok: true, workspacePath, ...(taskId ? { taskId } : {}) };
   }
 
   function appCall(method: string, args: unknown[]): unknown {
     switch (method) {
+      case 'listWorkspaces':
+        return listWorkspaces();
+      case 'listSessions':
+        return listSessions(args[0]);
       case 'openSessionHere':
         return openSessionHere(args[0]);
       default:
         throw new Error(`env-browser: unknown app method: ${method}`);
     }
+  }
+
+  interface ExportFetchResponseLike {
+    ok?: boolean;
+    status?: number;
+    headers?: { get?(name: string): string | null };
+    arrayBuffer?(): Promise<ArrayBuffer>;
+  }
+
+  function resolveExportFetch(): ((url: string) => Promise<unknown>) | null {
+    try {
+      const session = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+      if (session && typeof session.fetch === 'function') {
+        return (url) => session.fetch!(url);
+      }
+    } catch {
+      // Fall back to the main-process fetch below.
+    }
+    if (typeof fetch === 'function') return (url) => fetch(url);
+    return null;
+  }
+
+  function exportFilePathFromUrl(rawUrl: string): string | null {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'file:') return null;
+      const decoded = decodeURIComponent(parsed.pathname);
+      return isSafeAbsolutePath(decoded) ? decoded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function guessCapabilityMime(rawUrl: string, contentType: string | null): string {
+    const header = typeof contentType === 'string' ? contentType.split(';')[0]!.trim().toLowerCase() : '';
+    if (header && header !== 'application/octet-stream') return header;
+    let pathname = rawUrl;
+    try {
+      pathname = new URL(rawUrl).pathname;
+    } catch {
+      // Keep raw URL when it is not parsable.
+    }
+    const lower = pathname.toLowerCase();
+    const dot = lower.lastIndexOf('.');
+    const extension = dot >= 0 ? lower.slice(dot + 1) : '';
+    return RESOURCE_MIME_TYPES[extension] ?? 'application/octet-stream';
+  }
+
+  async function fetchCapabilityResource(
+    rawUrl: string,
+    pageUrl: string,
+  ): Promise<{ bytes: Uint8Array; mime: string }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw codedError('invalid-params', '资源地址无效');
+    }
+    if (parsed.protocol === 'file:') {
+      if (!pageUrl.startsWith('file:')) {
+        throw codedError('not-permitted', '只有本地页面才能读取本地文件');
+      }
+      const filePath = exportFilePathFromUrl(rawUrl);
+      if (!filePath) throw codedError('invalid-params', '本地资源路径无效');
+      const bytes = fs.readFileSync(filePath);
+      if (bytes.byteLength > MAX_CAPABILITY_RESOURCE_BYTES) {
+        throw codedError('too-large', '资源超过大小限制');
+      }
+      if (bytes.byteLength === 0) throw codedError('fetch-failed', '资源为空');
+      return { bytes, mime: guessCapabilityMime(rawUrl, null) };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw codedError('invalid-params', '只支持读取 http(s) 与本地文件资源');
+    }
+    const doFetch = resolveExportFetch();
+    if (!doFetch) throw codedError('fetch-unavailable', '网络请求不可用');
+    const response = await doFetch(rawUrl);
+    const info: ExportFetchResponseLike | null = response as ExportFetchResponseLike | null;
+    const status = typeof info?.status === 'number' ? info.status : 0;
+    if (info?.ok === false || status >= 400 || typeof info?.arrayBuffer !== 'function') {
+      throw codedError('fetch-failed', `资源请求失败（${status || 'network'}）`);
+    }
+    let contentType: string | null = null;
+    try {
+      contentType =
+        typeof info.headers?.get === 'function' ? (info.headers.get('content-type') ?? null) : null;
+    } catch {
+      contentType = null;
+    }
+    const bytes = new Uint8Array(await info.arrayBuffer());
+    if (bytes.byteLength > MAX_CAPABILITY_RESOURCE_BYTES) {
+      throw codedError('too-large', '资源超过大小限制');
+    }
+    if (bytes.byteLength === 0) throw codedError('fetch-failed', '资源为空');
+    return {
+      bytes,
+      mime: guessCapabilityMime(rawUrl, typeof contentType === 'string' ? contentType : null),
+    };
+  }
+
+  function resolveCapabilityTarget(): {
+    guest: WebContentsLike;
+    tab: EnvBrowserTabInfo;
+    pageUrl: string;
+  } {
+    const tab = activeTabId ? findTab(activeTabId) : undefined;
+    if (!tab) throw codedError('no-tab', '没有可用的当前标签页');
+    const guest = guestForTab(tab.id);
+    if (!guest || (typeof guest.isDestroyed === 'function' && guest.isDestroyed())) {
+      throw codedError('page-not-ready', '当前页面尚未就绪');
+    }
+    let pageUrl = typeof tab.url === 'string' ? tab.url : '';
+    try {
+      const current = typeof guest.getURL === 'function' ? guest.getURL() : '';
+      if (typeof current === 'string' && current) pageUrl = current;
+    } catch {
+      // Fall back to the tab URL recorded by navigation events.
+    }
+    return { guest, tab, pageUrl };
+  }
+
+  function resolveCapabilityGuestBySender(event: unknown): {
+    guest: WebContentsLike;
+    pageUrl: string;
+  } {
+    const senderId = senderIdOf(event);
+    if (senderId === undefined) {
+      throw codedError('unauthorized', 'capability request came from an unknown guest');
+    }
+    const guest = guests.get(senderId) ?? electron?.webContents?.fromId?.(senderId);
+    if (!guest || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
+      throw codedError('unauthorized', 'capability request came from an unknown guest');
+    }
+    let pageUrl = '';
+    try {
+      const value = typeof guest.getURL === 'function' ? guest.getURL() : '';
+      if (typeof value === 'string') pageUrl = value;
+    } catch {
+      pageUrl = '';
+    }
+    return { guest, pageUrl };
+  }
+
+  async function executeGuestScript<T>(guest: WebContentsLike, code: string): Promise<T> {
+    if (typeof guest.executeJavaScript !== 'function') {
+      throw new Error('当前页面不支持脚本执行');
+    }
+    const result = await Promise.resolve(guest.executeJavaScript(code, true));
+    return result as T;
+  }
+
+  async function chooseExportPath(
+    title: string,
+    defaultName: string,
+    extension: string,
+    filterName: string,
+  ): Promise<string | null> {
+    const showDialog = resolveSaveDialog();
+    if (!showDialog) throw codedError('dialog-unavailable', 'env-browser: 保存对话框不可用');
+    let directory = '';
+    try {
+      const fromApp = electron?.app?.getPath?.('downloads') ?? '';
+      if (fromApp && isSafeAbsolutePath(fromApp)) directory = fromApp;
+    } catch {
+      directory = '';
+    }
+    if (!directory) {
+      try {
+        const os = host.require('node:os') as { homedir?(): string };
+        const home = typeof os.homedir === 'function' ? os.homedir() : '';
+        if (home && isSafeAbsolutePath(home)) directory = join(home, 'Downloads');
+      } catch {
+        directory = '';
+      }
+    }
+    let selection: unknown;
+    try {
+      selection = await showDialog(win ?? undefined, {
+        title,
+        defaultPath: directory ? join(directory, defaultName) : defaultName,
+        filters: [{ name: filterName, extensions: [extension] }],
+      });
+    } catch (error) {
+      throw codedError('dialog-failed', `env-browser: 保存对话框失败：${errorMessage(error)}`);
+    }
+    const record = readObject(selection);
+    if (!record || record.canceled === true) return null;
+    const filePath = typeof record.filePath === 'string' ? record.filePath.trim() : '';
+    if (!filePath || !isSafeAbsolutePath(filePath)) {
+      throw codedError('invalid-path', 'env-browser: 保存路径无效');
+    }
+    return filePath.toLowerCase().endsWith(`.${extension}`) ? filePath : `${filePath}.${extension}`;
+  }
+
+  function sanitizeSaveBaseName(raw: string): string {
+    let filtered = '';
+    for (let index = 0; index < raw.length; index += 1) {
+      const character = raw[index]!;
+      const forbidden = character.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(character);
+      filtered += forbidden ? ' ' : character;
+    }
+    return filtered.replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 80);
+  }
+
+  async function captureGuestPage(guest: WebContentsLike): Promise<{
+    base64: string;
+    width: number;
+    height: number;
+    truncated: boolean;
+  }> {
+    const debuggerApi = guest.debugger;
+    if (
+      !debuggerApi ||
+      typeof debuggerApi.attach !== 'function' ||
+      typeof debuggerApi.sendCommand !== 'function'
+    ) {
+      throw codedError('capture-unavailable', '当前页面不支持长截图');
+    }
+    let metrics: unknown;
+    try {
+      metrics = await executeGuestScript<unknown>(guest, SCREENSHOT_METRICS_SCRIPT);
+    } catch (error) {
+      throw codedError('capture-failed', `读取页面尺寸失败：${errorMessage(error)}`);
+    }
+    const m = readObject(metrics) ?? {};
+    const finiteNumber = (value: unknown, fallback: number): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    const rawWidth = finiteNumber(m.width, 0);
+    const rawHeight = finiteNumber(m.height, 0);
+    const width = Math.max(1, Math.min(MAX_LONG_SCREENSHOT_WIDTH, rawWidth));
+    const fullHeight = Math.max(1, rawHeight);
+    const height = Math.min(fullHeight, MAX_LONG_SCREENSHOT_HEIGHT);
+    const truncated = fullHeight > height;
+    const viewportWidth = Math.max(1, Math.min(width, finiteNumber(m.viewportWidth, width) || width));
+    const viewportHeight = Math.max(1, Math.min(height, finiteNumber(m.viewportHeight, height) || height));
+    const dpr = Math.max(0.5, Math.min(4, finiteNumber(m.devicePixelRatio, 1) || 1));
+    let scale = Math.min(
+      dpr,
+      MAX_CAPTURE_CANVAS_SIDE / width,
+      MAX_CAPTURE_CANVAS_SIDE / height,
+      Math.sqrt(MAX_CAPTURE_CANVAS_PIXELS / (width * height)),
+    );
+    if (!Number.isFinite(scale) || scale <= 0) scale = 0.01;
+    const pixelWidth = Math.max(1, Math.round(width * scale));
+    const pixelHeight = Math.max(1, Math.round(height * scale));
+    const columns = Math.max(1, Math.ceil(width / viewportWidth));
+    const rows = Math.max(1, Math.ceil(height / viewportHeight));
+    if (columns * rows > MAX_CAPTURE_TILES) {
+      throw codedError('too-large', '页面分片过多，无法导出长截图');
+    }
+    const scrollX = Math.max(0, finiteNumber(m.scrollX, 0));
+    const scrollY = Math.max(0, finiteNumber(m.scrollY, 0));
+    let attachedHere = false;
+    let alreadyAttached = false;
+    try {
+      alreadyAttached = typeof debuggerApi.isAttached === 'function' ? debuggerApi.isAttached() : false;
+    } catch {
+      alreadyAttached = false;
+    }
+    if (!alreadyAttached) {
+      try {
+        debuggerApi.attach('1.3');
+        attachedHere = true;
+      } catch (error) {
+        throw codedError('capture-busy', `无法附加页面调试通道：${errorMessage(error)}`);
+      }
+    }
+    let stateInstalled = false;
+    const stateRef = `window[${JSON.stringify(CAPTURE_STATE_KEY)}]`;
+    try {
+      try {
+        await executeGuestScript(guest, SCREENSHOT_SCROLL_SCRIPT);
+        await executeGuestScript(guest, SCREENSHOT_LAZY_SETTLE_SCRIPT);
+      } catch {
+        // Lazy-load pass is best-effort.
+      }
+      try {
+        await executeGuestScript(
+          guest,
+          buildCaptureSetupScript(CAPTURE_STATE_KEY, width, height, pixelWidth, pixelHeight),
+        );
+        stateInstalled = true;
+      } catch (error) {
+        throw codedError('capture-failed', `初始化截图画布失败：${errorMessage(error)}`);
+      }
+      for (let row = 0; row < rows; row += 1) {
+        for (let column = 0; column < columns; column += 1) {
+          const tileIndex = row * columns + column;
+          const requestedX = column * viewportWidth;
+          const requestedY = row * viewportHeight;
+          let actual: unknown;
+          try {
+            actual = await executeGuestScript<unknown>(
+              guest,
+              `(function () {
+                var state = ${stateRef};
+                if (!state) throw new Error('CAPTURE_STATE_MISSING');
+                state.applyVisibility(${tileIndex > 0 ? 'true' : 'false'});
+                return state.scrollTo(${requestedX}, ${requestedY});
+              })()`,
+            );
+          } catch (error) {
+            throw codedError('capture-failed', `滚动页面失败：${errorMessage(error)}`);
+          }
+          const actualRecord = readObject(actual) ?? {};
+          const actualX = Math.max(0, finiteNumber(actualRecord.x, requestedX));
+          const actualY = Math.max(0, finiteNumber(actualRecord.y, requestedY));
+          try {
+            await executeGuestScript(guest, `${stateRef}.wait()`);
+          } catch {
+            // Frame settling is best-effort; the capture below still serializes a frame.
+          }
+          let response: unknown;
+          try {
+            response = await debuggerApi.sendCommand('Page.captureScreenshot', {
+              format: 'png',
+              fromSurface: true,
+            });
+          } catch (error) {
+            throw codedError('capture-failed', `长截图失败：${errorMessage(error)}`);
+          }
+          const shot = readObject(response) ?? {};
+          const data = typeof shot.data === 'string' ? shot.data : '';
+          if (!data) throw codedError('capture-failed', '长截图数据为空');
+          let tileX = requestedX;
+          let tileY = requestedY;
+          let sourceX = requestedX - actualX;
+          let sourceY = requestedY - actualY;
+          if (sourceX < 0) {
+            tileX = actualX;
+            sourceX = 0;
+          }
+          if (sourceY < 0) {
+            tileY = actualY;
+            sourceY = 0;
+          }
+          const tileWidth = Math.min(viewportWidth, width - tileX);
+          const tileHeight = Math.min(viewportHeight, height - tileY);
+          if (tileWidth <= 0 || tileHeight <= 0) continue;
+          try {
+            await executeGuestScript(
+              guest,
+              `${stateRef}.addTile(${JSON.stringify(data)}, ${tileX}, ${tileY}, ${sourceX}, ${sourceY}, ${tileWidth}, ${tileHeight})`,
+            );
+          } catch (error) {
+            throw codedError('capture-failed', `拼接截图失败：${errorMessage(error)}`);
+          }
+        }
+      }
+      let result: unknown;
+      try {
+        result = await executeGuestScript<unknown>(guest, `${stateRef}.finish()`);
+      } catch (error) {
+        throw codedError('capture-failed', `生成长截图失败：${errorMessage(error)}`);
+      }
+      const base64 = typeof result === 'string' ? result : '';
+      if (!base64) throw codedError('capture-failed', '长截图数据为空');
+      return { base64, width: pixelWidth, height: pixelHeight, truncated };
+    } finally {
+      if (stateInstalled) {
+        try {
+          await executeGuestScript(
+            guest,
+            `(function () {
+              var state = ${stateRef};
+              return state && typeof state.cleanup === 'function' ? state.cleanup() : true;
+            })()`,
+          );
+        } catch {
+          // Cleanup is best-effort; the guest may have navigated away.
+        }
+      }
+      if (attachedHere && typeof debuggerApi.detach === 'function') {
+        try {
+          debuggerApi.detach();
+        } catch {
+          // The guest may have closed while capturing.
+        }
+      }
+      try {
+        await executeGuestScript(
+          guest,
+          `(function () {
+            try { window.scrollTo({ left: ${scrollX}, top: ${scrollY}, behavior: 'instant' }); }
+            catch (error) { window.scrollTo(${scrollX}, ${scrollY}); }
+            return true;
+          })()`,
+        );
+      } catch {
+        // Restoring scroll is best-effort.
+      }
+    }
+  }
+
+  async function saveCapabilityDownload(rawOptions: unknown): Promise<{
+    canceled: boolean;
+    path?: string;
+    bytes?: number;
+  }> {
+    const options = readObject(rawOptions) ?? {};
+    const mimeRaw = typeof options.mime === 'string' ? options.mime.trim().toLowerCase() : '';
+    const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeRaw) ? mimeRaw : 'application/octet-stream';
+    let bytes: Uint8Array;
+    if (typeof options.base64 === 'string') {
+      const rawBase64 = options.base64.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(rawBase64) || rawBase64.length % 4 !== 0) {
+        throw codedError('invalid-params', 'base64 数据无效');
+      }
+      if (rawBase64.length > Math.ceil((MAX_CAPABILITY_SAVE_BYTES * 4) / 3) + 4) {
+        throw codedError('too-large', '文件超过大小限制');
+      }
+      bytes = Buffer.from(rawBase64, 'base64');
+    } else if (typeof options.text === 'string') {
+      if (Buffer.byteLength(options.text, 'utf8') > MAX_CAPABILITY_SAVE_BYTES) {
+        throw codedError('too-large', '文件超过大小限制');
+      }
+      bytes = Buffer.from(options.text, 'utf8');
+    } else {
+      throw codedError('invalid-params', 'downloads.save 需要 text 或 base64');
+    }
+    if (bytes.length > MAX_CAPABILITY_SAVE_BYTES) {
+      throw codedError('too-large', '文件超过大小限制');
+    }
+    const rawName = typeof options.filename === 'string' ? options.filename.trim() : '';
+    const dot = rawName.lastIndexOf('.');
+    const baseInput = dot > 0 ? rawName.slice(0, dot) : rawName;
+    let extension = dot > 0 ? rawName.slice(dot + 1).toLowerCase() : '';
+    if (!/^[a-z0-9]{1,10}$/.test(extension)) {
+      extension =
+        mime === 'text/html'
+          ? 'html'
+          : mime === 'image/png'
+            ? 'png'
+            : mime === 'application/json'
+              ? 'json'
+              : mime === 'text/plain'
+                ? 'txt'
+                : 'bin';
+    }
+    const baseName = sanitizeSaveBaseName(baseInput) || 'download';
+    const chosen = await chooseExportPath(
+      '保存文件',
+      `${baseName}.${extension}`,
+      extension,
+      `${extension.toUpperCase()} 文件`,
+    );
+    if (!chosen) return { canceled: true };
+    try {
+      fs.writeFileSync(chosen, bytes, { mode: 0o600 });
+    } catch (error) {
+      throw codedError('write-failed', `写入文件失败：${errorMessage(error)}`);
+    }
+    return { canceled: false, path: chosen, bytes: bytes.length };
+  }
+
+  function handleCapabilityPageFetch(
+    event: unknown,
+    payload: AnyRecord,
+  ): Promise<EnvBrowserCapabilityResponse> {
+    return (async () => {
+      try {
+        const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '';
+        if (!rawUrl || !/^(https?:|file:)/i.test(rawUrl)) {
+          return capabilityFailure('invalid-params', 'page.fetch requires an http(s) or file URL');
+        }
+        const target = resolveCapabilityGuestBySender(event);
+        const fetched = await fetchCapabilityResource(rawUrl, target.pageUrl);
+        return {
+          ok: true,
+          value: {
+            contentType: fetched.mime,
+            base64: Buffer.from(fetched.bytes).toString('base64'),
+          },
+        };
+      } catch (error) {
+        return capabilityFailure(errorCode(error), errorMessage(error));
+      }
+    })();
+  }
+
+  function handleCapabilityPageCapture(
+    event: unknown,
+    _payload?: AnyRecord,
+  ): Promise<EnvBrowserCapabilityResponse> {
+    return (async () => {
+      try {
+        const target = resolveCapabilityGuestBySender(event);
+        const shot = await captureGuestPage(target.guest);
+        return { ok: true, value: shot };
+      } catch (error) {
+        return capabilityFailure(errorCode(error), errorMessage(error));
+      }
+    })();
+  }
+
+  function handleCapabilityDownloadsSave(payload: AnyRecord): Promise<EnvBrowserCapabilityResponse> {
+    return (async () => {
+      try {
+        const saved = await saveCapabilityDownload(payload);
+        return { ok: true, value: saved };
+      } catch (error) {
+        return capabilityFailure(errorCode(error), errorMessage(error));
+      }
+    })();
   }
 
   function dispatchCall(rawRequest: unknown): unknown {
@@ -3275,6 +5572,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return historyCall(method, args);
       case 'passwords':
         return passwordsCall(method, args);
+      case 'cookies':
+        return cookiesCall(method, args);
       case 'capabilities':
         return capabilitiesCall(method, args);
       case 'ui':
@@ -3294,6 +5593,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     ipcMain.handle(ENV_BROWSER_IPC.capRequest, (event, request) => {
       return handleCapabilityRequest(event, request);
     });
+    ipcMain.handle(ENV_BROWSER_IPC.autofill, (event) => {
+      return handleAutofillRequest(event);
+    });
+    ipcMain.handle(ENV_BROWSER_IPC.autofillSave, (event, payload) => {
+      return handleSavePasswordRequest(event, payload);
+    });
     ipcMain.handle(ENV_BROWSER_IPC.open, (event) => {
       assertAppSender(event);
       const opened = openWindow();
@@ -3306,12 +5611,23 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
   if (ipcMain && typeof ipcMain.on === 'function') {
     ipcMain.on(ENV_BROWSER_BOOTSTRAP_CHANNEL, (event, payload) => {
+      let response: { scripts: string[] };
       try {
-        return handleGuestBootstrap(event, payload);
+        response = handleGuestBootstrap(event, payload);
       } catch (error) {
         logCapability(`bootstrap failed: ${errorMessage(error)}`);
-        return { scripts: [] };
+        response = { scripts: [] };
       }
+      const record = readObject(event);
+      if (record) {
+        try {
+          // ipcRenderer.sendSync blocks the guest preload until returnValue is set.
+          record.returnValue = response;
+        } catch {
+          // Keep the returned value for test doubles with readonly events.
+        }
+      }
+      return response;
     });
   }
 
@@ -3326,8 +5642,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   Promise.resolve(readiness).then(
     () => {
       appReady = true;
+      installRequestDiagnostics();
       connectRuntime();
       enabled = flag(ENV_BROWSER_UNIT, false);
+      tryAutoUnlockVault();
       if (enabled) {
         maybeRegisterDefaultBrowser();
         const openOnStartup = value('env-browser.openOnStartup', true);
@@ -3347,6 +5665,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       logBrowser(`app readiness failed: ${errorMessage(error)}`);
       appReady = true;
       connectRuntime();
+      tryAutoUnlockVault();
       if (enabled) startAllBackgrounds();
       if (resolveReady) {
         resolveReady();

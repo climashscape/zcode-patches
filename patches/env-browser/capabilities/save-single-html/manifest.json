@@ -1,0 +1,16 @@
+{
+  "id": "save-single-html",
+  "version": "1.0.1",
+  "name": "保存为单个 HTML",
+  "description": "将当前页面保存为单个自包含 HTML 文件：内联外部样式、CSS 资源与图片，去除脚本与跳转元信息。",
+  "app": "browser",
+  "permissions": ["page-fetch", "downloads"],
+  "actions": [
+    {
+      "id": "save",
+      "label": "保存为单个 HTML",
+      "description": "把当前页面保存为一个可离线打开的 HTML 文件",
+      "js": "action.js"
+    }
+  ]
+}

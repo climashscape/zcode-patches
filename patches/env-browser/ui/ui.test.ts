@@ -48,6 +48,7 @@ interface MockCapability {
   status: string;
   permissions: string[];
   hasVersions?: boolean;
+  actions?: Array<{ id: string; label: string; description?: string }>;
 }
 
 interface MockBridge {
@@ -70,10 +71,29 @@ interface MockBridge {
     addFolder?: (input: { parentId: string; title: string }) => Promise<unknown>;
     update(id: string, patch: { title?: string; url?: string }): Promise<unknown>;
     remove(id: string): Promise<void>;
+    move(id: string, parentId: string, index?: number): Promise<unknown>;
     importFirefoxHtml(html: string): Promise<void>;
     importFirefoxProfile(profileDir?: string): Promise<{ ok: boolean; imported: number; profile?: string }>;
     listFirefoxProfiles(): Promise<Array<{ name: string; path: string; isDefault: boolean }>>;
     exportHtml(): Promise<string>;
+  };
+  cookies: {
+    status(): Promise<{
+      ok: boolean;
+      total: number;
+      sites: Array<{ domain: string; count: number }>;
+      partition: string;
+    }>;
+    importFirefox(profileDir?: string): Promise<unknown>;
+    removeSite(domain: string): Promise<unknown>;
+    clearAll(): Promise<unknown>;
+    exportNetscape(): Promise<string>;
+    backup(label?: string): Promise<unknown>;
+    listBackups(): Promise<{ ok: boolean; backups: Array<{ path: string; count: number }> }>;
+    restoreBackup(path: string): Promise<unknown>;
+    deleteBackup(path: string): Promise<unknown>;
+    undo(): Promise<unknown>;
+    apply(): Promise<unknown>;
   };
   history: {
     search(query: string, limit?: number): Promise<MockHistoryItem[]>;
@@ -100,6 +120,7 @@ interface MockBridge {
     rollback(id: string): Promise<void>;
     remove(id: string): Promise<void>;
     readSource(id: string): Promise<{ manifest: unknown; files: Array<{ path: string; text: string }> }>;
+    execute(capabilityId: string, actionId: string): Promise<unknown>;
   };
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
@@ -207,6 +228,9 @@ function createMockBridge(options: MockOptions = {}) {
     return node.children.some((child) => removeNode(child, id));
   };
 
+  let cookieTotal = 0;
+  let cookieSites: Array<{ domain: string; count: number }> = [];
+  let cookieBackups: Array<{ path: string; count: number }> = [];
   const bridge: MockBridge = {
     tabs: {
       list: () => {
@@ -324,6 +348,17 @@ function createMockBridge(options: MockOptions = {}) {
         removeNode(state.tree, id);
         return Promise.resolve();
       },
+      move: (id, parentId, index) => {
+        record('bookmarks', 'move', id, parentId, index);
+        const node = findAnyNode(state.tree, id);
+        const parent = findFolder(state.tree, parentId);
+        if (!node || !parent) return Promise.reject(new Error('node or parent not found'));
+        removeNode(state.tree, id);
+        if (!parent.children) parent.children = [];
+        if (typeof index === 'number') parent.children.splice(index, 0, node);
+        else parent.children.push(node);
+        return Promise.resolve({ ok: true, node: cloneTree(node) });
+      },
       importFirefoxHtml: (html) => {
         record('bookmarks', 'importFirefoxHtml', html);
         return Promise.resolve();
@@ -339,6 +374,78 @@ function createMockBridge(options: MockOptions = {}) {
       exportHtml: () => {
         record('bookmarks', 'exportHtml');
         return Promise.resolve('<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p></DL><p>');
+      },
+    },
+    cookies: {
+      status: () => {
+        record('cookies', 'status');
+        return Promise.resolve({
+          ok: true,
+          total: cookieTotal,
+          sites: cookieSites,
+          partition: 'persist:zcode-embedded-browser',
+        });
+      },
+      importFirefox: () => {
+        record('cookies', 'importFirefox');
+        cookieTotal = 2;
+        cookieSites = [{ domain: 'example.com', count: 2 }];
+        return Promise.resolve({
+          ok: true,
+          imported: 2,
+          failed: 0,
+          total: 2,
+          sites: 1,
+          applied: { ok: true, reloaded: true, pid: 500 },
+        });
+      },
+      removeSite: (domain) => {
+        record('cookies', 'removeSite', domain);
+        const removed = cookieSites.find((site) => site.domain === domain)?.count ?? 0;
+        cookieSites = cookieSites.filter((site) => site.domain !== domain);
+        cookieTotal = Math.max(0, cookieTotal - removed);
+        return Promise.resolve({ ok: true, removed, applied: { ok: true, reloaded: true } });
+      },
+      clearAll: () => {
+        record('cookies', 'clearAll');
+        cookieTotal = 0;
+        cookieSites = [];
+        return Promise.resolve({ ok: true, backup: '/tmp/bak', applied: { ok: true, reloaded: true } });
+      },
+      exportNetscape: () => {
+        record('cookies', 'exportNetscape');
+        return Promise.resolve('# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t0\tsid\tabc\n');
+      },
+      backup: (label) => {
+        record('cookies', 'backup', label);
+        const entry = { path: `/tmp/backup-${cookieBackups.length + 1}`, count: cookieTotal };
+        cookieBackups = [...cookieBackups, entry];
+        return Promise.resolve({ ok: true, ...entry });
+      },
+      listBackups: () => {
+        record('cookies', 'listBackups');
+        return Promise.resolve({ ok: true, backups: cookieBackups });
+      },
+      restoreBackup: (path) => {
+        record('cookies', 'restoreBackup', path);
+        cookieTotal = 2;
+        cookieSites = [{ domain: 'example.com', count: 2 }];
+        return Promise.resolve({ ok: true, restored: 2, applied: { ok: true, reloaded: true } });
+      },
+      deleteBackup: (path) => {
+        record('cookies', 'deleteBackup', path);
+        cookieBackups = cookieBackups.filter((backup) => backup.path !== path);
+        return Promise.resolve({ ok: true, path });
+      },
+      undo: () => {
+        record('cookies', 'undo');
+        cookieTotal = 2;
+        cookieSites = [{ domain: 'example.com', count: 2 }];
+        return Promise.resolve({ ok: true, restored: 2, applied: { ok: true, reloaded: true } });
+      },
+      apply: () => {
+        record('cookies', 'apply');
+        return Promise.resolve({ ok: true, reloaded: true });
       },
     },
     history: {
@@ -475,6 +582,16 @@ function createMockBridge(options: MockOptions = {}) {
           files: [{ path: 'index.js', text: 'console.log("<script>alert(1)</script>");' }],
         });
       },
+      execute: (capabilityId, actionId) => {
+        record('capabilities', 'execute', capabilityId, actionId);
+        return Promise.resolve({
+          ok: true,
+          result:
+            actionId === 'capture'
+              ? { message: '已导出长截图（800×1600）' }
+              : { message: '已保存为单个 HTML（1024 字节）' },
+        });
+      },
     },
     ui: {
       getTheme: () => {
@@ -597,7 +714,29 @@ describe('独立浏览器界面', () => {
     expect(q('[data-panel="disconnected"]')).toBeTruthy();
   });
 
-  it('渲染用户标签、交付标记、会话抽屉与持久 webview', async () => {
+  it('顶栏按导航、标签、新建、地址栏顺序排列，会话堆叠位于标签栏最左', async () => {
+    startBrowser(null);
+    await settle();
+    const order = Array.from(q('.topbar').children).map((node) => {
+      if (node.id) return node.id;
+      if (node.classList.contains('nav-group')) return 'nav-group';
+      return node.className;
+    });
+    expect(order).toEqual([
+      'nav-group',
+      'tabstrip',
+      'new-tab-btn',
+      'address-form',
+      'session-here-btn',
+      'menu-btn',
+    ]);
+    expect(document.querySelector('#session-toggle')).toBeNull();
+    expect(document.querySelector('#session-drawer')).toBeNull();
+    expect(q('.tabstrip').firstElementChild?.id).toBe('session-stack');
+    expect(q<HTMLElement>('#session-stack').hidden).toBe(true);
+  });
+
+  it('渲染用户标签、会话堆叠与持久 webview', async () => {
     const { bridge, state } = createMockBridge({
       tabs: [
         { id: 'u1', url: 'https://alpha.example/', title: 'Alpha', owner: 'user' },
@@ -627,12 +766,16 @@ describe('独立浏览器界面', () => {
     await settle();
 
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(qa('#user-tabs .tab').map((node) => node.getAttribute('data-tab-id'))).toEqual(['u1', 'u2', 's2']);
-    expect(q('[data-tab-id="s2"] .tab-badge-delivered').textContent).toBe('交付');
+    expect(qa('#user-tabs .tab').map((node) => node.getAttribute('data-tab-id'))).toEqual(['u1', 'u2']);
     expect(qa('#user-tabs [data-tab-id="s1"]').length).toBe(0);
+    expect(qa('#user-tabs [data-tab-id="s2"]').length).toBe(0);
     expect(q('[data-tab-id="u1"] .tab-close')).toBeTruthy();
-    expect(qa('[data-tab-id="s2"] .tab-close').length).toBe(0);
-    expect(q('#session-count').textContent).toBe('2');
+    expect(q<HTMLElement>('#session-stack').hidden).toBe(false);
+    expect(q('.session-stack-trigger').getAttribute('title')).toBe('会话标签（2）');
+    expect(qa('#session-stack .session-chip')).toHaveLength(2);
+    expect(document.querySelector('#session-count')).toBeNull();
+    expect(document.querySelector('#session-drawer')).toBeNull();
+    expect(document.querySelector('#drawer-backdrop')).toBeNull();
 
     const webviews = qa('webview');
     expect(webviews.length).toBe(4);
@@ -644,26 +787,47 @@ describe('独立浏览器界面', () => {
     expect(first.classList.contains('is-active')).toBe(true);
     expect(q('webview[data-tab-id="u2"]').classList.contains('is-active')).toBe(false);
 
-    click(q('#session-toggle'));
-    expect(q<HTMLElement>('#session-drawer').hidden).toBe(false);
     expect(qa('.session-group').length).toBe(1);
     expect(q('.session-group-title').textContent).toContain('会话甲');
     expect(qa('.session-item').length).toBe(2);
     expect(qa('.session-item .tab-close').length).toBe(0);
+    expect(q('.session-item[data-session-tab-id="s2"] .tab-badge-delivered').textContent).toBe('交付');
 
     click(q('.session-item[data-session-tab-id="s1"]'));
     await settle();
     expect(called(state, 'tabs', 'activate')).toBe(true);
     expect(lastCall(state, 'tabs', 'activate')?.args[0]).toBe('s1');
-    expect(q<HTMLElement>('#session-drawer').hidden).toBe(true);
+    expect(q('#session-stack').classList.contains('is-dismissed')).toBe(true);
     expect(q<HTMLInputElement>('#address-input').value).toBe('https://session.example/one');
     expect(q('webview[data-tab-id="s1"]').classList.contains('is-active')).toBe(true);
+    expect(q('.session-chip.is-active')).toBeTruthy();
 
     click(q('[data-tab-id="u2"]'));
     await settle();
     expect(q('webview[data-tab-id="u2"]').classList.contains('is-active')).toBe(true);
     expect(q('webview[data-tab-id="u1"]')).toBe(first);
     expect(qa('webview').length).toBe(4);
+  });
+
+  it('会话标签超过三个时显示 +N 堆叠且仍可展开选择', async () => {
+    const tabs = [
+      { id: 'u1', url: 'https://alpha.example/', title: 'Alpha', owner: 'user' as const },
+      ...['s1', 's2', 's3', 's4'].map((id, index) => ({
+        id,
+        url: `https://session.example/${index}`,
+        title: `Session ${index + 1}`,
+        owner: 'session' as const,
+        sessionId: 'sess-1',
+        sessionTitle: '会话甲',
+      })),
+    ];
+    const { bridge } = createMockBridge({ tabs, activeTabId: 'u1' });
+    startBrowser(bridge);
+    await settle();
+    expect(qa('#session-stack .session-chip')).toHaveLength(4);
+    expect(q('.session-chip-more').textContent).toBe('+1');
+    expect(qa('.session-item')).toHaveLength(4);
+    expect(qa('#user-tabs .tab').map((node) => node.getAttribute('data-tab-id'))).toEqual(['u1']);
   });
 
   it('新建标签、地址校验、回车导航与基础快捷键', async () => {
@@ -724,6 +888,37 @@ describe('独立浏览器界面', () => {
     expect(lastCall(state, 'tabs', 'activate')?.args[0]).toBe('u1');
   });
 
+  it('菜单与书签文件夹弹层点击内容区后自动收起', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          { id: 'f1', title: '工具', children: [{ id: 'b1', title: 'One', url: 'https://one.example/' }] },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    expect(q<HTMLElement>('#menu-popover').hidden).toBe(false);
+    expect(q<HTMLElement>('#menu-capability-section').hidden).toBe(true);
+    expect(q<HTMLElement>('#menu-capability-gap').hidden).toBe(true);
+    expect(q<HTMLElement>('#popover-dismiss').hidden).toBe(false);
+    click(q('#popover-dismiss'));
+    expect(q<HTMLElement>('#menu-popover').hidden).toBe(true);
+    expect(q<HTMLElement>('#popover-dismiss').hidden).toBe(true);
+
+    click(q('.bookmark-bar-item.is-folder'));
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
+    expect(q<HTMLElement>('#popover-dismiss').hidden).toBe(false);
+    click(q('#popover-dismiss'));
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(true);
+    expect(q<HTMLElement>('#popover-dismiss').hidden).toBe(true);
+  });
+
   it('就此开会话按钮调用 app.openSessionHere 并提示成功、取消与失败', async () => {
     const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: 'https://here.example/page', title: 'Here', owner: 'user' }],
@@ -765,6 +960,23 @@ describe('独立浏览器界面', () => {
     await settle();
     expect(q<HTMLElement>('#toast').hidden).toBe(false);
     expect(q('#toast').textContent).toContain('缺少可执行文件');
+  });
+
+  it('host 标签快照里的 URL 变化不重写已有 webview 的 src', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+    });
+    startBrowser(bridge);
+    await settle();
+    const webview = q<HTMLElement>('webview[data-tab-id="u1"]');
+    expect(webview.getAttribute('src')).toBe('https://start.example/');
+
+    await bridge.tabs.navigate('u1', 'https://next.example/spa');
+    await settle();
+    expect(q<HTMLInputElement>('#address-input').value).toBe('https://next.example/spa');
+    expect(webview.getAttribute('src')).toBe('https://start.example/');
+    expect(webview.dataset.appliedUrl).toBe('https://next.example/spa');
   });
 
   it('webview 事件同步标题、地址、加载状态并经 updateState 回报', async () => {
@@ -905,6 +1117,394 @@ describe('独立浏览器界面', () => {
     click(q('.modal-footer .btn-danger-solid'));
     await settle();
     expect(lastCall(state, 'bookmarks', 'remove')?.args[0]).toBe('b2');
+  });
+
+  it('书签管理支持多选、批量移动与拖放到文件夹', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          { id: 'f1', title: '工具', children: [] },
+          { id: 'b1', title: 'One', url: 'https://one.example/' },
+          { id: 'b2', title: 'Two', url: 'https://two.example/' },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+
+    const selectRow = async (id: string): Promise<void> => {
+      const box = q<HTMLInputElement>(`.list-row[data-bookmark-id="${id}"] .row-select`);
+      box.checked = true;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    };
+    await selectRow('b1');
+    await selectRow('b2');
+    expect(q('.manager-bulk-bar').textContent).toContain('已选 2 项');
+    expect(q('.list-row[data-bookmark-id="b1"]').classList.contains('is-selected')).toBe(true);
+
+    const moveButton = qa('.manager-bulk-bar .btn').find((node) => node.textContent === '移动到…');
+    expect(moveButton).toBeTruthy();
+    if (moveButton) click(moveButton);
+    await settle();
+    const targetSelect = q<HTMLSelectElement>('.modal-dialog select');
+    targetSelect.value = 'f1';
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    const moveCalls = () =>
+      state.calls.filter((call) => call.module === 'bookmarks' && call.method === 'move');
+    expect(moveCalls().map((call) => call.args.slice(0, 2))).toEqual([
+      ['b1', 'f1'],
+      ['b2', 'f1'],
+    ]);
+    expect(q('.folder-list').textContent).not.toContain('One');
+
+    click(qa<HTMLElement>('.folder-tree-item').find((node) => node.dataset.folderId === 'f1')!);
+    await settle();
+    expect(q('.folder-list').textContent).toContain('One');
+    const row = q('.list-row[data-bookmark-id="b1"]');
+    row.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    const rootTarget = qa<HTMLElement>('.folder-tree-item').find((node) => node.dataset.folderId === 'root')!;
+    rootTarget.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+    rootTarget.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(moveCalls().at(-1)?.args.slice(0, 2)).toEqual(['b1', 'root']);
+  });
+
+  it('书签、历史、密码等内部页以标签页打开而不覆盖原网页', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'b1', title: 'One', url: 'https://one.example/' }],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+    const internal = state.tabs.find((tab) => tab.url === 'zcode://bookmarks');
+    expect(internal).toBeTruthy();
+    expect(state.tabs.length).toBe(2);
+    expect(state.activeTabId).toBe(internal?.id);
+    expect(q('.tab.is-active').textContent).toContain('书签管理');
+    expect(q('#internal-panel .page[data-panel="bookmarks"]')).toBeTruthy();
+    expect(q('.tab[data-tab-id="u1"]')).toBeTruthy();
+
+    click(q('.tab[data-tab-id="u1"]'));
+    await settle();
+    expect(state.activeTabId).toBe('u1');
+    expect(q('webview[data-tab-id="u1"]').classList.contains('is-active')).toBe(true);
+    expect(document.querySelector('#internal-panel .page[data-panel="bookmarks"]')).toBeNull();
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+    expect(state.tabs.length).toBe(2);
+    expect(state.activeTabId).toBe(internal?.id);
+    expect(q('.tab').textContent).not.toContain('https://start.example/');
+  });
+
+  it('书签支持拖拽排序、书签栏拖拽和网站图标', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          { id: 'f1', title: '工具', children: [] },
+          { id: 'b1', title: 'One', url: 'https://one.example/path' },
+          { id: 'b2', title: 'Two', url: 'https://two.example/' },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    const barItem = (url: string) =>
+      qa<HTMLElement>('.bookmark-bar-item').find((node) => node.dataset.bookmarkUrl === url);
+    const b1Bar = barItem('https://one.example/path');
+    expect(b1Bar).toBeTruthy();
+    expect(b1Bar?.querySelector('.bookmark-favicon img')?.getAttribute('src')).toBe(
+      'https://one.example/favicon.ico',
+    );
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+    const row1 = q<HTMLElement>('.list-row[data-bookmark-id="b1"]');
+    const row2 = q<HTMLElement>('.list-row[data-bookmark-id="b2"]');
+    expect(row1.querySelector('.bookmark-favicon img')?.getAttribute('src')).toBe(
+      'https://one.example/favicon.ico',
+    );
+    row2.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 300,
+      height: 40,
+      right: 300,
+      bottom: 40,
+      toJSON: () => ({}),
+    });
+    row1.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    row2.dispatchEvent(new MouseEvent('dragover', { bubbles: true, cancelable: true, clientY: 35 }));
+    expect(row2.classList.contains('is-drop-after')).toBe(true);
+    row2.dispatchEvent(new MouseEvent('drop', { bubbles: true, cancelable: true, clientY: 35 }));
+    await settle();
+    expect(lastCall(state, 'bookmarks', 'move')?.args).toEqual(['b1', 'root', 2]);
+
+    const barB1 = qa<HTMLElement>('.bookmark-bar-item').find(
+      (node) => node.dataset.bookmarkUrl === 'https://one.example/path',
+    )!;
+    const barFolder = qa<HTMLElement>('.bookmark-bar-item').find(
+      (node) => node.dataset.bookmarkFolderId === 'f1',
+    )!;
+    barFolder.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 80,
+      height: 24,
+      right: 80,
+      bottom: 24,
+      toJSON: () => ({}),
+    });
+    barB1.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    barFolder.dispatchEvent(
+      new MouseEvent('dragover', { bubbles: true, cancelable: true, clientX: 2, clientY: 2 }),
+    );
+    expect(barFolder.classList.contains('is-drop-before')).toBe(true);
+    barFolder.dispatchEvent(
+      new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: 2, clientY: 2 }),
+    );
+    await settle();
+    expect(lastCall(state, 'bookmarks', 'move')?.args[0]).toBe('b1');
+    expect(lastCall(state, 'bookmarks', 'move')?.args[1]).toBe('root');
+    expect(lastCall(state, 'bookmarks', 'move')?.args[2]).toBe(0);
+
+    const barB2 = barItem('https://two.example/')!;
+    barB2.getBoundingClientRect = () => ({
+      x: 160,
+      y: 0,
+      top: 0,
+      left: 160,
+      width: 80,
+      height: 24,
+      right: 240,
+      bottom: 24,
+      toJSON: () => ({}),
+    });
+    barB1.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    barB2.dispatchEvent(
+      new MouseEvent('dragover', { bubbles: true, cancelable: true, clientX: 170, clientY: 2 }),
+    );
+    expect(barB2.classList.contains('is-drop-before')).toBe(true);
+    barB2.dispatchEvent(
+      new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: 170, clientY: 2 }),
+    );
+    await settle();
+    expect(lastCall(state, 'bookmarks', 'move')?.args).toEqual(['b1', 'root', 1]);
+
+    const createdBefore = state.tabs.length;
+    barB1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(lastCall(state, 'tabs', 'create')?.args[0]).toEqual({
+      url: 'https://one.example/path',
+      activate: true,
+    });
+    expect(state.tabs.length).toBe(createdBefore + 1);
+  });
+
+  it('书签网站图标加载失败时回退到通用书签图标', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'b1', title: 'Example Mail', url: 'https://mail.example.com/' }],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    const wrap = q<HTMLElement>('#bookmarks-bar .bookmark-favicon');
+    const img = wrap.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('https://mail.example.com/favicon.ico');
+    img.dispatchEvent(new Event('error'));
+    expect(wrap.querySelector('img')).toBeNull();
+    expect(wrap.querySelector('svg')).toBeTruthy();
+  });
+
+  it('多选书签拖拽到同文件夹内时按原位置落点排序', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          { id: 'b1', title: 'One', url: 'https://one.example/' },
+          { id: 'b2', title: 'Two', url: 'https://two.example/' },
+          { id: 'b3', title: 'Three', url: 'https://three.example/' },
+          { id: 'b4', title: 'Four', url: 'https://four.example/' },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+    for (const id of ['b1', 'b3']) {
+      const box = q<HTMLInputElement>(`.list-row[data-bookmark-id="${id}"] .row-select`);
+      box.checked = true;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    }
+    const row1 = q<HTMLElement>('.list-row[data-bookmark-id="b1"]');
+    const row4 = q<HTMLElement>('.list-row[data-bookmark-id="b4"]');
+    row4.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 300,
+      height: 40,
+      right: 300,
+      bottom: 40,
+      toJSON: () => ({}),
+    });
+    row1.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    row4.dispatchEvent(new MouseEvent('dragover', { bubbles: true, cancelable: true, clientY: 35 }));
+    row4.dispatchEvent(new MouseEvent('drop', { bubbles: true, cancelable: true, clientY: 35 }));
+    await settle();
+    const tree = (state as unknown as { tree: { children: Array<{ id: string }> } }).tree;
+    expect(tree.children.map((node) => node.id)).toEqual(['b2', 'b4', 'b1', 'b3']);
+  });
+
+  it('书签栏放不下时收起尾部书签并显示更多菜单', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          { id: 'b1', title: 'One', url: 'https://one.example/' },
+          { id: 'b2', title: 'Two', url: 'https://two.example/' },
+          { id: 'b3', title: 'Three', url: 'https://three.example/' },
+          {
+            id: 'f1',
+            title: '资料',
+            children: [{ id: 'b4', title: 'Four', url: 'https://four.example/' }],
+          },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    const bar = q<HTMLElement>('#bookmarks-bar');
+    Object.defineProperty(bar, 'clientWidth', { configurable: true, value: 160 });
+    for (const item of qa<HTMLElement>('#bookmarks-bar .bookmark-bar-item')) {
+      item.getBoundingClientRect = () => ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        width: 80,
+        height: 24,
+        right: 80,
+        bottom: 24,
+        toJSON: () => ({}),
+      });
+    }
+    const overflow = q<HTMLButtonElement>('#bookmarks-bar .bookmarks-overflow-btn');
+    overflow.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 24,
+      height: 24,
+      right: 24,
+      bottom: 24,
+      toJSON: () => ({}),
+    });
+    window.dispatchEvent(new Event('resize'));
+    const items = qa<HTMLElement>('#bookmarks-bar .bookmark-bar-item');
+    expect(items[0]?.hidden).toBe(false);
+    expect(items.slice(1).every((item) => item.hidden)).toBe(true);
+    expect(overflow.hidden).toBe(false);
+    click(overflow);
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
+    expect(q('#bookmark-popover').textContent).toContain('Two');
+    expect(q('#bookmark-popover').textContent).toContain('Three');
+
+    const folder = q<HTMLElement>('#bookmark-popover [data-bookmark-id="f1"]');
+    click(folder);
+    await settle();
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
+    expect(q('#bookmark-popover').textContent).toContain('资料');
+    expect(q('#bookmark-popover').textContent).toContain('Four');
+
+    click(overflow);
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
+    const two = q<HTMLElement>('#bookmark-popover [data-bookmark-id="b2"]');
+    const three = q<HTMLElement>('#bookmark-popover [data-bookmark-id="b3"]');
+    expect(two.getAttribute('draggable')).toBe('true');
+    three.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 280,
+      height: 24,
+      right: 280,
+      bottom: 24,
+      toJSON: () => ({}),
+    });
+    two.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    three.dispatchEvent(new MouseEvent('dragover', { bubbles: true, cancelable: true, clientY: 20 }));
+    expect(three.classList.contains('is-drop-after')).toBe(true);
+    three.dispatchEvent(new MouseEvent('drop', { bubbles: true, cancelable: true, clientY: 20 }));
+    await settle();
+    expect(lastCall(state, 'bookmarks', 'move')?.args).toEqual(['b2', 'root', 2]);
+    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
+  });
+
+  it('标签栏溢出时使用渐隐状态并在滚动到底时取消', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [
+        { id: 'u1', url: 'https://one.example/', title: 'One', owner: 'user' },
+        { id: 'u2', url: 'https://two.example/', title: 'Two', owner: 'user' },
+      ],
+      activeTabId: 'u1',
+    });
+    startBrowser(bridge);
+    await settle();
+    const tabs = q<HTMLElement>('#user-tabs');
+    Object.defineProperty(tabs, 'scrollWidth', { configurable: true, value: 600 });
+    Object.defineProperty(tabs, 'clientWidth', { configurable: true, value: 300 });
+    Object.defineProperty(tabs, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    tabs.dispatchEvent(new Event('scroll'));
+    expect(tabs.classList.contains('has-overflow')).toBe(true);
+    expect(tabs.classList.contains('is-scroll-end')).toBe(false);
+    tabs.scrollLeft = 300;
+    tabs.dispatchEvent(new Event('scroll'));
+    expect(tabs.classList.contains('is-scroll-end')).toBe(true);
   });
 
   it('历史记录搜索、删除单条与确认清空', async () => {
@@ -1217,6 +1817,143 @@ describe('独立浏览器界面', () => {
     await settle();
     expect(lastCall(state, 'passwords', 'importJson')?.args[0]).toContain('import.example');
     expect(q('.password-results tbody tr').textContent).toContain('https://import.example');
+  });
+
+  it('设置页可从 Firefox 一键导入并管理共享登录状态', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="about"]'));
+    await settle();
+    expect(called(state, 'cookies', 'status')).toBe(true);
+    const cookieCard = q('.cookie-card');
+    expect(cookieCard.textContent).toContain('persist:zcode-embedded-browser');
+
+    const actionButton = (label: string) =>
+      qa<HTMLButtonElement>('.cookie-actions .btn').find((node) => node.textContent?.trim() === label);
+    const importButton = actionButton('从 Firefox 导入登录状态');
+    expect(importButton).toBeTruthy();
+    if (importButton) click(importButton);
+    await settle();
+    expect(called(state, 'cookies', 'importFirefox')).toBe(true);
+    expect(q('.cookie-card').textContent).toContain('共 2 条凭据');
+    expect(q('.cookie-card').textContent).toContain('example.com');
+
+    const removeButton = qa<HTMLButtonElement>('.cookie-site-row .btn').find(
+      (node) => node.textContent?.trim() === '退出',
+    );
+    expect(removeButton).toBeTruthy();
+    if (removeButton) click(removeButton);
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(false);
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(lastCall(state, 'cookies', 'removeSite')?.args[0]).toBe('example.com');
+    expect(q('.cookie-card').textContent).toContain('共 0 条凭据');
+
+    const backupButton = actionButton('备份');
+    expect(backupButton).toBeTruthy();
+    if (backupButton) click(backupButton);
+    await settle();
+    expect(called(state, 'cookies', 'backup')).toBe(true);
+    expect(q('.cookie-card').textContent).toContain('备份 1 份');
+    const restoreButton = qa<HTMLButtonElement>('[data-cookie-backups] .btn').find(
+      (node) => node.textContent?.trim() === '恢复',
+    );
+    expect(restoreButton).toBeTruthy();
+    if (restoreButton) click(restoreButton);
+    await settle();
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(called(state, 'cookies', 'restoreBackup')).toBe(true);
+
+    const undoButton = actionButton('回滚最近备份');
+    expect(undoButton).toBeTruthy();
+    if (undoButton) click(undoButton);
+    await settle();
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(called(state, 'cookies', 'undo')).toBe(true);
+
+    const deleteBackupButton = qa<HTMLButtonElement>('[data-cookie-backups] .btn').find(
+      (node) => node.textContent?.trim() === '删除',
+    );
+    expect(deleteBackupButton).toBeTruthy();
+    if (deleteBackupButton) click(deleteBackupButton);
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(false);
+    expect(q('.modal-dialog').textContent).toContain('删除后无法恢复');
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(lastCall(state, 'cookies', 'deleteBackup')?.args[0]).toBe('/tmp/backup-1');
+    expect(q('.cookie-card').textContent).not.toContain('备份 1 份');
+    expect(qa('[data-cookie-backups]').length).toBe(0);
+
+    const clearButton = actionButton('清空全部登录');
+    expect(clearButton).toBeTruthy();
+    if (clearButton) click(clearButton);
+    await settle();
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(called(state, 'cookies', 'clearAll')).toBe(true);
+  });
+
+  it('菜单可执行能力提供的页面导出动作', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      capabilities: [
+        {
+          id: 'save-single-html',
+          version: '1.0.0',
+          name: '保存为单个 HTML',
+          app: { id: 'browser' },
+          enabled: true,
+          status: 'active',
+          permissions: ['page-fetch', 'downloads'],
+          actions: [{ id: 'save', label: '保存为单个 HTML' }],
+        },
+        {
+          id: 'long-screenshot',
+          version: '1.0.0',
+          name: '导出页面长截图',
+          app: { id: 'browser' },
+          enabled: true,
+          status: 'active',
+          permissions: ['page-capture', 'downloads'],
+          actions: [{ id: 'capture', label: '导出页面长截图' }],
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    expect(q('#menu-capability-actions').textContent).toContain('保存为单个 HTML');
+    expect(q<HTMLElement>('#menu-capability-section').hidden).toBe(false);
+    expect(q('#menu-capability-actions').classList.contains('menu-grid')).toBe(true);
+    expect(q<HTMLElement>('#menu-capability-gap').hidden).toBe(false);
+    expect(q('#menu-builtin-actions').classList.contains('menu-grid')).toBe(true);
+    expect(q('#menu-builtin-actions').children).toHaveLength(5);
+    expect(Array.from(q('#menu-popover').children).map((node) => node.id)).toEqual([
+      'menu-capability-section',
+      'menu-capability-gap',
+      'menu-builtin-actions',
+    ]);
+    click(q('#menu-popover [data-capability-action="save"]'));
+    await settle();
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual(['save-single-html', 'save']);
+    expect(q<HTMLElement>('#menu-popover').hidden).toBe(true);
+    expect(q('#toast').textContent).toContain('已保存为单个 HTML');
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-capability-action="capture"]'));
+    await settle();
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual(['long-screenshot', 'capture']);
+    expect(q('#toast').textContent).toContain('800×1600');
   });
 
   it('书签、历史与密码页可从 Firefox 本地配置导入', async () => {

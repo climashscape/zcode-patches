@@ -29,6 +29,32 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
   const call = (module: string, method: string, ...args: unknown[]): Promise<unknown> =>
     ipcRenderer.invoke(ENV_BROWSER_IPC.call, { module, method, args });
 
+  const openSessionCallbacks = new Set<(payload: unknown) => void>();
+  const pendingOpenSessionRequests: unknown[] = [];
+  const dispatchOpenSessionRequest = (payload: unknown): void => {
+    if (openSessionCallbacks.size === 0) {
+      pendingOpenSessionRequests.push(payload);
+      if (pendingOpenSessionRequests.length > 20) pendingOpenSessionRequests.shift();
+      return;
+    }
+    for (const callback of [...openSessionCallbacks]) {
+      try {
+        callback(payload);
+      } catch {
+        // One listener failing must not block the others.
+      }
+    }
+  };
+  if (typeof ipcRenderer.on === 'function') {
+    try {
+      ipcRenderer.on(ENV_BROWSER_IPC.openSessionRequest, (_event: unknown, payload: unknown) => {
+        dispatchOpenSessionRequest(payload);
+      });
+    } catch {
+      // Missing IPC listener support keeps the window bridge read-only.
+    }
+  }
+
   const onTabsChanged = (listener: (payload: unknown) => void): (() => void) => {
     if (typeof listener !== 'function') return () => {};
     const handler = (...args: unknown[]): void => {
@@ -67,12 +93,27 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       addFolder: (input: unknown): Promise<unknown> => call('bookmarks', 'addFolder', input),
       update: (id: string, patch: unknown): Promise<unknown> => call('bookmarks', 'update', id, patch),
       remove: (id: string): Promise<unknown> => call('bookmarks', 'remove', id),
+      move: (id: string, parentId: string, index?: number): Promise<unknown> =>
+        call('bookmarks', 'move', id, parentId, index),
       importFirefoxHtml: (htmlText: string): Promise<unknown> =>
         call('bookmarks', 'importFirefoxHtml', htmlText),
       importFirefoxProfile: (profileDir?: string): Promise<unknown> =>
         call('bookmarks', 'importFirefoxProfile', profileDir),
       listFirefoxProfiles: (): Promise<unknown> => call('bookmarks', 'listFirefoxProfiles'),
       exportHtml: (): Promise<unknown> => call('bookmarks', 'exportHtml'),
+    },
+    cookies: {
+      status: (): Promise<unknown> => call('cookies', 'status'),
+      importFirefox: (profileDir?: string): Promise<unknown> => call('cookies', 'importFirefox', profileDir),
+      removeSite: (domain: string): Promise<unknown> => call('cookies', 'removeSite', domain),
+      clearAll: (): Promise<unknown> => call('cookies', 'clearAll'),
+      exportNetscape: (): Promise<unknown> => call('cookies', 'exportNetscape'),
+      backup: (label?: string): Promise<unknown> => call('cookies', 'backup', label),
+      listBackups: (): Promise<unknown> => call('cookies', 'listBackups'),
+      restoreBackup: (path: string): Promise<unknown> => call('cookies', 'restoreBackup', path),
+      deleteBackup: (path: string): Promise<unknown> => call('cookies', 'deleteBackup', path),
+      undo: (): Promise<unknown> => call('cookies', 'undo'),
+      apply: (): Promise<unknown> => call('cookies', 'apply'),
     },
     history: {
       search: (query: string, limit?: number): Promise<unknown> => call('history', 'search', query, limit),
@@ -102,12 +143,16 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       rollback: (id: string): Promise<unknown> => call('capabilities', 'rollback', id),
       remove: (id: string): Promise<unknown> => call('capabilities', 'remove', id),
       readSource: (id: string): Promise<unknown> => call('capabilities', 'readSource', id),
+      execute: (capabilityId: string, actionId: string): Promise<unknown> =>
+        call('capabilities', 'execute', capabilityId, actionId),
     },
     ui: {
       getTheme: (): Promise<unknown> => call('ui', 'getTheme'),
       openExternal: (url: string): Promise<unknown> => call('ui', 'openExternal', url),
     },
     app: {
+      listWorkspaces: (): Promise<unknown> => call('app', 'listWorkspaces'),
+      listSessions: (workspacePath: unknown): Promise<unknown> => call('app', 'listSessions', workspacePath),
       openSessionHere: (options?: unknown): Promise<unknown> => call('app', 'openSessionHere', options),
     },
   };
@@ -116,6 +161,21 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
   contextBridge.exposeInMainWorld('zcodeEnvBrowserApp', {
     open: (): Promise<unknown> => ipcRenderer.invoke(ENV_BROWSER_IPC.open),
     status: (): Promise<unknown> => ipcRenderer.invoke(ENV_BROWSER_IPC.status),
+    onOpenSessionRequest: (callback: (payload: unknown) => void): (() => void) => {
+      if (typeof callback !== 'function') return () => {};
+      openSessionCallbacks.add(callback);
+      while (pendingOpenSessionRequests.length > 0) {
+        const item = pendingOpenSessionRequests.shift();
+        try {
+          callback(item);
+        } catch {
+          // Isolate listener errors.
+        }
+      }
+      return () => {
+        openSessionCallbacks.delete(callback);
+      };
+    },
     reportSidePane: (payload: unknown): void => {
       try {
         if (typeof ipcRenderer.send === 'function') {

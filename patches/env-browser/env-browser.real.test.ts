@@ -17,7 +17,7 @@ real('env-browser unit on the installed client', () => {
     const record = build.manifest.units.find((unit) => unit.id === 'env-browser')!;
     expect(record.markers[MAIN_ENTRY]).toBeGreaterThanOrEqual(2);
     expect(record.markers[PRELOAD_ENTRY]).toBe(2);
-    expect(record.markers[rendererEntry]).toBe(5);
+    expect(record.markers[rendererEntry]).toBe(13);
     const main = build.entries.get(MAIN_ENTRY)!;
     expect(main).toContain('zcode-patches:env-browser:begin');
     expect(main).toContain('__zcodeEnvBrowser');
@@ -29,9 +29,15 @@ real('env-browser unit on the installed client', () => {
     expect(preload).toContain('openSessionHere');
     const renderer = build.entries.get(rendererEntry)!;
     expect(renderer).toContain('__zcodeEnvBrowserRenderer?.reportSidePane?.(');
-    expect(renderer).toContain('打开独立浏览器');
-    expect(renderer).toContain('独立浏览器');
-    expect(renderer).toContain('在独立窗口打开浏览器');
+    expect(renderer).toContain('env-apps-sidebar-open');
+    expect(renderer).toContain('env-apps-browser-row');
+    expect(renderer).toContain('onOpenSessionRequest');
+    expect(renderer).toContain('__zcodeEnvAppsShowChat');
+    expect(renderer).toContain('启动台');
+    expect(renderer).toContain('env-apps-launchpad');
+    expect(renderer).toContain('ZCode Browser');
+    expect(renderer).toContain('打开 ZCode Browser');
+    expect(renderer).not.toContain('打开独立浏览器');
     expect(renderer).toContain('globalThis.__zcodePatches?.flags?.[`env-browser`]===true');
     expect(renderer).toContain('flags?.[`env-browser`]===true');
   }, 180_000);

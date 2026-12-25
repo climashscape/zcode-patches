@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 
@@ -46,6 +46,7 @@ import {
   type ExecFileLike,
 } from './payload/defaultBrowser.js';
 import mainPayload, { type BrowserController } from './payload/main.js';
+import { parseOpenSessionHandoffArgv } from './payload/launcher.js';
 import preloadPayload from './payload/preload.js';
 import rendererPayload from './payload/renderer.js';
 import {
@@ -61,6 +62,8 @@ import { ENV_BROWSER_SETTINGS } from './settings.js';
 const UNIT = 'env-browser';
 const MARKER = `zcode-patches:${UNIT}`;
 const CLIENT_VERSION = '4.2.1';
+const ICON_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 const FIXTURE_MAIN_BASE =
   'import{createRequire as gB}from"node:module";import{dirname as hB,join as wB}from"node:path";const keep=1;\n';
@@ -68,17 +71,24 @@ const FIXTURE_MAIN = `${FIXTURE_MAIN_BASE}function qx(e){return e.forceQuit?!1:e
 const FIXTURE_PRELOAD = '"use strict";const r=require("electron");\n';
 const FIXTURE_RENDERER = [
   'function eut(e){let[D,O]=(0,Q.useState)(w.sidePaneState),L=(0,Q.useRef)(new Map),R=(0,Q.useRef)(a);R.current=a;let z=(0,Q.useRef)(d);z.current=d;return null}',
-  'function toolbar(){return(0,$.jsxs)(`div`,{children:[u?null:(0,$.jsx)(hKn,{isSidePaneOpen:u,onToggleSidePane:f,shortcutLabel:p,useWindowsCaptionSpacing:v}),null]})}',
-  'let xt={browser:{id:`browser`,label:Ae.formatMessage({id:`browser.title`}),description:Ae.formatMessage({id:`sidePane.launcher.browser`}),icon:Sl,onOpen:F}},St=J5n(x).map(e=>e);',
-  '(0,$.jsx)(eqn,{tools:St,workspacePath:l,workspaceIdentity:d});',
+  'function root(){let[mr,hr]=(0,Q.useState)(`chat`),[gr,_r]=(0,Q.useState)(null),Sr=(0,Q.useCallback)(()=>{hr(`chat`)},[]);return mr}',
+  'function nav(e){let n={formatMessage:()=>``};return(0,$.jsxs)(`div`,{children:[e.isWebRemoteControl?null:(0,$.jsxs)(X,{variant:`ghost`,size:`lg`,className:`w-full justify-start gap-2 ${e.pluginStoreActive?`bg-selected text-foreground`:``}`,"aria-pressed":e.pluginStoreActive??!1,"data-testid":`plugin-store-sidebar-open`,onClick:()=>e.onOpenPluginStore?.(),children:[(0,$.jsx)(Mc,{className:`size-4`}),n.formatMessage({id:`workspace.openPluginsSettings`})]}),!e.isWebRemoteControl&&e.navPrimarySlot?(0,$.jsx)(Hct,{workspacePath:e.workspacePath}):null]})}',
+  'function sidebarProps(n,Yr){return{pluginStoreActive:n===`plugin-store`,navPrimarySlot:Yr}}',
+  'function shell(n,sn,he,st,qr,l){let Xr=n===`plugin-store`?qr:st,Zr=n===`plugin-store`||he;(0,Q.useEffect)(()=>{sn&&(n===`automations`||n===`plugin-store`)&&l(`chat`)},[sn,l,n]);return Xr+Zr}',
+  'function platformScope({canBootstrapInitialWorkspace:o=!0,addTab:s0,setIsBootstrappingInitialWorkspace:c,platform:l,activateTabByPath:u,startDraftInWorkspace:d,startNewTaskFromActiveWorkspace:f,openWorkspace:p,openWorkspacePath:m,is:is},S=1,x=1,b=1){(0,Q.useEffect)(()=>{let e=l.onFocusTab(()=>{}),t=()=>{},n=()=>{},r=()=>{},i=()=>{},a=()=>{},o=l.onTaskNotificationClick(e=>{let x=is.getState().workspaces;return x}),s=()=>{};return()=>{e(),t(),n(),r(),i(),a(),o(),s()}},[S,x,l,f,b])}',
+  'function header(n,De,B){let Li=n!==`automations`&&n!==`plugin-store`&&(De!==null||B);return Li}',
+  'function pane(n,sn){return sn||n!==`automations`&&n!==`plugin-store`?(0,$.jsx)(C7n,{}):null}',
+  'function pageA(n,sn){return(0,$.jsx)(`div`,{children:n===`automations`&&!sn?(0,$.jsx)(AAA,{}):n===`plugin-store`&&!sn?(0,$.jsx)(`main`,{className:`flex h-full min-h-0 flex-1 flex-col bg-background`,children:(0,$.jsx)(c8,{isDesktop:!!B,leadingInsetClassName:Pi,showWindowControls:ln,sectionLabel:nn.formatMessage({id:`workspace.openPluginsSettings`}),ariaLabel:nn.formatMessage({id:`settings.breadcrumbLabel`})})}):null})}',
+  'function pageB(n,sn){return(0,$.jsx)(`div`,{children:n===`automations`&&!sn?(0,$.jsx)(AAA,{}):n===`plugin-store`&&!sn?(0,$.jsx)(`main`,{className:`flex h-full min-h-0 flex-1 flex-col bg-background`,children:(0,$.jsx)(c8,{isDesktop:!!B,leadingInsetClassName:Pi,showWindowControls:ln,sectionLabel:nn.formatMessage({id:`workspace.openPluginsSettings`}),ariaLabel:nn.formatMessage({id:`settings.breadcrumbLabel`})})}):null})}',
   'const a=1;\nexport{a};\n',
 ].join('\n');
 
 const PAYLOAD_DATA = {
   uiAssets: {
-    html: '<!doctype html><html><head><title>ZCode 浏览器</title></head><body><div id="app"></div></body></html>',
+    html: '<!doctype html><html><head><title>ZCode Browser</title></head><body><div id="app"></div></body></html>',
     css: '.app { color: #222; }',
     js: 'console.log("env-browser-test");',
+    icon: ICON_BASE64,
   },
   preloadCode: '((host, data) => host)',
   guestPreloadCode: '((host, data) => host)',
@@ -143,13 +153,23 @@ interface FakeWebContents {
   forwardCount: number;
   stopCount: number;
   windowOpenHandler: ((details: unknown) => unknown) | null;
+  debugger: {
+    attached: boolean;
+    attachCalls: number;
+    detachCalls: number;
+    commands: Array<{ method: string; params: unknown }>;
+    attach(protocolVersion: string): void;
+    detach(): void;
+    isAttached(): boolean;
+    sendCommand(method: string, params?: unknown): Promise<unknown>;
+  };
   on(event: string, listener: (...args: unknown[]) => void): void;
   emit(event: string, ...args: unknown[]): void;
   send(channel: string, payload: unknown): void;
   getURL(): string;
   isDestroyed(): boolean;
   loadURL(url: string): Promise<void>;
-  executeJavaScript(code: string, userGesture?: boolean): Promise<void>;
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
   insertCSS(css: string): Promise<void>;
   reload(): void;
   goBack(): void;
@@ -174,6 +194,27 @@ function createFakeWebContents(id: number): FakeWebContents {
     forwardCount: 0,
     stopCount: 0,
     windowOpenHandler: null,
+    debugger: {
+      attached: false,
+      attachCalls: 0,
+      detachCalls: 0,
+      commands: [],
+      attach(_protocolVersion: string) {
+        webContents.debugger.attached = true;
+        webContents.debugger.attachCalls += 1;
+      },
+      detach() {
+        webContents.debugger.attached = false;
+        webContents.debugger.detachCalls += 1;
+      },
+      isAttached() {
+        return webContents.debugger.attached;
+      },
+      sendCommand(method: string, params?: unknown) {
+        webContents.debugger.commands.push({ method, params });
+        return Promise.resolve({ data: Buffer.from('fake-png').toString('base64') });
+      },
+    },
     on(event, listener) {
       const list = listeners.get(event) ?? [];
       list.push(listener);
@@ -232,6 +273,8 @@ interface FakeBrowserWindow {
   destroyed: boolean;
   shown: number;
   focused: number;
+  menuSet: boolean;
+  menuBarVisible: boolean | undefined;
   emit(event: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
   close(): void;
@@ -249,6 +292,9 @@ interface FakeElectronHarness {
   webContentsById: Map<number, FakeWebContents>;
   openedExternal: string[];
   execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }>;
+  cookieJar: Map<string, Record<string, unknown>>;
+  cookiePartition: { value: string };
+  sessionFetch: { handler: ((url: string) => unknown) | null };
   execFile: ExecFileLike;
   appEmit(event: string, ...args: unknown[]): void;
   call(moduleName: string, method: string, args?: unknown[], senderId?: number): unknown;
@@ -266,6 +312,54 @@ function createFakeElectron(): FakeElectronHarness {
   const openedExternal: string[] = [];
   const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
+  const cookieJar = new Map<string, Record<string, unknown>>();
+  const cookiePartition = { value: '' };
+  const sessionFetch: { handler: ((url: string) => unknown) | null } = { handler: null };
+  const cookieKey = (domain: string, pathValue: string, name: string): string =>
+    `${domain}\u0000${pathValue}\u0000${name}`;
+  const cookies = {
+    get: () => Promise.resolve([...cookieJar.values()].map((cookie) => ({ ...cookie }))),
+    set: (details: {
+      url: string;
+      name: string;
+      value: string;
+      domain?: string;
+      path?: string;
+      secure?: boolean;
+      httpOnly?: boolean;
+      expirationDate?: number;
+      sameSite?: string;
+    }) => {
+      const parsed = new URL(details.url);
+      const domain = details.domain || parsed.hostname;
+      const pathValue = details.path || '/';
+      const cookie: Record<string, unknown> = {
+        name: details.name,
+        value: details.value,
+        domain,
+        path: pathValue,
+        secure: details.secure === true,
+        httpOnly: details.httpOnly === true,
+        session: details.expirationDate === undefined,
+        sameSite: details.sameSite || 'unspecified',
+      };
+      if (details.expirationDate !== undefined) cookie.expirationDate = details.expirationDate;
+      cookieJar.set(cookieKey(domain, pathValue, details.name), cookie);
+      return Promise.resolve();
+    },
+    remove: (url: string, name: string) => {
+      const parsed = new URL(url);
+      const host = parsed.hostname;
+      for (const [key, cookie] of [...cookieJar.entries()]) {
+        const domain = typeof cookie.domain === 'string' ? cookie.domain : '';
+        if (cookie.name === name && (domain === host || domain === `.${host}` || host.endsWith(domain))) {
+          cookieJar.delete(key);
+        }
+      }
+      return Promise.resolve();
+    },
+    flushStore: () => Promise.resolve(),
+  };
   let nextWindowId = 100;
 
   class FakeWindow implements FakeBrowserWindow {
@@ -277,6 +371,8 @@ function createFakeElectron(): FakeElectronHarness {
     destroyed = false;
     shown = 0;
     focused = 0;
+    menuSet = false;
+    menuBarVisible: boolean | undefined = undefined;
     constructor(options: Record<string, unknown>) {
       this.id = nextWindowId++;
       this.options = options;
@@ -301,6 +397,12 @@ function createFakeElectron(): FakeElectronHarness {
     }
     focus(): void {
       this.focused += 1;
+    }
+    setMenu(menu: unknown): void {
+      this.menuSet = menu === null;
+    }
+    setMenuBarVisibility(visible: boolean): void {
+      this.menuBarVisible = visible;
     }
     on(event: string, listener: (...args: unknown[]) => void): void {
       const list = this.listeners.get(event) ?? [];
@@ -347,6 +449,30 @@ function createFakeElectron(): FakeElectronHarness {
       },
     },
     nativeTheme: { shouldUseDarkColors: false },
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (text: string) => Buffer.from(`safe:${text}`, 'utf8'),
+      decryptString: (data: Uint8Array) =>
+        Buffer.from(data)
+          .toString('utf8')
+          .replace(/^safe:/, ''),
+    },
+    session: {
+      fromPartition(partition: string) {
+        cookiePartition.value = partition;
+        return {
+          cookies,
+          clearStorageData: () => {
+            cookieJar.clear();
+            return Promise.resolve();
+          },
+          fetch: (url: string) => {
+            if (!sessionFetch.handler) return Promise.reject(new Error('session fetch unavailable'));
+            return Promise.resolve(sessionFetch.handler(url));
+          },
+        };
+      },
+    },
     webContents: { fromId: (id: number) => webContentsById.get(id) },
   };
 
@@ -379,12 +505,20 @@ function createFakeElectron(): FakeElectronHarness {
     const handler = syncHandlers.get(ENV_BROWSER_BOOTSTRAP_CHANNEL);
     if (!handler) throw new Error('bootstrap handler missing');
     const sender = senderId === 0 ? mainWindowContents() : senderFor(senderId);
-    return handler({ sender }, payload) as { scripts: string[] };
+    const event: { sender: unknown; returnValue?: unknown } = { sender };
+    handler(event, payload);
+    if (event.returnValue === undefined) {
+      throw new Error('bootstrap sync handler must set event.returnValue');
+    }
+    return event.returnValue as { scripts: string[] };
   };
   const appEvent = (): { sender: Record<string, unknown>; senderFrame: unknown } => {
     const sender: Record<string, unknown> = {
       getURL: () => 'file:///app/out/renderer/index.html',
-      getType: () => 'window',
+      getType(this: unknown) {
+        if (this !== sender) throw new TypeError('Object has been destroyed');
+        return 'window';
+      },
       mainFrame: { id: 9001 },
     };
     return { sender, senderFrame: sender.mainFrame };
@@ -404,6 +538,9 @@ function createFakeElectron(): FakeElectronHarness {
     webContentsById,
     openedExternal,
     execCalls,
+    cookieJar,
+    cookiePartition,
+    sessionFetch,
     execFile,
     appEmit,
     call,
@@ -445,13 +582,19 @@ function setup(
       | { pid?: number; unref?(): void; on?(event: string, listener: (...args: unknown[]) => void): unknown }
       | undefined;
     showOpenDialog?: (win: unknown, dialogOptions: Record<string, unknown>) => unknown;
+    showSaveDialog?: (win: unknown, dialogOptions: Record<string, unknown>) => unknown;
+    dataDir?: string;
+    cookiesBackupDir?: string;
+    reloadSharedNetwork?: () => unknown;
+    disableSafeStorage?: boolean;
   } = {},
 ): Setup {
   const temp = tempDir();
-  const dataDir = join(temp, 'data');
+  const dataDir = options.dataDir ?? join(temp, 'data');
   process.env.ZCODE_DATA_DIR = dataDir;
   process.env.XDG_DATA_HOME = join(temp, 'xdg-data');
   const harness = createFakeElectron();
+  if (options.disableSafeStorage === true) delete harness.electron.safeStorage;
   const runtimeApi = runtimeWith(options.enabled ?? true, {
     openOnStartup: options.openOnStartup,
     defaultBrowser: options.defaultBrowser,
@@ -481,6 +624,9 @@ function setup(
     ...(options.zcodeExecPath === undefined ? {} : { zcodeExecPath: options.zcodeExecPath }),
     ...(options.zcodeSpawn === undefined ? {} : { zcodeSpawn: options.zcodeSpawn }),
     ...(options.showOpenDialog === undefined ? {} : { showOpenDialog: options.showOpenDialog }),
+    ...(options.showSaveDialog === undefined ? {} : { showSaveDialog: options.showSaveDialog }),
+    cookiesBackupDir: options.cookiesBackupDir ?? join(temp, 'cookie-backups'),
+    reloadSharedNetwork: options.reloadSharedNetwork ?? (() => ({ ok: true, reloaded: true, pid: 4242 })),
   };
   const controller = mainPayload({ electron: harness.electron, require: hostRequire }, payloadData);
   return {
@@ -563,6 +709,7 @@ function createLauncherHarness(): LauncherHarness {
       appListeners.set(event, list);
     },
     getPath(name: string) {
+      if (name === 'sessionData') return '/tmp/zcode-fake-session';
       return name === 'userData' ? '/tmp/zcode-fake-userdata' : '';
     },
   };
@@ -613,7 +760,10 @@ function createLauncherHarness(): LauncherHarness {
     const frame = { id: 7001 };
     const sender = {
       getURL: () => 'file:///app/out/renderer/index.html',
-      getType: () => 'window',
+      getType() {
+        if (this !== sender) throw new TypeError('Object has been destroyed');
+        return 'window';
+      },
       mainFrame: frame,
     };
     return { sender, senderFrame: frame };
@@ -666,6 +816,7 @@ function setupLauncher(
     withRuntimeSource?: boolean;
     runtimeSourceDir?: string;
     zcodeUserData?: string;
+    omitZcodeUserData?: boolean;
     kill?: (pid: number, signal?: string | number) => void;
     pidAlive?: (pid: number) => boolean;
   } = {},
@@ -706,7 +857,7 @@ function setupLauncher(
     launcher: true,
     browserMainCode: '((host, data) => { return data; })',
     runtimeSourceDir,
-    zcodeUserData,
+    ...(options.omitZcodeUserData ? {} : { zcodeUserData }),
     electronVersion: '44.7.0',
     spawn: harness.spawn,
     ...(options.argv === undefined ? {} : { argv: options.argv }),
@@ -763,6 +914,21 @@ function activateCapability(
   );
 }
 
+function capabilityGrantFromSource(source: string): string {
+  const match = source.match(/"token":"([^"]+)"/);
+  return match ? match[1]! : '';
+}
+
+function capabilityTokensByManifest(codes: readonly string[]): Map<string, string> {
+  const grants = new Map<string, string>();
+  for (const code of codes) {
+    const manifestId = (code.match(/"manifestId":"([^"]+)"/) ?? [])[1] ?? '';
+    const token = capabilityGrantFromSource(code);
+    if (manifestId && token) grants.set(manifestId, token);
+  }
+  return grants;
+}
+
 function fakeTabs(harness: FakeElectronHarness): EnvBrowserTabsPayload {
   return harness.call('tabs', 'list') as EnvBrowserTabsPayload;
 }
@@ -816,7 +982,7 @@ describe('env-browser build wiring', () => {
     );
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'env-kernel', UNIT]);
     const record = build.manifest.units.find((unit) => unit.id === UNIT)!;
-    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 5 });
+    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 13 });
 
     const main = build.files.get(MAIN)!;
     expect(main).toContain(`/*${MARKER}:begin*/`);
@@ -841,11 +1007,29 @@ describe('env-browser build wiring', () => {
     const renderer = build.files.get(RENDERER_JS)!;
     expect(renderer).toContain('__zcodeEnvBrowserRenderer?.reportSidePane?.(');
     expect(renderer).toContain('workspaceKey:d,ownerTaskId:a,activeTabId:D?.activeTabId??null');
-    expect(renderer).toContain('打开独立浏览器');
-    expect(renderer).toContain('独立浏览器');
+    expect(renderer).toContain('env-apps-sidebar-open');
+    expect(renderer).toContain('启动台');
+    expect(renderer).toContain('env-apps-launchpad');
+    expect(renderer).toContain('ZCode Browser');
+    expect(renderer).toContain('M18.5 23.5h11');
+    expect(renderer).toContain('M12 1.8c4.3 2.3 6.4 5.6 6.4 9.2');
+    expect(renderer).toContain('zlp-stage');
+    expect(renderer).toContain('zlp-title');
+    expect(renderer).toContain('width: 72px;');
+    expect(renderer).toContain('width: 50px;');
+    expect(renderer).toContain('font-size: 22px;');
+    expect(renderer).toContain('size-5');
+    expect(renderer).not.toContain('ZCODE APPS');
+    expect(renderer).not.toContain('zlp-count');
+    expect(renderer).not.toContain('zlp-dots');
+    expect(renderer).toContain('envAppsActive');
+    expect(renderer).toContain('__zcodeEnvAppsOpen');
+    expect(renderer).toContain('`env-apps`');
     expect(renderer).toContain('globalThis.__zcodePatches?.flags?.[`env-browser`]===true');
     expect(renderer).toContain('flags?.[`env-browser`]===true');
-    expect(renderer).toContain('icon:Sl,onOpen:()=>{void window.zcodeEnvBrowserApp?.open?.()}');
+    expect(renderer).not.toContain('打开独立浏览器');
+    expect(renderer).not.toContain('独立应用');
+    expect(renderer).not.toContain('icon:Sl,onOpen');
     expect(renderer).toContain(`/*${MARKER}:begin*/`);
     expect(renderer).toContain(`/*${MARKER}:end*/}catch(error){}`);
 
@@ -865,7 +1049,7 @@ describe('env-browser build wiring', () => {
       fixture(FIXTURE_MAIN),
     );
     const record = build.manifest.units.find((unit) => unit.id === UNIT)!;
-    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 5 });
+    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 13 });
     const main = build.files.get(MAIN)!;
     expect(main).toContain('e.platform==="darwin"||!e.isLastWindow?1:2');
     expect(main).not.toContain('globalThis.__zcodeEnvBrowser?.hasLiveWindow?.()===true');
@@ -956,11 +1140,23 @@ describe('env-browser launcher mode', () => {
     expect(wrapper).toContain("const path = require('node:path');");
     expect(wrapper).toContain(`app.setPath('userData', ${JSON.stringify(ownUserDataDir)});`);
     expect(wrapper).toContain(
-      `try { app.setPath('sessionData', ${JSON.stringify(zcodeUserData)}); } catch {}`,
+      `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
     );
+    expect(wrapper).toContain(`const sharedSessionDir = ${JSON.stringify(zcodeUserData)};`);
+    expect(wrapper).toContain(
+      "const sharedPartition = path.join(sharedSessionDir, 'Partitions', 'zcode-embedded-browser');",
+    );
+    expect(wrapper).toContain("const sharedCookies = path.join(sharedPartition, 'Cookies');");
+    expect(wrapper).toContain(
+      `const privatePartition = path.join(${JSON.stringify(ownUserDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
+    );
+    expect(wrapper).toContain('fs.symlinkSync(sharedCookies, privateCookies);');
     expect(wrapper).toContain('if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }');
     expect(wrapper).toContain("globalThis.__zcodePatches = { version: data.version || 'standalone'");
     expect(wrapper).toContain("path.join(data.stateDir, 'browser.pid')");
+    expect(wrapper).toContain("path.join(data.stateDir, 'browser-instance.json')");
+    expect(wrapper).toContain(`runtimeKey: ${JSON.stringify(key)}`);
+    expect(wrapper).toContain('current.pid === process.pid');
     expect(wrapper).toContain('const payload = (');
     expect(wrapper).toContain('(host, data) => { return data; }');
     expect(wrapper).toContain(
@@ -975,14 +1171,39 @@ describe('env-browser launcher mode', () => {
     expect(wrapper).not.toContain('"browserMainCode"');
     expect(wrapper).not.toContain('"launcher":true');
 
+    const iconPath = join(envRoot, 'apps', 'browser', 'icon.png');
+    expect(existsSync(iconPath)).toBe(true);
+    expect(statSync(iconPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(iconPath).equals(Buffer.from(ICON_BASE64, 'base64'))).toBe(true);
+
     const desktopFile = join(temp, 'xdg-data', 'applications', 'zcode-env-browser.desktop');
     await waitFor(() => existsSync(desktopFile));
     const desktop = readFileSync(desktopFile, 'utf8');
     expect(desktop).toContain(`Exec="${spawn.command}" --zcode-env-browser %u`);
+    expect(desktop).toContain(`Icon=${iconPath}`);
+    expect(desktop).not.toContain('Icon=web-browser');
     expect(desktop).not.toContain(process.execPath);
     await waitFor(() => harness.execCalls.length === 2);
     expect(harness.execCalls.map((call) => call.file)).toEqual(['xdg-settings', 'xdg-mime']);
     expect((globalThis as { __zcodeEnvBrowser?: BrowserController }).__zcodeEnvBrowser).toBe(controller);
+  });
+
+  it('keeps private session storage and symlinks only the shared Cookies database from Electron sessionData', async () => {
+    const { harness, controller, envRoot } = setupLauncher({ enabled: true, omitZcodeUserData: true });
+    await controller.ready;
+    const spawn = harness.spawnCalls[0]!;
+    const runtimeRoot = dirname(spawn.command);
+    const wrapper = readFileSync(join(runtimeRoot, 'resources', 'app', 'main.cjs'), 'utf8');
+    const ownUserDataDir = join(envRoot, 'apps', 'browser', 'runtime-userdata', basename(runtimeRoot));
+    expect(wrapper).toContain('const sharedSessionDir = "/tmp/zcode-fake-session";');
+    expect(wrapper).toContain(
+      `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
+    );
+    expect(wrapper).toContain('fs.symlinkSync(sharedCookies, privateCookies);');
+    expect(wrapper).toContain('fs.mkdirSync(sharedPartition, { recursive: true, mode: 0o700 });');
+    expect(wrapper).toContain('if (!linked && !fs.existsSync(privateCookies)) {');
+    expect(wrapper).not.toContain('/tmp/zcode-fake-userdata');
+    expect(wrapper).not.toContain('app.setPath(\'sessionData\', "/tmp/zcode-fake-session")');
   });
 
   it('stays idle while off, then materializes and spawns when switched on', async () => {
@@ -1052,7 +1273,7 @@ describe('env-browser launcher mode', () => {
     expect(harness.appInvoke(ENV_BROWSER_IPC.status)).toEqual({ open: true, pid: 4242 });
     killCalls.length = 0;
     controller.closeWindow();
-    expect(killCalls).toEqual([{ pid: 4242, signal: 'SIGTERM' }]);
+    expect(killCalls.filter((call) => call.signal !== 0)).toEqual([{ pid: 4242, signal: 'SIGTERM' }]);
     expect(existsSync(pidFile)).toBe(true);
 
     writeFileSync(pidFile, 'not-a-pid\n');
@@ -1098,6 +1319,90 @@ describe('env-browser launcher mode', () => {
       'https://ignored.example/',
     ]);
     expect(disabled.harness.spawnCalls).toHaveLength(0);
+  });
+
+  it('repoints an existing default-browser entry at the current runtime when the setting is off', async () => {
+    const setup = setupLauncher({ enabled: true, defaultBrowser: false });
+    const desktopFile = join(setup.temp, 'xdg-data', 'applications', 'zcode-env-browser.desktop');
+    mkdirSync(dirname(desktopFile), { recursive: true });
+    writeFileSync(desktopFile, buildDesktopEntryContent('/old/runtime/zcode'));
+    await setup.controller.ready;
+    expect(setup.harness.spawnCalls).toHaveLength(1);
+    expect(readFileSync(desktopFile, 'utf8')).toBe(
+      buildDesktopEntryContent(
+        setup.harness.spawnCalls[0]!.command,
+        join(setup.envRoot, 'apps', 'browser', 'icon.png'),
+      ),
+    );
+    expect(setup.harness.execCalls).toEqual([]);
+  });
+
+  it('stops the previous runtime when the runtime key changes', async () => {
+    const killCalls: Array<{ pid: number; signal?: string | number }> = [];
+    const setup = setupLauncher({
+      enabled: true,
+      openOnStartup: false,
+      kill: (pid, signal) => {
+        if (signal === 0) return;
+        killCalls.push({ pid, signal });
+      },
+    });
+    await setup.controller.ready;
+    const runtimeKeyFile = join(setup.stateDir, 'runtime-key');
+    const currentKey = readFileSync(runtimeKeyFile, 'utf8').trim();
+    writeFileSync(runtimeKeyFile, 'previous-runtime-key\n');
+    mkdirSync(setup.stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(setup.stateDir, 'browser.pid'), '4242\n');
+
+    expect(setup.controller.openWindow('https://rotated.example/')).toMatchObject({ ok: true });
+    expect(killCalls).toEqual([{ pid: 4242, signal: 'SIGTERM' }]);
+    expect(readFileSync(runtimeKeyFile, 'utf8').trim()).toBe(currentKey);
+    expect(setup.harness.spawnCalls).toHaveLength(1);
+    expect(setup.harness.spawnCalls[0]!.args).toEqual(['--zcode-env-browser', 'https://rotated.example/']);
+    expect(setup.harness.spawnCalls[0]!.command).toContain(`/${currentKey}/zcode`);
+  });
+
+  it('prunes stale runtime and userdata directories when materializing', async () => {
+    const setup = setupLauncher({ enabled: true, openOnStartup: false });
+    const runtimeBase = join(setup.envRoot, 'apps', 'browser', 'runtime');
+    const userdataBase = join(setup.envRoot, 'apps', 'browser', 'runtime-userdata');
+    mkdirSync(join(runtimeBase, 'old-runtime'), { recursive: true });
+    writeFileSync(join(runtimeBase, 'old-runtime', 'marker'), 'stale');
+    mkdirSync(join(userdataBase, 'old-runtime'), { recursive: true });
+    mkdirSync(join(userdataBase, 'another-old'), { recursive: true });
+
+    await setup.controller.ready;
+    const key = readFileSync(join(setup.stateDir, 'runtime-key'), 'utf8').trim();
+    expect(existsSync(join(runtimeBase, 'old-runtime'))).toBe(false);
+    expect(existsSync(join(runtimeBase, key))).toBe(true);
+    expect(existsSync(join(userdataBase, 'old-runtime'))).toBe(false);
+    expect(existsSync(join(userdataBase, 'another-old'))).toBe(false);
+    expect(existsSync(join(userdataBase, key))).toBe(true);
+  });
+
+  it('stops a live browser whose instance record carries another runtime key', async () => {
+    const killCalls: Array<{ pid: number; signal?: string | number }> = [];
+    const setup = setupLauncher({
+      enabled: true,
+      openOnStartup: false,
+      kill: (pid, signal) => {
+        if (signal === 0) return;
+        killCalls.push({ pid, signal });
+      },
+    });
+    await setup.controller.ready;
+    const runtimeKeyFile = join(setup.stateDir, 'runtime-key');
+    const currentKey = readFileSync(runtimeKeyFile, 'utf8').trim();
+    mkdirSync(setup.stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(setup.stateDir, 'browser-instance.json'),
+      `${JSON.stringify({ schemaVersion: 1, pid: 5151, runtimeKey: 'older-key', startedAt: new Date().toISOString() })}\n`,
+    );
+
+    expect(setup.controller.hasLiveWindow()).toBe(true);
+    expect(setup.controller.openWindow('https://instance.example/')).toMatchObject({ ok: true });
+    expect(killCalls).toEqual([{ pid: 5151, signal: 'SIGTERM' }]);
+    expect(readFileSync(runtimeKeyFile, 'utf8').trim()).toBe(currentKey);
   });
 
   it('queues opens before readiness and degrades without throwing when the runtime is missing', async () => {
@@ -1520,6 +1825,36 @@ describe('env-browser default browser registration helpers', () => {
       request: true,
       url: null,
     });
+    expect(
+      parseBrowserLaunchArgv([
+        '/opt/zcode',
+        '--zcode-env-browser',
+        '--allow-file-access-from-files',
+        '--ozone-platform=x11',
+        'file:///tmp/%E9%9F%B3%E4%B9%90.html',
+      ]),
+    ).toEqual({ request: true, url: 'file:///tmp/%E9%9F%B3%E4%B9%90.html' });
+    expect(
+      parseBrowserLaunchArgv([
+        '/opt/zcode',
+        '--zcode-env-browser',
+        '--ozone-platform=x11',
+        'https://example.org/path',
+      ]),
+    ).toEqual({ request: true, url: 'https://example.org/path' });
+    const rawFile = '/home/user/桌面/示例 页面.html';
+    const local = parseBrowserLaunchArgv([
+      '/opt/zcode',
+      '--zcode-env-browser',
+      '--allow-file-access-from-files',
+      rawFile,
+    ]);
+    expect(local.request).toBe(true);
+    expect(local.url).toMatch(/^file:\/\/\/home\/user\//);
+    expect(decodeURIComponent(new URL(local.url!).pathname)).toBe(rawFile);
+    expect(parseBrowserLaunchArgv(['/opt/zcode', '--zcode-env-browser=/tmp/My File#1.html']).url).toBe(
+      'file:///tmp/My%20File%231.html',
+    );
     expect(parseBrowserLaunchArgv(['/opt/zcode', '--zcode-env-browser', 'javascript:alert(1)'])).toEqual({
       request: true,
       url: null,
@@ -1551,7 +1886,7 @@ describe('env-browser default browser registration helpers', () => {
         'Type=Application',
         'Version=1.0',
         'Name=ZCode Browser',
-        'Comment=Standalone browser from the ZCode environment',
+        'Comment=ZCode Browser from the ZCode environment',
         'Exec="/opt/Z Code/zcode" --zcode-env-browser %u',
         'Icon=web-browser',
         'Terminal=false',
@@ -1560,6 +1895,10 @@ describe('env-browser default browser registration helpers', () => {
         '',
       ].join('\n'),
     );
+    expect(buildDesktopEntryContent('/opt/Z Code/zcode', '/home/u/.zcode/apps/browser/icon.png')).toContain(
+      'Icon=/home/u/.zcode/apps/browser/icon.png',
+    );
+    expect(buildDesktopEntryContent('/opt/Z Code/zcode', 'relative/icon.png')).toContain('Icon=web-browser');
   });
 
   it('writes the desktop file atomically, rewrites only on change and calls xdg tools', async () => {
@@ -1700,7 +2039,9 @@ describe('env-browser default browser and launch integration', () => {
     const desktopFile = join(first.temp, 'xdg-data', 'applications', 'zcode-env-browser.desktop');
     expect(existsSync(desktopFile)).toBe(true);
     expect(statSync(desktopFile).mode & 0o777).toBe(0o600);
-    expect(readFileSync(desktopFile, 'utf8')).toBe(buildDesktopEntryContent(process.execPath));
+    expect(readFileSync(desktopFile, 'utf8')).toBe(
+      buildDesktopEntryContent(process.execPath, join(first.envRoot, 'apps', 'browser', 'icon.png')),
+    );
     await waitFor(() => first.harness.execCalls.length === 2);
     expect(first.harness.execCalls).toEqual([
       {
@@ -1880,13 +2221,18 @@ describe('env-browser main payload lifecycle', () => {
     runtimeApi.apply(computeState({ [UNIT]: true }, {}, CATALOG));
     expect(harness.windows).toHaveLength(1);
     const win = harness.windows[0]!;
+    const iconPath = join(envRoot, 'apps', 'browser', 'icon.png');
     expect(win.options).toMatchObject({
       width: 1280,
       height: 860,
       minWidth: 800,
       minHeight: 560,
-      title: 'ZCode 浏览器',
+      title: 'ZCode Browser',
+      icon: iconPath,
     });
+    expect(existsSync(iconPath)).toBe(true);
+    expect(statSync(iconPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(iconPath).equals(Buffer.from(ICON_BASE64, 'base64'))).toBe(true);
     const webPreferences = win.options.webPreferences as Record<string, unknown>;
     expect(webPreferences).toMatchObject({
       contextIsolation: true,
@@ -1906,7 +2252,7 @@ describe('env-browser main payload lifecycle', () => {
     expect(win.loadedFiles).toHaveLength(1);
     expect(win.loadedFiles[0]).toBe(join(uiDir, 'browser.html'));
     expect(existsSync(win.loadedFiles[0]!)).toBe(true);
-    expect(readFileSync(join(uiDir, 'browser.html'), 'utf8')).toContain('ZCode 浏览器');
+    expect(readFileSync(join(uiDir, 'browser.html'), 'utf8')).toContain('ZCode Browser');
     const preloadSource = readFileSync(preloadPath, 'utf8');
     expect(preloadSource).toContain("require('electron')");
     expect(preloadSource).toContain(PAYLOAD_DATA.preloadCode);
@@ -1921,6 +2267,9 @@ describe('env-browser main payload lifecycle', () => {
     const first = setup({ enabled: true, openOnStartup: true });
     await first.controller.ready;
     expect(first.harness.windows).toHaveLength(1);
+    expect(first.harness.windows[0]!.options.autoHideMenuBar).toBe(true);
+    expect(first.harness.windows[0]!.menuSet).toBe(true);
+    expect(first.harness.windows[0]!.menuBarVisible).toBe(false);
     expect(first.controller.hasLiveWindow()).toBe(true);
     expect(first.controller.getWindow()).toBe(first.harness.windows[0]);
     const globalApi = (globalThis as { __zcodeEnvBrowser?: BrowserController }).__zcodeEnvBrowser;
@@ -1941,6 +2290,42 @@ describe('env-browser main payload lifecycle', () => {
     expect(second.harness.appInvoke(ENV_BROWSER_IPC.open)).toBe(true);
     expect(second.harness.windows).toHaveLength(1);
     expect(second.harness.appInvoke(ENV_BROWSER_IPC.status)).toMatchObject({ open: true });
+  });
+
+  it('opens guest popup requests as tabs and allows internal zcode tabs', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://start.example/', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(77);
+    guest.url = 'https://start.example/';
+    harness.webContentsById.set(77, guest);
+    await harness.call('tabs', 'attachGuest', [tab.id, 77]);
+    expect(guest.windowOpenHandler).toBeTruthy();
+    expect(
+      guest.windowOpenHandler!({ url: 'https://popup.example/page', disposition: 'foreground-tab' }),
+    ).toEqual({
+      action: 'deny',
+    });
+    const listed = (await harness.call('tabs', 'list')) as {
+      tabs: Array<{ url: string; loading: boolean }>;
+      activeTabId: string | null;
+    };
+    expect(listed.tabs.map((item) => item.url)).toEqual([
+      'https://start.example/',
+      'https://popup.example/page',
+    ]);
+    expect(listed.tabs[1]!.loading).toBe(false);
+
+    const internal = (await harness.call('tabs', 'create', [
+      { url: 'zcode://bookmarks', activate: true },
+    ])) as { id: string; url: string };
+    expect(internal.url).toBe('zcode://bookmarks');
+    const internalList = (await harness.call('tabs', 'list')) as {
+      activeTabId: string | null;
+    };
+    expect(internalList.activeTabId).toBe(internal.id);
   });
 
   it('wires webview preload, protocol allowlist and own-window navigation guards', async () => {
@@ -2113,6 +2498,8 @@ describe('env-browser tabs, guests and capabilities', () => {
     expect(executed.code).toContain('"capabilityId":"page-0"');
     expect(executed.code).toContain('"manifestId":"demo"');
     expect(executed.code).toContain('window.__demoRan = true;');
+    const capabilityToken = capabilityGrantFromSource(executed.code);
+    expect(capabilityToken).not.toBe('');
     expect(guest.insertedCss).toHaveLength(1);
     expect(guest.insertedCss[0]).toContain('.demo { color: red; }');
     const capabilityLog = join(envRoot, 'apps', 'browser', 'logs', 'capability.log');
@@ -2203,7 +2590,10 @@ describe('env-browser tabs, guests and capabilities', () => {
     const guestEvent = { sender: guest };
     const capHandler = harness.handlers.get(ENV_BROWSER_IPC.capRequest)!;
     const capCall = (payload: unknown): EnvBrowserCapabilityResponse =>
-      capHandler(guestEvent, payload) as EnvBrowserCapabilityResponse;
+      capHandler(guestEvent, {
+        ...(payload as Record<string, unknown>),
+        token: capabilityToken,
+      }) as EnvBrowserCapabilityResponse;
     expect(
       capCall({
         capabilityId: 'demo',
@@ -2315,18 +2705,39 @@ describe('env-browser tabs, guests and capabilities', () => {
       envRoot,
       'disabled-cap',
       '1.0.0',
-      { name: 'Disabled', page: [{ matches: ['https://example.com/*'] }] },
-      {},
+      {
+        name: 'Disabled',
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'page.js',
+          },
+        ],
+      },
+      { 'page.js': 'void 0;' },
     );
-    activateCapability(envRoot, 'disabled-cap', '1.0.0', [], false);
+    activateCapability(envRoot, 'disabled-cap', '1.0.0');
     const guest = createFakeWebContents(601);
+    guest.url = 'https://example.com/page';
     harness.webContentsById.set(601, guest);
     harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    const bootstrap = harness.bootstrap({ url: 'https://example.com/page' }, 601);
+    const token = capabilityGrantFromSource(bootstrap.scripts[0] ?? '');
+    expect(token).not.toBe('');
+    expect(await harness.call('capabilities', 'setEnabled', ['disabled-cap', false])).toEqual({ ok: true });
     const capHandler = harness.handlers.get(ENV_BROWSER_IPC.capRequest)!;
     expect(
       capHandler(
         { sender: guest },
-        { capabilityId: 'disabled-cap', manifestId: 'disabled-cap', channel: 'storage.keys' },
+        {
+          token,
+          capabilityId: 'disabled-cap',
+          manifestId: 'disabled-cap',
+          entryId: 'page-0',
+          channel: 'storage.keys',
+        },
       ),
     ).toMatchObject({ ok: false, error: { code: 'disabled' } });
   });
@@ -2334,15 +2745,61 @@ describe('env-browser tabs, guests and capabilities', () => {
   it('enforces manifest permissions on capability bridge channels', async () => {
     const { harness, envRoot, controller } = setup({ enabled: true, defaultBrowser: false });
     await controller.ready;
-    writeCapability(envRoot, 'limited', '1.0.0', { permissions: [] }, {});
+    writeCapability(
+      envRoot,
+      'limited',
+      '1.0.0',
+      {
+        permissions: [],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'page.js',
+          },
+        ],
+      },
+      { 'page.js': 'void 0;' },
+    );
     activateCapability(envRoot, 'limited', '1.0.0');
-    writeCapability(envRoot, 'granted', '1.0.0', { permissions: ['storage', 'notify', 'messages'] }, {});
+    writeCapability(
+      envRoot,
+      'granted',
+      '1.0.0',
+      {
+        permissions: ['storage', 'notify', 'messages'],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'page.js',
+          },
+        ],
+      },
+      { 'page.js': 'void 0;' },
+    );
     activateCapability(envRoot, 'granted', '1.0.0');
     const guest = createFakeWebContents(611);
+    guest.url = 'https://example.com/page';
     harness.webContentsById.set(611, guest);
     harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    const tokens = capabilityTokensByManifest(
+      harness.bootstrap({ url: 'https://example.com/page' }, 611).scripts,
+    );
     const capCall = (capabilityId: string, channel: string, payload: unknown = {}) =>
-      harness.capRequest({ capabilityId, manifestId: capabilityId, entryId: 'demo', channel, payload }, 611);
+      harness.capRequest(
+        {
+          token: tokens.get(capabilityId) ?? '',
+          capabilityId,
+          manifestId: capabilityId,
+          entryId: 'page-0',
+          channel,
+          payload,
+        },
+        611,
+      );
 
     for (const channel of ['storage.get', 'storage.set', 'storage.remove', 'storage.keys', 'storage.clear']) {
       expect(capCall('limited', channel, { key: 'k', value: 1 })).toEqual({
@@ -2624,7 +3081,12 @@ describe('env-browser app bridge and session tabs', () => {
     });
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0]!.command).toBe('/opt/ZCode/zcode');
-    expect(spawnCalls[0]!.args).toEqual(['--open-workspace', '/home/me/project']);
+    expect(spawnCalls[0]!.args).toHaveLength(1);
+    expect(parseOpenSessionHandoffArgv(spawnCalls[0]!.args)).toEqual({
+      workspacePath: '/home/me/project',
+      prompt: '请查看这个页面：https://page.example/',
+      url: 'https://page.example/',
+    });
     expect(spawnCalls[0]!.options.detached).toBe(true);
     expect(spawnCalls[0]!.options.stdio).toBe('ignore');
     expect(spawnCalls[0]!.options.env).toBe(process.env);
@@ -3004,6 +3466,16 @@ describe('env-browser bookmarks, history and passwords', () => {
     expect(exportedAgain).toContain('https://ff.example/');
     expect(exportedAgain).toContain('Imported');
 
+    const moved = (await harness.call('bookmarks', 'move', [bookmark.id, folder.id])) as {
+      ok: boolean;
+    };
+    expect(moved.ok).toBe(true);
+    const treeAfterMove = (await harness.call('bookmarks', 'getTree')) as {
+      children: Array<{ id: string; children?: Array<{ id: string }> }>;
+    };
+    const docs = treeAfterMove.children.find((node) => node.id === folder.id);
+    expect(docs?.children?.map((node) => node.id)).toContain(bookmark.id);
+
     await harness.call('bookmarks', 'remove', [nested.id]);
     const treeAfterRemove = (await harness.call('bookmarks', 'getTree')) as {
       children: Array<Record<string, unknown>>;
@@ -3024,6 +3496,25 @@ describe('env-browser bookmarks, history and passwords', () => {
     expect(await harness.call('passwords', 'status')).toEqual({ unlocked: false });
     expect(() => harness.call('passwords', 'list')).toThrow(/密码库已锁定/);
 
+    const guest = createFakeWebContents(78);
+    guest.url = 'https://example.com/login';
+    harness.webContentsById.set(78, guest);
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/login', activate: true },
+    ])) as { id: string };
+    await harness.call('tabs', 'attachGuest', [tab.id, 78]);
+    const autofillHandler = harness.handlers.get(ENV_BROWSER_IPC.autofill)!;
+    const saveHandler = harness.handlers.get(ENV_BROWSER_IPC.autofillSave)!;
+    expect(autofillHandler({ sender: { id: 78 } })).toEqual({
+      ok: true,
+      unlocked: false,
+      entries: [],
+    });
+    expect(saveHandler({ sender: { id: 78 } }, { username: 'alice', password: 'p1' })).toEqual({
+      ok: false,
+      error: 'locked',
+    });
+
     expect(await harness.call('passwords', 'unlock', ['secret-pass'])).toEqual({ ok: true });
     expect(await harness.call('passwords', 'status')).toEqual({ unlocked: true });
     const added = (await harness.call('passwords', 'add', [
@@ -3037,6 +3528,43 @@ describe('env-browser bookmarks, history and passwords', () => {
     });
     const listed = (await harness.call('passwords', 'list', ['example'])) as Array<{ id: string }>;
     expect(listed.map((entry) => entry.id)).toEqual([added.id]);
+    expect(autofillHandler({ sender: { id: 78 } })).toEqual({
+      ok: true,
+      unlocked: true,
+      entries: [
+        {
+          id: added.id,
+          origin: 'https://example.com',
+          username: 'alice',
+          password: 'p1',
+        },
+      ],
+    });
+    expect(autofillHandler({ sender: { id: 999 } })).toEqual({ ok: false, error: 'unauthorized' });
+    expect(saveHandler({ sender: { id: 78 } }, { username: 'alice', password: 'p1' })).toEqual({
+      ok: true,
+      saved: false,
+      existing: true,
+      id: added.id,
+    });
+    expect(saveHandler({ sender: { id: 78 } }, { username: 'alice', password: 'p3' })).toEqual({
+      ok: true,
+      saved: true,
+      updated: true,
+      id: added.id,
+    });
+    expect(autofillHandler({ sender: { id: 78 } })).toEqual({
+      ok: true,
+      unlocked: true,
+      entries: [
+        {
+          id: added.id,
+          origin: 'https://example.com',
+          username: 'alice',
+          password: 'p3',
+        },
+      ],
+    });
 
     const updated = (await harness.call('passwords', 'update', [
       added.id,
@@ -3109,6 +3637,96 @@ describe('env-browser bookmarks, history and passwords', () => {
     expect(afterRemove.map((entry) => entry.username)).toEqual(['bob']);
     expect(() => harness.call('passwords', 'unlock', ['wrong-again'])).not.toThrow();
   });
+
+  it('uses the sender frame origin for autofill inside cross-origin login frames', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    await harness.call('passwords', 'unlock', ['secret-pass']);
+    const fixtureOrigin = 'https://login.example.org';
+    const fixtureUser = 'example-user';
+    const fixturePass = ['example', 'pass'].join('-');
+    await harness.call('passwords', 'add', [
+      { origin: fixtureOrigin, username: fixtureUser, password: fixturePass },
+    ]);
+    const guest = createFakeWebContents(79);
+    guest.url = 'https://mail.example.com/';
+    harness.webContentsById.set(79, guest);
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://mail.example.com/', activate: true },
+    ])) as { id: string };
+    await harness.call('tabs', 'attachGuest', [tab.id, 79]);
+    const autofillHandler = harness.handlers.get(ENV_BROWSER_IPC.autofill)!;
+    expect(autofillHandler({ sender: { id: 79 } })).toEqual({ ok: true, unlocked: true, entries: [] });
+    expect(
+      autofillHandler({
+        sender: { id: 79 },
+        senderFrame: { url: 'https://login.example.org/signin' },
+      }),
+    ).toEqual({
+      ok: true,
+      unlocked: true,
+      entries: [
+        {
+          id: expect.any(String),
+          origin: fixtureOrigin,
+          username: fixtureUser,
+          password: fixturePass,
+        },
+      ],
+    });
+  });
+
+  it('remembers the unlock passphrase and auto-unlocks the vault on the next start', async () => {
+    const first = setup({ enabled: true });
+    const fixtureSecret = ['auto', 'pass'].join('-');
+    await first.controller.ready;
+    expect(await first.harness.call('passwords', 'unlock', ['secret-pass'])).toEqual({ ok: true });
+    await first.harness.call('passwords', 'add', [
+      { origin: 'https://auto.example', username: 'auto-user', password: fixtureSecret },
+    ]);
+    const unlockFile = join(first.stateDir, 'passwords-unlock.json');
+    expect(existsSync(unlockFile)).toBe(true);
+    expect(statSync(unlockFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(unlockFile, 'utf8')).not.toContain('secret-pass');
+    first.controller.closeWindow();
+
+    const second = setup({ enabled: true, dataDir: first.dataDir });
+    await second.controller.ready;
+    expect(await second.harness.call('passwords', 'status')).toEqual({ unlocked: true });
+    const list = (await second.harness.call('passwords', 'list')) as Array<{
+      username: string;
+      password: string;
+    }>;
+    expect(list).toEqual([
+      expect.objectContaining({
+        origin: 'https://auto.example',
+        username: 'auto-user',
+        password: fixtureSecret,
+      }),
+    ]);
+    await second.harness.call('passwords', 'lock');
+    expect(existsSync(unlockFile)).toBe(false);
+    second.controller.closeWindow();
+
+    const third = setup({ enabled: true, dataDir: first.dataDir });
+    await third.controller.ready;
+    expect(await third.harness.call('passwords', 'status')).toEqual({ unlocked: false });
+    third.controller.closeWindow();
+  });
+
+  it('does not remember the vault passphrase without safeStorage', async () => {
+    const fixturePassphrase = ['unlock', 'pass'].join('-');
+    const first = setup({ enabled: true, disableSafeStorage: true });
+    await first.controller.ready;
+    expect(await first.harness.call('passwords', 'unlock', [fixturePassphrase])).toEqual({ ok: true });
+    expect(existsSync(join(first.stateDir, 'passwords-unlock.json'))).toBe(false);
+    first.controller.closeWindow();
+
+    const second = setup({ enabled: true, dataDir: first.dataDir, disableSafeStorage: true });
+    await second.controller.ready;
+    expect(await second.harness.call('passwords', 'status')).toEqual({ unlocked: false });
+    second.controller.closeWindow();
+  });
 });
 
 interface StoredBookmarkNode {
@@ -3163,12 +3781,14 @@ describe('env-browser Firefox local import', () => {
     bookmarks?: unknown;
     history?: unknown;
     logins?: unknown;
+    cookies?: unknown;
   }): FirefoxRunner {
     return (script) => {
       let payload: unknown = { ok: true, records: [] };
       if (script.includes('moz_bookmarks')) payload = payloads.bookmarks ?? payload;
       else if (script.includes('logins.json')) payload = payloads.logins ?? payload;
       else if (script.includes('moz_places')) payload = payloads.history ?? payload;
+      else if (script.includes('moz_cookies')) payload = payloads.cookies ?? payload;
       return { status: 0, stdout: JSON.stringify(payload), stderr: '' };
     };
   }
@@ -3238,6 +3858,371 @@ describe('env-browser Firefox local import', () => {
       root: StoredBookmarkNode;
     };
     expect(countStoredBookmarks(storedAgain.root)).toBe(2);
+  });
+
+  it('imports a large Firefox bookmark library in one linear pass', async () => {
+    const firefoxHome = tempDir();
+    const { defaultPath } = writeProfilesIni(firefoxHome);
+    const records = Array.from({ length: 6000 }, (_, index) => ({
+      title: `Item ${index}`,
+      url: `https://large.example/${index}`,
+      folderPath: [`Folder ${index % 50}`, `Sub ${index % 7}`],
+      addedAt: 1000 + index,
+      updatedAt: 2000 + index,
+    }));
+    const runner = fakeFirefoxRunner({ bookmarks: { ok: true, records } });
+    const { harness, stateDir, controller } = setup({
+      enabled: true,
+      firefoxHome,
+      firefoxRunner: runner,
+    });
+    await controller.ready;
+    const started = Date.now();
+    const result = (await harness.call('bookmarks', 'importFirefoxProfile')) as {
+      ok: boolean;
+      imported: number;
+      profile: string;
+    };
+    expect(result).toEqual({ ok: true, imported: 6000, profile: defaultPath });
+    expect(Date.now() - started).toBeLessThan(10000);
+    const stored = JSON.parse(readFileSync(join(stateDir, 'bookmarks.json'), 'utf8')) as {
+      root: StoredBookmarkNode;
+    };
+    expect(countStoredBookmarks(stored.root)).toBe(6000);
+  }, 20_000);
+
+  it('imports Firefox cookies into the shared session, exports, backs up and restores them', async () => {
+    const firefoxHome = tempDir();
+    const { defaultPath } = writeProfilesIni(firefoxHome);
+    let reloads = 0;
+    const runner = fakeFirefoxRunner({
+      cookies: {
+        ok: true,
+        records: [
+          {
+            host: '.example.com',
+            name: 'sid',
+            value: 'abc',
+            path: '/',
+            expiry: 0,
+            isSecure: true,
+            isHttpOnly: true,
+            sameSite: 1,
+            originAttributes: '',
+          },
+          {
+            host: '.example.org',
+            name: 'buvid',
+            value: 'xyz',
+            path: '/',
+            expiry: Math.floor(Date.now() / 1000) + 3600,
+            isSecure: false,
+            isHttpOnly: false,
+            sameSite: 2,
+            originAttributes: '',
+          },
+          {
+            host: '.expired.example',
+            name: 'old',
+            value: 'x',
+            path: '/',
+            expiry: 1000,
+            isSecure: false,
+            isHttpOnly: false,
+            sameSite: 256,
+            originAttributes: '',
+          },
+        ],
+      },
+    });
+    const { harness, controller } = setup({
+      enabled: true,
+      firefoxHome,
+      firefoxRunner: runner,
+      reloadSharedNetwork: () => {
+        reloads += 1;
+        return { ok: true, reloaded: true, pid: 500 };
+      },
+    });
+    await controller.ready;
+    const imported = (await harness.call('cookies', 'importFirefox')) as {
+      ok: boolean;
+      imported: number;
+      failed: number;
+      total: number;
+      sites: number;
+      profile: string;
+      backup: string;
+      applied: { ok: boolean; reloaded: boolean; pid?: number };
+    };
+    expect(imported).toMatchObject({
+      ok: true,
+      imported: 2,
+      failed: 0,
+      total: 2,
+      sites: 2,
+      profile: defaultPath,
+    });
+    expect(imported.applied).toMatchObject({ ok: true, reloaded: true, pid: 500 });
+    expect(reloads).toBe(1);
+    expect(harness.cookiePartition.value).toBe('persist:zcode-embedded-browser');
+    expect(harness.cookieJar.size).toBe(2);
+    expect(existsSync(join(imported.backup, 'cookies.json'))).toBe(true);
+    expect(
+      JSON.parse(readFileSync(join(imported.backup, 'cookies.json'), 'utf8')) as Record<string, unknown>,
+    ).toMatchObject({ schemaVersion: 2, mode: 'safe' });
+
+    const status = (await harness.call('cookies', 'status')) as {
+      total: number;
+      sites: Array<{ domain: string; count: number }>;
+      partition: string;
+    };
+    expect(status.total).toBe(2);
+    expect(status.partition).toBe('persist:zcode-embedded-browser');
+    expect(status.sites).toEqual([
+      { domain: 'example.com', count: 1 },
+      { domain: 'example.org', count: 1 },
+    ]);
+    const exported = (await harness.call('cookies', 'exportNetscape')) as string;
+    expect(exported).toContain('# Netscape HTTP Cookie File');
+    expect(exported).toContain('.example.com\tTRUE\t/\tTRUE\t0\tsid\tabc');
+
+    const backup = (await harness.call('cookies', 'backup', ['手动备份'])) as {
+      ok: boolean;
+      count: number;
+      path: string;
+    };
+    expect(backup).toMatchObject({ ok: true, count: 2 });
+    expect(existsSync(join(backup.path, 'cookies.json'))).toBe(true);
+    const removed = (await harness.call('cookies', 'removeSite', ['example.com'])) as {
+      removed: number;
+      applied: { reloaded: boolean };
+    };
+    expect(removed.removed).toBe(1);
+    expect(removed.applied.reloaded).toBe(true);
+    expect(((await harness.call('cookies', 'status')) as { total: number }).total).toBe(1);
+
+    const undone = (await harness.call('cookies', 'undo')) as { restored: number };
+    expect(undone.restored).toBe(2);
+    expect(((await harness.call('cookies', 'status')) as { total: number }).total).toBe(2);
+    const cleared = (await harness.call('cookies', 'clearAll')) as { ok: boolean };
+    expect(cleared.ok).toBe(true);
+    expect(((await harness.call('cookies', 'status')) as { total: number }).total).toBe(0);
+    const backups = (await harness.call('cookies', 'listBackups')) as {
+      backups: Array<{ path: string; count: number }>;
+    };
+    expect(backups.backups.length).toBeGreaterThanOrEqual(3);
+    const restored = (await harness.call('cookies', 'restoreBackup', [backup.path])) as {
+      restored: number;
+    };
+    expect(restored.restored).toBe(2);
+    expect(((await harness.call('cookies', 'status')) as { total: number }).total).toBe(2);
+
+    const extra = (await harness.call('cookies', 'backup', ['待删除'])) as { path: string };
+    expect(existsSync(extra.path)).toBe(true);
+    expect(await harness.call('cookies', 'deleteBackup', [extra.path])).toEqual({
+      ok: true,
+      path: extra.path,
+    });
+    expect(existsSync(extra.path)).toBe(false);
+    const afterDelete = (await harness.call('cookies', 'listBackups')) as {
+      backups: Array<{ path: string }>;
+    };
+    expect(afterDelete.backups.some((item) => item.path === extra.path)).toBe(false);
+    expect(() => harness.call('cookies', 'deleteBackup', ['/tmp/outside-backup'])).toThrow(/备份路径无效/);
+  });
+
+  it('runs capability actions and exposes host page and download channels', async () => {
+    const outputDir = tempDir();
+    const htmlPath = join(outputDir, 'page.html');
+    const saveOptions: Array<Record<string, unknown>> = [];
+    const { harness, envRoot, controller } = setup({
+      enabled: true,
+      showSaveDialog: (_win, dialogOptions) => {
+        saveOptions.push(dialogOptions);
+        return Promise.resolve({ canceled: false, filePath: htmlPath });
+      },
+    });
+    await controller.ready;
+    writeCapability(
+      envRoot,
+      'exporter',
+      '1.0.0',
+      {
+        name: 'Exporter',
+        permissions: ['page-fetch', 'page-capture', 'downloads'],
+        actions: [{ id: 'run', label: '运行导出', js: 'action.js' }],
+      },
+      { 'action.js': 'return { message: "ok" };' },
+    );
+    activateCapability(envRoot, 'exporter', '1.0.0');
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(81);
+    guest.url = 'https://example.com/article';
+    harness.webContentsById.set(81, guest);
+    await harness.call('tabs', 'attachGuest', [tab.id, 81]);
+    let actionGate: { code: string; token: string; release(value: unknown): void } | null = null;
+    guest.executeJavaScript = (code: string) => {
+      guest.executed.push({ code });
+      if (code.includes('return (async function (cap)')) {
+        let release: (value: unknown) => void = () => {};
+        const pending = new Promise<unknown>((resolve) => {
+          release = resolve;
+        });
+        actionGate = { code, token: capabilityGrantFromSource(code), release };
+        return pending;
+      }
+      if (code.includes('scrollWidth')) {
+        return Promise.resolve({
+          width: 800,
+          height: 2400,
+          scrollX: 0,
+          scrollY: 12,
+          viewportWidth: 800,
+          viewportHeight: 800,
+          devicePixelRatio: 1,
+        });
+      }
+      const scrollMatch = code.match(/state\.scrollTo\(([-\d.]+), ([-\d.]+)\)/);
+      if (scrollMatch) {
+        return Promise.resolve({ x: 0, y: Math.min(Number(scrollMatch[2]), 1600) });
+      }
+      if (code.includes('.wait()')) return Promise.resolve(true);
+      if (code.includes('.finish()')) return Promise.resolve('ZmFrZS1zdGl0Y2hlZA==');
+      if (code.includes('.addTile(')) return Promise.resolve(true);
+      return Promise.resolve({ message: 'action-ran' });
+    };
+
+    const listed = (await harness.call('capabilities', 'list')) as Array<{
+      id: string;
+      actions?: Array<{ id: string; label: string }>;
+    }>;
+    expect(listed[0]?.actions).toEqual([{ id: 'run', label: '运行导出' }]);
+    const actionPromise = harness.call('capabilities', 'execute', ['exporter', 'run']) as Promise<{
+      ok: boolean;
+      result: unknown;
+    }>;
+    await waitFor(() => actionGate !== null && actionGate.token.length > 0);
+    const gate = actionGate!;
+    const script = gate.code;
+    expect(script).toContain('env-browser:exporter:action:run');
+    expect(script).toContain('return (async function (cap)');
+    expect(script).toContain('return { message: "ok" };');
+    const actionRequest = (channel: string, payload: unknown) =>
+      Promise.resolve(
+        harness.capRequest(
+          {
+            token: gate.token,
+            capabilityId: 'exporter',
+            manifestId: 'exporter',
+            entryId: 'action:run',
+            channel,
+            payload,
+          },
+          81,
+        ),
+      );
+
+    harness.sessionFetch.handler = () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name: string) => (name === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: () => Promise.resolve(Uint8Array.from([1, 2, 3]).buffer),
+    });
+    const fetched = (await actionRequest('page.fetch', {
+      url: 'https://cdn.example/a.png',
+    })) as {
+      ok: boolean;
+      value?: { contentType: string; base64: string };
+    };
+    expect(fetched).toEqual({ ok: true, value: { contentType: 'image/png', base64: 'AQID' } });
+
+    const captured = (await actionRequest('page.capture', { fullPage: true })) as {
+      ok: boolean;
+      value?: { width: number; height: number; truncated: boolean; base64: string };
+    };
+    expect(captured).toMatchObject({ ok: true, value: { width: 800, height: 2400, truncated: false } });
+    expect(captured.value?.base64).toBe('ZmFrZS1zdGl0Y2hlZA==');
+    expect(guest.debugger.commands).toEqual([
+      { method: 'Page.captureScreenshot', params: { format: 'png', fromSurface: true } },
+      { method: 'Page.captureScreenshot', params: { format: 'png', fromSurface: true } },
+      { method: 'Page.captureScreenshot', params: { format: 'png', fromSurface: true } },
+    ]);
+    expect(guest.executed.filter((entry) => entry.code.includes('.addTile('))).toHaveLength(3);
+    expect(guest.debugger.attachCalls).toBe(1);
+    expect(guest.debugger.detachCalls).toBe(1);
+
+    const saved = (await actionRequest('downloads.save', {
+      filename: 'My Article.html',
+      mime: 'text/html',
+      text: '<!DOCTYPE html><html>ok</html>',
+    })) as { ok: boolean; value?: { canceled: boolean; path?: string; bytes?: number } };
+    expect(saved.ok).toBe(true);
+    expect(saved.value).toMatchObject({ canceled: false, path: htmlPath });
+    expect(readFileSync(htmlPath, 'utf8')).toContain('<html>ok</html>');
+    expect(statSync(htmlPath).mode & 0o777).toBe(0o600);
+    expect(saveOptions[0]).toMatchObject({
+      title: '保存文件',
+      filters: [{ name: 'HTML 文件', extensions: ['html'] }],
+    });
+
+    writeCapability(
+      envRoot,
+      'limited',
+      '1.0.0',
+      {
+        permissions: [],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'page.js',
+          },
+        ],
+      },
+      { 'page.js': 'void 0;' },
+    );
+    activateCapability(envRoot, 'limited', '1.0.0');
+    const limitedToken =
+      capabilityTokensByManifest(harness.bootstrap({ url: 'https://example.com/article' }, 81).scripts).get(
+        'limited',
+      ) ?? '';
+    expect(limitedToken).not.toBe('');
+    const denied = (await Promise.resolve(
+      harness.capRequest(
+        {
+          token: limitedToken,
+          capabilityId: 'limited',
+          manifestId: 'limited',
+          entryId: 'page-0',
+          channel: 'downloads.save',
+          payload: { filename: 'x.txt', text: 'x' },
+        },
+        81,
+      ),
+    )) as { ok: boolean; error?: { code: string } };
+    expect(denied.error?.code).toBe('not-permitted');
+
+    gate.release({ message: 'action-ran' });
+    const action = await actionPromise;
+    expect(action).toEqual({ ok: true, result: { message: 'action-ran' } });
+    const revoked = (await Promise.resolve(
+      harness.capRequest(
+        {
+          token: gate.token,
+          capabilityId: 'exporter',
+          manifestId: 'exporter',
+          entryId: 'action:run',
+          channel: 'page.fetch',
+          payload: { url: 'https://cdn.example/a.png' },
+        },
+        81,
+      ),
+    )) as { ok: boolean; error?: { code: string } };
+    expect(revoked).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
   });
 
   it('lists Firefox profiles from an injected home without leaking internal fields', async () => {

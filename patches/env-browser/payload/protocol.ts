@@ -8,7 +8,22 @@ export const ENV_BROWSER_IPC = {
   capRequest: 'zp:env-browser:cap-request',
   open: 'zp:env-browser:open',
   status: 'zp:env-browser:status',
+  openSessionRequest: 'zp:env-browser:open-session',
+  autofill: 'zp:env-browser:autofill',
+  autofillSave: 'zp:env-browser:autofill-save',
 } as const;
+
+/** Arg passed to the ZCode executable to open a workspace/session from the browser. */
+export const ENV_BROWSER_HANDOFF_ARG = '--zcode-env-browser-open=';
+
+/** Handoff payload sent from the standalone browser to the ZCode main process. */
+export interface EnvBrowserOpenSessionHandoff {
+  workspacePath: string;
+  workspaceIdentity?: string;
+  taskId?: string;
+  prompt?: string;
+  url?: string;
+}
 
 export type TabOwner = 'user' | 'session';
 
@@ -36,6 +51,7 @@ export interface EnvBrowserRequest {
 }
 
 export interface EnvBrowserCapabilityRequest {
+  token?: unknown;
   capabilityId?: unknown;
   manifestId?: unknown;
   entryId?: unknown;
@@ -77,8 +93,22 @@ export interface EnvBrowserBridge {
     addFolder(input: unknown): Promise<unknown>;
     update(id: string, patch: unknown): Promise<unknown>;
     remove(id: string): Promise<unknown>;
+    move(id: string, parentId: string, index?: number): Promise<unknown>;
     importFirefoxHtml(htmlText: string): Promise<unknown>;
     exportHtml(): Promise<unknown>;
+  };
+  cookies: {
+    status(): Promise<unknown>;
+    importFirefox(profileDir?: string): Promise<unknown>;
+    removeSite(domain: string): Promise<unknown>;
+    clearAll(): Promise<unknown>;
+    exportNetscape(): Promise<unknown>;
+    backup(label?: string): Promise<unknown>;
+    listBackups(): Promise<unknown>;
+    restoreBackup(path: string): Promise<unknown>;
+    deleteBackup(path: string): Promise<unknown>;
+    undo(): Promise<unknown>;
+    apply(): Promise<unknown>;
   };
   history: {
     search(query: string, limit?: number): Promise<unknown>;
@@ -103,6 +133,7 @@ export interface EnvBrowserBridge {
     rollback(id: string): Promise<unknown>;
     remove(id: string): Promise<unknown>;
     readSource(id: string): Promise<unknown>;
+    execute(capabilityId: string, actionId: string): Promise<unknown>;
   };
   ui: {
     getTheme(): Promise<unknown>;

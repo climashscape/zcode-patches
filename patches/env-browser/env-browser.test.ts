@@ -625,8 +625,10 @@ describe('capability runtime', () => {
 
   it('wraps page injections with isolated/main markers and a GM-style bridge', async () => {
     const entry = manifest.entries[0]!;
-    const source = 'window.__ranCapability = cap.id; window.__capRef = window.__envCapability;';
-    const injection = buildPageInjection(manifest, entry, source, '.x { color: red; }');
+    const source = 'window.__ranCapability = cap.id; window.__capRef = cap;';
+    const injection = buildPageInjection(manifest, entry, source, '.x { color: red; }', {
+      token: 'grant-token',
+    });
     expect(injection).toMatchObject({
       capabilityId: 'match-example',
       manifestId: 'demo-ext',
@@ -640,6 +642,7 @@ describe('capability runtime', () => {
     expect(injection.javascript).toContain('env-browser capability=env-browser:demo-ext:match-example');
 
     interface HostRequest {
+      token: string | null;
       capabilityId: string;
       manifestId: string | null;
       entryId: string;
@@ -680,14 +683,14 @@ describe('capability runtime', () => {
     const context = vm.createContext(sandbox);
     new vm.Script(injection.javascript).runInContext(context);
     const win = sandbox.window as {
-      __envCapability?: CapabilityBridge;
+      __envCapability?: unknown;
       __ranCapability?: string;
       __capRef?: CapabilityBridge;
     };
     expect(win.__ranCapability).toBe('match-example');
-    const cap = win.__envCapability;
+    expect(win.__envCapability).toBeUndefined();
+    const cap = win.__capRef!;
     expect(cap).toBeDefined();
-    expect(win.__capRef).toBe(cap);
     expect(cap).toMatchObject({
       id: 'match-example',
       manifestId: 'demo-ext',
@@ -695,8 +698,9 @@ describe('capability runtime', () => {
       runAt: 'document_start',
       url: null,
     });
-    await expect(cap!.storage.get('theme')).resolves.toEqual({ theme: 'dark' });
+    await expect(cap.storage.get('theme')).resolves.toEqual({ theme: 'dark' });
     expect(calls[0]).toEqual({
+      token: 'grant-token',
       capabilityId: 'match-example',
       manifestId: 'demo-ext',
       entryId: 'match-example',
@@ -704,12 +708,12 @@ describe('capability runtime', () => {
       payload: { key: 'theme' },
     });
     const callbackResult = await new Promise<{ error: unknown; value: unknown }>((resolve) => {
-      void cap!.storage.set('theme', 'light', (error, value) => resolve({ error, value }));
+      void cap.storage.set('theme', 'light', (error, value) => resolve({ error, value }));
     });
     expect(callbackResult).toEqual({ error: null, value: true });
-    await expect(cap!.notify('hello')).resolves.toBe(true);
+    await expect(cap.notify('hello')).resolves.toBe(true);
     expect(calls.at(-1)).toMatchObject({ channel: 'notify', payload: { message: 'hello', options: null } });
-    await expect(cap!.sendMessage({ ping: 1 }, { timeout: 10 })).resolves.toBe(true);
+    await expect(cap.sendMessage({ ping: 1 }, { timeout: 10 })).resolves.toBe(true);
     expect(calls.at(-1)).toMatchObject({
       channel: 'sendMessage',
       payload: { message: { ping: 1 }, options: { timeout: 10 } },
@@ -723,7 +727,7 @@ describe('capability runtime', () => {
 
     const noHostSandbox: Record<string, unknown> = { window: {} };
     new vm.Script(injection.javascript).runInContext(vm.createContext(noHostSandbox));
-    const noHostCap = (noHostSandbox.window as { __envCapability?: CapabilityBridge }).__envCapability!;
+    const noHostCap = (noHostSandbox.window as { __capRef?: CapabilityBridge }).__capRef!;
     const failure = await Promise.resolve(noHostCap.storage.get('x')).then(
       () => null,
       (error: unknown) => error,

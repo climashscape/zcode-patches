@@ -11,6 +11,7 @@ export default tseslint.config(
       'coverage/**',
       'scripts/**/*.mjs',
       'patches/**/ui/*.js',
+      'patches/**/capabilities/**',
       'eslint.config.js',
     ],
   },

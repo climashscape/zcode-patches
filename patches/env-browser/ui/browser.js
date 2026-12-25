@@ -2,7 +2,7 @@
   'use strict';
 
   const STRINGS = {
-    appName: 'ZCode 浏览器',
+    appName: 'ZCode Browser',
     disconnected: '未连接主进程',
     disconnectedDetail: '预加载桥 window.zcodeEnvBrowser 不可用，当前界面保持只读。',
     newTab: '新标签页',
@@ -59,11 +59,21 @@
     bookmarksLoaded: false,
     bookmarkIndex: new Map(),
     bookmarkPopoverFolderId: null,
-    bookmarkManager: { selectedFolderId: null },
+    bookmarkPopoverOverflow: false,
+    bookmarkBarEntries: [],
+    bookmarkOverflowButton: null,
+    bookmarkOverflowNodes: [],
+    bookmarkManager: {
+      selectedFolderId: null,
+      selectedIds: [],
+      draggingIds: [],
+      dropIndicatorEl: null,
+      dropPosition: null,
+    },
+    cookies: { loaded: false, loading: false, error: '', total: 0, sites: [], backups: [] },
     newtabLoaded: false,
     newtabLoading: false,
     recentHistory: [],
-    sessionsOpen: false,
     history: { query: '', entries: [], loading: false, error: '' },
     passwords: {
       unlocked: false,
@@ -97,9 +107,8 @@
     els.app = document.getElementById('app');
     els.disconnectedBanner = document.getElementById('disconnected-banner');
     els.userTabs = document.getElementById('user-tabs');
+    els.sessionStack = document.getElementById('session-stack');
     els.newTabBtn = document.getElementById('new-tab-btn');
-    els.sessionToggle = document.getElementById('session-toggle');
-    els.sessionCount = document.getElementById('session-count');
     els.backBtn = document.getElementById('back-btn');
     els.forwardBtn = document.getElementById('forward-btn');
     els.reloadBtn = document.getElementById('reload-btn');
@@ -117,7 +126,7 @@
       els.sessionHereBtn = el('button', {
         type: 'button',
         id: 'session-here-btn',
-        class: 'btn btn-sm session-here-btn',
+        class: 'btn session-here-btn',
         title: '就此开会话',
         attrs: { 'aria-label': '就此开会话' },
         text: '就此开会话',
@@ -129,11 +138,11 @@
     els.content = document.getElementById('content');
     els.webviewHost = document.getElementById('webview-host');
     els.internalPanel = document.getElementById('internal-panel');
-    els.drawerBackdrop = document.getElementById('drawer-backdrop');
-    els.sessionDrawer = document.getElementById('session-drawer');
-    els.drawerCloseBtn = document.getElementById('drawer-close-btn');
-    els.sessionGroups = document.getElementById('session-groups');
+    els.popoverDismiss = document.getElementById('popover-dismiss');
     els.menuPopover = document.getElementById('menu-popover');
+    els.menuCapabilitySection = document.getElementById('menu-capability-section');
+    els.menuCapabilityActions = document.getElementById('menu-capability-actions');
+    els.menuCapabilityGap = document.getElementById('menu-capability-gap');
     els.bookmarkPopover = document.getElementById('bookmark-popover');
     els.toast = document.getElementById('toast');
     els.modalRoot = document.getElementById('modal-root');
@@ -206,7 +215,7 @@
     svg.setAttribute('height', String(size));
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.4');
+    svg.setAttribute('stroke-width', '1.5');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.setAttribute('aria-hidden', 'true');
@@ -216,6 +225,33 @@
       svg.appendChild(path);
     }
     return svg;
+  }
+
+  function bookmarkFavicon(url, size = 14) {
+    let parsed = null;
+    try {
+      parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) parsed = null;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) return el('span', { class: 'icon' }, makeIcon('bookmark', size));
+    const wrap = el('span', {
+      class: 'bookmark-favicon',
+      styles: { width: `${size}px`, height: `${size}px` },
+    });
+    const img = el('img', {
+      src: `${parsed.origin}/favicon.ico`,
+      width: String(size),
+      height: String(size),
+      loading: 'lazy',
+      attrs: { alt: '', referrerpolicy: 'no-referrer' },
+    });
+    img.addEventListener('error', () => {
+      wrap.replaceChildren(makeIcon('bookmark', size));
+    });
+    wrap.append(img);
+    return wrap;
   }
 
   function buttonNode(label, opts = {}) {
@@ -392,6 +428,38 @@
     return (
       !trimmed || trimmed === 'about:blank' || trimmed === 'about:newtab' || trimmed === 'zcode://newtab'
     );
+  }
+
+  const INTERNAL_PANELS = {
+    bookmarks: 'bookmarks',
+    history: 'history',
+    passwords: 'passwords',
+    capabilities: 'capabilities',
+    about: 'about',
+    settings: 'about',
+  };
+  const INTERNAL_PAGE_TITLES = {
+    bookmarks: STRINGS.bookmarkManager,
+    history: STRINGS.history,
+    passwords: STRINGS.passwords,
+    capabilities: STRINGS.capabilities,
+    about: STRINGS.about,
+  };
+
+  function internalPanelForUrl(url) {
+    if (typeof url !== 'string') return null;
+    const trimmed = url.trim().toLowerCase();
+    if (!trimmed.startsWith('zcode://')) return null;
+    const name = trimmed.slice('zcode://'.length).split(/[/?#]/)[0];
+    return INTERNAL_PANELS[name] || null;
+  }
+
+  function internalUrlForPanel(panel) {
+    return `zcode://${panel === 'about' ? 'settings' : panel}`;
+  }
+
+  function internalPageTitle(panel) {
+    return INTERNAL_PAGE_TITLES[panel] || STRINGS.appName;
   }
 
   function isSafePageUrl(url) {
@@ -665,7 +733,7 @@
   }
 
   function visibleUserTabs() {
-    return state.tabs.filter((tab) => tab.owner !== 'session' || tab.delivered === true);
+    return state.tabs.filter((tab) => tab.owner !== 'session');
   }
 
   function sessionTabs() {
@@ -673,6 +741,8 @@
   }
 
   function tabDisplayTitle(tab) {
+    const panel = internalPanelForUrl(tab.url);
+    if (panel) return internalPageTitle(panel);
     if (tab.title && tab.title.trim()) return tab.title.trim();
     if (isBlankUrl(tab.url)) return STRINGS.newTab;
     return hostLabel(tab.url) || STRINGS.loading;
@@ -688,37 +758,40 @@
     els.app.classList.toggle('is-disconnected', !state.connected);
   }
 
+  function updateTabOverflowFade() {
+    const node = els.userTabs;
+    if (!node) return;
+    const overflow = node.scrollWidth > node.clientWidth + 1;
+    node.classList.toggle('has-overflow', overflow);
+    node.classList.toggle(
+      'is-scroll-end',
+      overflow && node.scrollLeft + node.clientWidth >= node.scrollWidth - 2,
+    );
+  }
+
   function renderTabStrip() {
     if (!els.userTabs) return;
+    renderSessionStack();
     const fragment = document.createDocumentFragment();
     for (const tab of visibleUserTabs()) {
       fragment.appendChild(buildTabElement(tab));
     }
     els.userTabs.replaceChildren(fragment);
+    updateTabOverflowFade();
     els.newTabBtn.disabled = !state.connected;
-    const count = sessionTabs().length;
-    if (els.sessionCount) els.sessionCount.textContent = String(count);
-    if (els.sessionToggle) {
-      const active = activeTab();
-      els.sessionToggle.disabled = !state.connected;
-      els.sessionToggle.classList.toggle('is-active', !!active && active.owner === 'session');
-      els.sessionToggle.setAttribute('aria-expanded', state.sessionsOpen ? 'true' : 'false');
-    }
   }
 
   function buildTabElement(tab) {
     const active = sameId(tab.id, state.activeTabId);
     const closable = tab.owner !== 'session';
     const item = el('div', {
-      class: `tab${active ? ' is-active' : ''}${tab.delivered ? ' is-delivered' : ''}`,
+      class: `tab${active ? ' is-active' : ''}`,
       attrs: { role: 'tab', 'aria-selected': active ? 'true' : 'false', tabindex: active ? '0' : '-1' },
       dataset: { tabId: String(tab.id) },
       title: tabDisplayTitle(tab),
     });
     item.append(createFavicon(tab), el('span', { class: 'tab-title', text: tabDisplayTitle(tab) }));
     if (tab.loading) item.append(el('span', { class: 'tab-spinner', attrs: { 'aria-label': '加载中' } }));
-    if (tab.delivered)
-      item.append(el('span', { class: 'tab-badge-delivered', text: '交付', title: '由会话交付的标签页' }));
     if (closable) {
       const close = el('button', {
         type: 'button',
@@ -751,13 +824,52 @@
     return item;
   }
 
-  function renderSessionDrawer() {
-    if (!els.sessionGroups) return;
+  function renderSessionStack() {
+    if (!els.sessionStack) return;
     const tabs = sessionTabs();
     if (!tabs.length) {
-      els.sessionGroups.replaceChildren(el('div', { class: 'empty-state', text: '暂无会话标签' }));
+      els.sessionStack.hidden = true;
+      els.sessionStack.replaceChildren();
       return;
     }
+    els.sessionStack.hidden = false;
+    const trigger = el('button', {
+      type: 'button',
+      class: 'session-stack-trigger',
+      title: `会话标签（${tabs.length}）`,
+      attrs: {
+        'aria-label': `会话标签，共 ${tabs.length} 个，悬停展开选择`,
+        'aria-haspopup': 'menu',
+      },
+    });
+    const icons = el('span', { class: 'session-stack-icons' });
+    const shown = tabs.slice(0, 3);
+    for (const tab of shown) {
+      const chip = el('span', {
+        class: `session-chip${sameId(tab.id, state.activeTabId) ? ' is-active' : ''}`,
+        title: `${tab.sessionTitle || '会话'} · ${tabDisplayTitle(tab)}`,
+        attrs: { 'aria-hidden': 'true' },
+      });
+      chip.append(createFavicon(tab));
+      icons.append(chip);
+    }
+    if (tabs.length > shown.length) {
+      icons.append(
+        el('span', {
+          class: 'session-chip session-chip-more',
+          text: `+${tabs.length - shown.length}`,
+          title: `还有 ${tabs.length - shown.length} 个会话标签`,
+          attrs: { 'aria-hidden': 'true' },
+        }),
+      );
+    }
+    trigger.append(icons);
+
+    const panel = el('div', {
+      class: 'session-stack-panel',
+      attrs: { role: 'menu', 'aria-label': '会话标签' },
+    });
+    const card = el('div', { class: 'session-stack-card' });
     const groups = new Map();
     for (const tab of tabs) {
       const key = tab.sessionTitle || tab.sessionId || '__session__';
@@ -766,7 +878,6 @@
       }
       groups.get(key).tabs.push(tab);
     }
-    const fragment = document.createDocumentFragment();
     for (const group of groups.values()) {
       const section = el('section', { class: 'session-group' });
       section.append(
@@ -778,31 +889,34 @@
         ),
       );
       for (const tab of group.tabs) {
-        const active = sameId(tab.id, state.activeTabId);
+        const isActive = sameId(tab.id, state.activeTabId);
         const item = el('button', {
           type: 'button',
-          class: `session-item${active ? ' is-active' : ''}`,
+          class: `session-item${isActive ? ' is-active' : ''}`,
           title: tabDisplayTitle(tab),
+          attrs: { role: 'menuitem' },
           dataset: { sessionTabId: String(tab.id) },
         });
         item.append(createFavicon(tab));
-        const main = el(
-          'span',
-          { class: 'session-item-main' },
-          el('span', { class: 'session-item-title', text: tabDisplayTitle(tab) }),
-          el('span', { class: 'session-item-url', text: tabDisplayUrl(tab) || '新标签页' }),
+        item.append(
+          el(
+            'span',
+            { class: 'session-item-main' },
+            el('span', { class: 'session-item-title', text: tabDisplayTitle(tab) }),
+            el('span', { class: 'session-item-url', text: tabDisplayUrl(tab) || '新标签页' }),
+          ),
         );
-        item.append(main);
         if (tab.delivered) item.append(el('span', { class: 'tab-badge-delivered', text: '交付' }));
         item.addEventListener('click', () => {
-          closeDrawer();
+          closeSessionStack();
           void runSafe(() => activateTab(tab.id), '切换标签页失败');
         });
         section.append(item);
       }
-      fragment.append(section);
+      card.append(section);
     }
-    els.sessionGroups.replaceChildren(fragment);
+    panel.append(card);
+    els.sessionStack.replaceChildren(trigger, panel);
   }
 
   function renderToolbar() {
@@ -810,14 +924,15 @@
     const active = activeTab();
     const connected = state.connected;
     const hasPage = !!active && !isBlankUrl(active.url);
+    const internal = !!active && !!internalPanelForUrl(active.url);
     const nav = active ? state.navState.get(String(active.id)) : null;
-    const canBack = hasPage && !(nav && nav.canGoBack === false);
-    const canForward = hasPage && !(nav && nav.canGoForward === false);
+    const canBack = hasPage && !internal && !(nav && nav.canGoBack === false);
+    const canForward = hasPage && !internal && !(nav && nav.canGoForward === false);
     els.backBtn.disabled = !connected || !canBack;
     els.forwardBtn.disabled = !connected || !canForward;
-    els.reloadBtn.disabled = !connected || !hasPage;
+    els.reloadBtn.disabled = !connected || !hasPage || internal;
     if (els.addressInput) els.addressInput.disabled = !connected;
-    els.starBtn.disabled = !connected || !hasPage;
+    els.starBtn.disabled = !connected || !hasPage || internal;
     els.menuBtn.disabled = !connected;
     if (els.sessionHereBtn) els.sessionHereBtn.disabled = !connected;
 
@@ -892,6 +1007,48 @@
     return null;
   }
 
+  function findBookmarkNodeById(root, id) {
+    if (!isFolderNode(root)) return null;
+    for (const child of root.children || []) {
+      if (sameId(child.id, id)) return child;
+      if (isFolderNode(child)) {
+        const found = findBookmarkNodeById(child, id);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function bookmarkSelected(id) {
+    return (state.bookmarkManager.selectedIds || []).some((value) => sameId(value, id));
+  }
+
+  function toggleBookmarkSelection(id, force) {
+    const current = (state.bookmarkManager.selectedIds || []).map(String);
+    const key = String(id);
+    const exists = current.some((value) => sameId(value, key));
+    const shouldSelect = typeof force === 'boolean' ? force : !exists;
+    if (shouldSelect && !exists) current.push(key);
+    if (!shouldSelect && exists) {
+      const index = current.findIndex((value) => sameId(value, key));
+      if (index >= 0) current.splice(index, 1);
+    }
+    state.bookmarkManager.selectedIds = current;
+  }
+
+  function topLevelBookmarkSelection(ids) {
+    const unique = [...new Set((ids || []).map(String))];
+    const tree = state.bookmarks;
+    if (!tree) return unique;
+    return unique.filter((id) => {
+      return !unique.some((other) => {
+        if (sameId(other, id)) return false;
+        const node = findBookmarkNodeById(tree, other);
+        return !!node && isFolderNode(node) && !!findBookmarkNodeById(node, id);
+      });
+    });
+  }
+
   function folderPathNodes(root, id, trail = []) {
     if (!isFolderNode(root)) return null;
     const nextTrail = [...trail, root];
@@ -935,6 +1092,10 @@
       if (!isFolderNode(tree)) throw new Error('书签树格式无效');
       state.bookmarks = tree;
       rebuildBookmarkIndex();
+      const selected = Array.isArray(state.bookmarkManager.selectedIds)
+        ? state.bookmarkManager.selectedIds
+        : [];
+      state.bookmarkManager.selectedIds = selected.filter((id) => !!findBookmarkNodeById(tree, id));
     } catch (error) {
       if (!silent) showToast(`读取书签失败：${errorText(error)}`, 'error');
     } finally {
@@ -954,6 +1115,9 @@
   }
 
   function renderBookmarksBar() {
+    state.bookmarkBarEntries = [];
+    state.bookmarkOverflowButton = null;
+    state.bookmarkOverflowNodes = [];
     if (!els.bookmarksBar) return;
     if (!state.connected) {
       els.bookmarksBar.replaceChildren(el('span', { class: 'bookmarks-empty', text: '未连接主进程' }));
@@ -972,7 +1136,10 @@
       return;
     }
     const fragment = document.createDocumentFragment();
-    for (const child of children) {
+    const entries = [];
+    const rootId = root && root.id !== undefined ? String(root.id) : 'root';
+    children.forEach((child) => {
+      const childId = String(child.id);
       if (isFolderNode(child)) {
         const title = nodeTitle(child, '未命名文件夹');
         const button = el(
@@ -981,7 +1148,8 @@
             type: 'button',
             class: 'bookmark-bar-item is-folder',
             title,
-            dataset: { bookmarkFolderId: String(child.id) },
+            dataset: { bookmarkFolderId: childId },
+            draggable: true,
           },
           el('span', { class: 'icon' }, makeIcon('folder', 13)),
           el('span', { text: title }),
@@ -990,7 +1158,10 @@
           event.stopPropagation();
           openBookmarkPopover(child, button);
         });
+        bindBookmarkDragSource(button, childId);
+        bindBookmarkPositionDrop(button, rootId, childId, { horizontal: true });
         fragment.append(button);
+        entries.push({ node: child, el: button });
       } else if (isBookmarkNode(child)) {
         const url = child.url.trim();
         const title = nodeTitle(child, url);
@@ -1001,18 +1172,93 @@
             class: 'bookmark-bar-item',
             title: `${title}\n${url}`,
             dataset: { bookmarkUrl: url },
+            draggable: true,
           },
-          el('span', { class: 'icon' }, makeIcon('bookmark', 12)),
+          bookmarkFavicon(url, 14),
           el('span', { text: title }),
         );
         button.addEventListener('click', () => {
           closeBookmarkPopover();
           void runSafe(() => navigateActive(url), '导航失败');
         });
+        button.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          openBookmarkInNewTab(url);
+        });
+        bindBookmarkDragSource(button, childId);
+        bindBookmarkPositionDrop(button, rootId, childId, { horizontal: true });
         fragment.append(button);
+        entries.push({ node: child, el: button });
+      }
+    });
+    const overflowBtn = el('button', {
+      type: 'button',
+      class: 'bookmarks-overflow-btn',
+      title: '更多书签',
+      attrs: { 'aria-label': '更多书签', 'aria-haspopup': 'menu' },
+    });
+    overflowBtn.hidden = true;
+    overflowBtn.append(makeIcon('chevron', 13));
+    overflowBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openBookmarkOverflowPopover(overflowBtn);
+    });
+    fragment.append(overflowBtn);
+    els.bookmarksBar.replaceChildren(fragment);
+    state.bookmarkBarEntries = entries;
+    state.bookmarkOverflowButton = overflowBtn;
+    updateBookmarksOverflow();
+  }
+
+  function updateBookmarksOverflow() {
+    const bar = els.bookmarksBar;
+    const entries = state.bookmarkBarEntries || [];
+    const overflowBtn = state.bookmarkOverflowButton;
+    if (!bar || !overflowBtn) return;
+    for (const entry of entries) entry.el.hidden = false;
+    overflowBtn.hidden = false;
+    state.bookmarkOverflowNodes = [];
+    const rectWidth = typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect().width : 0;
+    const availableWidth = bar.clientWidth || rectWidth;
+    const widths = entries.map((entry) => {
+      const rect =
+        typeof entry.el.getBoundingClientRect === 'function' ? entry.el.getBoundingClientRect() : null;
+      return (rect && rect.width) || entry.el.offsetWidth || 0;
+    });
+    const buttonRect =
+      typeof overflowBtn.getBoundingClientRect === 'function' ? overflowBtn.getBoundingClientRect() : null;
+    const buttonWidth = (buttonRect && buttonRect.width) || overflowBtn.offsetWidth || 28;
+    if (!availableWidth || !widths.some((width) => width > 0)) {
+      overflowBtn.hidden = true;
+      return;
+    }
+    const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(bar) : null;
+    const paddingLeft = style ? parseFloat(style.paddingLeft) || 0 : 0;
+    const paddingRight = style ? parseFloat(style.paddingRight) || 0 : 0;
+    const gap = style ? parseFloat(style.columnGap || style.gap) || 2 : 2;
+    const available = availableWidth - paddingLeft - paddingRight;
+    const total = widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, entries.length - 1);
+    if (total <= available + 0.5) {
+      overflowBtn.hidden = true;
+      return;
+    }
+    const reserve = buttonWidth + gap;
+    let used = 0;
+    let fit = 0;
+    for (let index = 0; index < entries.length; index += 1) {
+      const next = used + (index > 0 ? gap : 0) + widths[index];
+      if (next + reserve <= available + 0.5) {
+        used = next;
+        fit = index + 1;
+      } else {
+        break;
       }
     }
-    els.bookmarksBar.replaceChildren(fragment);
+    for (let index = fit; index < entries.length; index += 1) {
+      entries[index].el.hidden = true;
+    }
+    state.bookmarkOverflowNodes = entries.slice(fit).map((entry) => entry.node);
+    overflowBtn.hidden = false;
   }
 
   function positionPopover(pop, anchor, width) {
@@ -1032,11 +1278,22 @@
     pop.style.top = `${Math.round(top)}px`;
   }
 
+  function syncPopoverDismissLayer() {
+    if (!els.popoverDismiss) return;
+    const open = !!(
+      (els.menuPopover && !els.menuPopover.hidden) ||
+      (els.bookmarkPopover && !els.bookmarkPopover.hidden)
+    );
+    els.popoverDismiss.hidden = !open;
+  }
+
   function closeBookmarkPopover() {
     if (!els.bookmarkPopover) return;
     els.bookmarkPopover.hidden = true;
     els.bookmarkPopover.replaceChildren();
     state.bookmarkPopoverFolderId = null;
+    state.bookmarkPopoverOverflow = false;
+    syncPopoverDismissLayer();
   }
 
   function buildBookmarkMenuChildren(folder, depth) {
@@ -1065,13 +1322,14 @@
           title: url,
           styles: { paddingLeft: `${8 + depth * 12}px` },
         });
-        link.append(
-          el('span', { class: 'icon' }, makeIcon('bookmark', 13)),
-          el('span', { text: nodeTitle(child, url) }),
-        );
+        link.append(bookmarkFavicon(url, 13), el('span', { text: nodeTitle(child, url) }));
         link.addEventListener('click', () => {
           closeBookmarkPopover();
           void runSafe(() => navigateActive(url), '导航失败');
+        });
+        link.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          openBookmarkInNewTab(url);
         });
         wrap.append(link);
         rendered += 1;
@@ -1092,6 +1350,7 @@
     }
     closeMenuPopover();
     state.bookmarkPopoverFolderId = folder.id;
+    state.bookmarkPopoverOverflow = false;
     const nodes = [el('div', { class: 'popover-heading', text: nodeTitle(folder, '未命名文件夹') })];
     const list = buildBookmarkMenuChildren(folder, 0);
     if (list) nodes.push(list);
@@ -1099,6 +1358,80 @@
     els.bookmarkPopover.replaceChildren(...nodes);
     els.bookmarkPopover.hidden = false;
     positionPopover(els.bookmarkPopover, anchor, 280);
+    syncPopoverDismissLayer();
+  }
+
+  function renderBookmarkOverflowPopover(anchor) {
+    if (!els.bookmarkPopover) return;
+    const root = state.bookmarks;
+    const rootId = root && root.id !== undefined ? String(root.id) : 'root';
+    const nodes = [el('div', { class: 'popover-heading', text: '更多书签' })];
+    const wrap = el('div', { class: 'bookmark-menu-children' });
+    for (const node of state.bookmarkOverflowNodes || []) {
+      const nodeId = String(node.id);
+      if (isFolderNode(node)) {
+        const title = nodeTitle(node, '未命名文件夹');
+        const button = el('button', {
+          type: 'button',
+          class: 'menu-item bookmark-menu-folder-link',
+          title,
+          draggable: true,
+          dataset: { bookmarkId: nodeId },
+        });
+        button.append(el('span', { class: 'icon' }, makeIcon('folder', 13)), el('span', { text: title }));
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openBookmarkPopover(node, state.bookmarkOverflowButton || anchor);
+        });
+        bindBookmarkDragSource(button, nodeId);
+        bindBookmarkPositionDrop(button, rootId, nodeId);
+        wrap.append(button);
+      } else if (isBookmarkNode(node)) {
+        const url = node.url.trim();
+        const link = el('button', {
+          type: 'button',
+          class: 'menu-item bookmark-menu-link',
+          title: url,
+          draggable: true,
+          dataset: { bookmarkId: nodeId },
+        });
+        link.append(bookmarkFavicon(url, 13), el('span', { text: nodeTitle(node, url) }));
+        link.addEventListener('click', () => {
+          closeBookmarkPopover();
+          void runSafe(() => navigateActive(url), '导航失败');
+        });
+        link.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          openBookmarkInNewTab(url);
+        });
+        bindBookmarkDragSource(link, nodeId);
+        bindBookmarkPositionDrop(link, rootId, nodeId);
+        wrap.append(link);
+      }
+    }
+    if (wrap.childNodes.length) nodes.push(wrap);
+    else nodes.push(el('div', { class: 'empty-state', text: '没有更多书签' }));
+    els.bookmarkPopover.replaceChildren(...nodes);
+    els.bookmarkPopover.hidden = false;
+    positionPopover(els.bookmarkPopover, anchor, 280);
+    syncPopoverDismissLayer();
+  }
+
+  function openBookmarkOverflowPopover(anchor) {
+    if (!els.bookmarkPopover) return;
+    if (state.bookmarkPopoverOverflow && !els.bookmarkPopover.hidden) {
+      closeBookmarkPopover();
+      return;
+    }
+    closeMenuPopover();
+    state.bookmarkPopoverFolderId = null;
+    state.bookmarkPopoverOverflow = true;
+    renderBookmarkOverflowPopover(anchor);
+  }
+
+  function refreshOpenBookmarkOverflowPopover() {
+    if (!state.bookmarkPopoverOverflow || !els.bookmarkPopover || els.bookmarkPopover.hidden) return;
+    renderBookmarkOverflowPopover(state.bookmarkOverflowButton || els.bookmarksBar);
   }
 
   // ---------------------------------------------------------------------------
@@ -1106,6 +1439,7 @@
   // ---------------------------------------------------------------------------
 
   function attachWebviewEvents(webview, tabId) {
+    webview.addEventListener('focus', () => closePopovers());
     webview.addEventListener('did-start-loading', () => {
       applyTabPatch(tabId, { loading: true }, true);
     });
@@ -1175,7 +1509,7 @@
     if (!els.webviewHost) return;
     const wanted = new Set();
     for (const tab of state.tabs) {
-      if (!isSafePageUrl(tab.url)) {
+      if (internalPanelForUrl(tab.url) || !isSafePageUrl(tab.url)) {
         removeWebview(tab.id);
         continue;
       }
@@ -1205,8 +1539,9 @@
         state.webviews.set(key, webview);
         els.webviewHost.appendChild(webview);
       } else if (webview.dataset.appliedUrl !== tab.url) {
+        // Guest navigations (redirects, SPA pushState) arrive through the host
+        // tab snapshot; rewriting src would reload the page and race the guest.
         webview.dataset.appliedUrl = tab.url;
-        webview.setAttribute('src', tab.url);
       }
     }
     for (const key of Array.from(state.webviews.keys())) {
@@ -1326,7 +1661,7 @@
         state.overlayPanel = null;
         state.panelKey = null;
         closePopovers();
-        closeDrawer();
+        closeSessionStack();
         refreshUi();
         return tab;
       }
@@ -1381,11 +1716,36 @@
     await closeTab(tab.id);
   }
 
+  function formatRelativeTime(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const diff = Date.now() - ms;
+    if (diff < 60000) return '刚刚';
+    const minutes = Math.floor(diff / 60000);
+    if (minutes < 60) return `${minutes} 分钟前`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} 小时前`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days} 天前`;
+    try {
+      return new Date(ms).toLocaleDateString();
+    } catch {
+      return '';
+    }
+  }
+
   async function openSessionHere() {
-    if (!requireBridgeMethod('app', 'openSessionHere')) return;
     const tab = activeTab();
-    const activeTabUrl = tab && !isBlankUrl(tab.url) ? tab.url : '';
-    const result = await callBridge('app', 'openSessionHere', { url: activeTabUrl });
+    const pageUrl = tab && !isBlankUrl(tab.url) ? tab.url : '';
+    if (
+      hasBridgeMethod('app', 'listWorkspaces') &&
+      hasBridgeMethod('app', 'listSessions') &&
+      hasBridgeMethod('app', 'openSessionHere')
+    ) {
+      openSessionPicker(pageUrl);
+      return;
+    }
+    if (!requireBridgeMethod('app', 'openSessionHere')) return;
+    const result = await callBridge('app', 'openSessionHere', { url: pageUrl });
     if (result && result.canceled === true) return;
     if (result && result.ok === false) {
       throw new Error(result.error ? String(result.error) : '打开会话失败');
@@ -1393,11 +1753,144 @@
     showToast('已在 ZCode 打开工作区草稿');
   }
 
+  function openSessionPicker(pageUrl) {
+    const body = el('div', { class: 'session-picker' });
+    const errorBox = el('div', { class: 'form-error', hidden: true, attrs: { role: 'alert' } });
+    const content = el('div', { class: 'session-picker-list' });
+    body.append(errorBox, content);
+    openModal({ title: '就此开会话', body, wide: true });
+    const showError = (message) => {
+      errorBox.textContent = message;
+      errorBox.hidden = false;
+    };
+    const submitOpen = async (options, successText) => {
+      errorBox.hidden = true;
+      try {
+        const result = await callBridge('app', 'openSessionHere', { url: pageUrl, ...options });
+        if (result && result.canceled === true) return;
+        if (result && result.ok === false) {
+          throw new Error(result.error ? String(result.error) : '打开会话失败');
+        }
+        closeModal();
+        showToast(successText);
+      } catch (error) {
+        showError(errorText(error));
+      }
+    };
+    let workspaces = [];
+    const renderWorkspaces = () => {
+      errorBox.hidden = true;
+      content.replaceChildren();
+      content.append(
+        el('div', {
+          class: 'session-picker-hint',
+          text: '选择要在哪个 ZCode 工作区打开会话',
+        }),
+      );
+      if (!workspaces.length) {
+        content.append(el('div', { class: 'session-picker-empty', text: '未找到 ZCode 工作区' }));
+      }
+      for (const workspace of workspaces) {
+        const item = el('button', {
+          type: 'button',
+          class: 'session-picker-item session-picker-workspace-item',
+          dataset: { workspacePath: String(workspace.path || '') },
+        });
+        item.append(
+          el('span', {
+            class: 'session-picker-name',
+            text: workspace.name || workspace.path || '工作区',
+          }),
+          el('span', { class: 'session-picker-path', text: workspace.path || '' }),
+        );
+        item.addEventListener('click', () => void openWorkspaceStep(workspace));
+        content.append(item);
+      }
+    };
+    const openWorkspaceStep = async (workspace) => {
+      errorBox.hidden = true;
+      content.replaceChildren(el('div', { class: 'session-picker-hint', text: '正在读取会话…' }));
+      let sessions = [];
+      try {
+        const result = await callBridge('app', 'listSessions', workspace.path);
+        sessions = result && Array.isArray(result.sessions) ? result.sessions : [];
+      } catch (error) {
+        showError(`读取会话失败：${errorText(error)}`);
+      }
+      content.replaceChildren();
+      const header = el('div', { class: 'session-picker-head' });
+      const back = el('button', {
+        type: 'button',
+        class: 'btn btn-sm session-picker-back',
+        text: '← 返回工作区',
+      });
+      back.addEventListener('click', renderWorkspaces);
+      const workspaceInfo = el(
+        'div',
+        { class: 'session-picker-workspace' },
+        el('span', { class: 'session-picker-name', text: workspace.name || workspace.path }),
+        el('span', { class: 'session-picker-path', text: workspace.path || '' }),
+      );
+      header.append(back, workspaceInfo);
+      content.append(header);
+      const newButton = el('button', {
+        type: 'button',
+        class: 'session-picker-item session-picker-workspace-item session-picker-new',
+      });
+      newButton.append(
+        el('span', { class: 'session-picker-name', text: '新开会话' }),
+        el('span', {
+          class: 'session-picker-path',
+          text: '在该工作区新建会话草稿',
+        }),
+      );
+      newButton.addEventListener(
+        'click',
+        () => void submitOpen({ workspacePath: workspace.path }, '已在 ZCode 新建会话'),
+      );
+      content.append(newButton);
+      content.append(el('div', { class: 'session-picker-section', text: '选择已有会话' }));
+      if (!sessions.length) {
+        content.append(el('div', { class: 'session-picker-empty', text: '该工作区暂无会话' }));
+      }
+      for (const session of sessions) {
+        const item = el('button', {
+          type: 'button',
+          class: 'session-picker-item',
+          dataset: { taskId: String(session.id || '') },
+        });
+        item.append(
+          el('span', {
+            class: 'session-picker-name',
+            text: session.title || session.id || '未命名会话',
+          }),
+        );
+        const relative = formatRelativeTime(Number(session.updatedAt));
+        if (relative) item.append(el('span', { class: 'session-picker-meta', text: relative }));
+        item.addEventListener(
+          'click',
+          () => void submitOpen({ workspacePath: workspace.path, taskId: session.id }, '已在 ZCode 打开会话'),
+        );
+        content.append(item);
+      }
+    };
+    content.append(el('div', { class: 'session-picker-hint', text: '正在读取工作区…' }));
+    void (async () => {
+      try {
+        const result = await callBridge('app', 'listWorkspaces');
+        workspaces = result && Array.isArray(result.workspaces) ? result.workspaces : [];
+      } catch (error) {
+        showError(`读取工作区失败：${errorText(error)}`);
+      }
+      renderWorkspaces();
+    })();
+  }
+
   async function activateTab(id) {
     const tab = findTab(id);
     if (!tab) return;
     closePopovers();
-    closeDrawer();
+    closeSessionStack();
     const previousActive = state.activeTabId;
     state.overlayPanel = null;
     state.panelKey = null;
@@ -1419,8 +1912,13 @@
       showToast(STRINGS.disconnected, 'error');
       return;
     }
+    const internalPanel = internalPanelForUrl(url);
+    if (internalPanel) {
+      await openInternalPanel(internalPanel);
+      return;
+    }
     closePopovers();
-    closeDrawer();
+    closeSessionStack();
     state.overlayPanel = null;
     state.panelKey = null;
     state.addressDirty = false;
@@ -1533,39 +2031,78 @@
     await refreshBookmarks({ silent: true });
   }
 
-  // ---------------------------------------------------------------------------
-  // 会话抽屉、菜单与弹层
-  // ---------------------------------------------------------------------------
-
-  function openDrawer() {
-    if (!els.sessionDrawer) return;
-    state.sessionsOpen = true;
-    renderSessionDrawer();
-    els.sessionDrawer.hidden = false;
-    els.drawerBackdrop.hidden = false;
-    els.sessionToggle.setAttribute('aria-expanded', 'true');
-    closeMenuPopover();
-    closeBookmarkPopover();
+  function renderCapabilityMenuActions() {
+    if (!els.menuCapabilityActions) return;
+    const fragment = document.createDocumentFragment();
+    const items = Array.isArray(state.capabilities.items) ? state.capabilities.items : [];
+    for (const capability of items) {
+      if (!capability || capability.enabled === false) continue;
+      const capabilityId = capability.id === undefined || capability.id === null ? '' : String(capability.id);
+      if (!capabilityId) continue;
+      const actions = Array.isArray(capability.actions) ? capability.actions : [];
+      for (const action of actions) {
+        if (!action || !action.id || !action.label) continue;
+        const label = String(action.label);
+        const button = el('button', {
+          type: 'button',
+          class: 'menu-item',
+          role: 'menuitem',
+          dataset: { capabilityId, capabilityAction: String(action.id) },
+          title:
+            typeof action.description === 'string' && action.description.trim()
+              ? action.description.trim()
+              : label,
+        });
+        button.append(el('span', { text: label }));
+        fragment.append(button);
+      }
+    }
+    els.menuCapabilityActions.replaceChildren(fragment);
+    const hasActions = els.menuCapabilityActions.childElementCount > 0;
+    if (els.menuCapabilitySection) els.menuCapabilitySection.hidden = !hasActions;
+    if (els.menuCapabilityGap) els.menuCapabilityGap.hidden = !hasActions;
   }
 
-  function closeDrawer() {
-    if (!els.sessionDrawer) return;
-    state.sessionsOpen = false;
-    els.sessionDrawer.hidden = true;
-    els.drawerBackdrop.hidden = true;
-    if (els.sessionToggle) els.sessionToggle.setAttribute('aria-expanded', 'false');
+  async function executeCapabilityAction(capabilityId, actionId, label) {
+    if (!requireBridgeMethod('capabilities', 'execute')) return;
+    const name = label && String(label).trim() ? String(label).trim() : '能力动作';
+    showToast(`正在执行：${name}`);
+    try {
+      const response = await callBridge('capabilities', 'execute', capabilityId, actionId);
+      const result = response && typeof response === 'object' ? response.result : null;
+      if (result && typeof result === 'object' && result.canceled === true) return;
+      const message =
+        result && typeof result === 'object' && typeof result.message === 'string' && result.message.trim()
+          ? result.message.trim()
+          : `已执行：${name}`;
+      showToast(message);
+    } catch (error) {
+      showToast(`执行能力失败：${errorText(error)}`, 'error');
+    }
   }
 
-  function toggleSessionDrawer() {
-    if (!state.connected) return;
-    if (state.sessionsOpen) closeDrawer();
-    else openDrawer();
+  // ---------------------------------------------------------------------------
+  // 菜单与弹层
+  // ---------------------------------------------------------------------------
+
+  function closeSessionStack() {
+    if (!els.sessionStack) return;
+    els.sessionStack.classList.add('is-dismissed');
+    const focused = document.activeElement;
+    if (focused && els.sessionStack.contains(focused) && typeof focused.blur === 'function') {
+      try {
+        focused.blur();
+      } catch {
+        // Focus cleanup is best-effort.
+      }
+    }
   }
 
   function closeMenuPopover() {
     if (!els.menuPopover) return;
     els.menuPopover.hidden = true;
     if (els.menuBtn) els.menuBtn.setAttribute('aria-expanded', 'false');
+    syncPopoverDismissLayer();
   }
 
   function toggleMenuPopover() {
@@ -1575,10 +2112,11 @@
       return;
     }
     closeBookmarkPopover();
-    closeDrawer();
+    renderCapabilityMenuActions();
     els.menuPopover.hidden = false;
     els.menuBtn.setAttribute('aria-expanded', 'true');
-    positionPopover(els.menuPopover, els.menuBtn, 200);
+    positionPopover(els.menuPopover, els.menuBtn, 360);
+    syncPopoverDismissLayer();
   }
 
   function closePopovers() {
@@ -1598,12 +2136,14 @@
       }
     }
     if (els.bookmarkPopover && !els.bookmarkPopover.hidden) {
-      const insideFolderButton =
-        target && typeof target.closest === 'function' && target.closest('.bookmark-bar-item.is-folder');
+      const insideBookmarkButton =
+        target &&
+        typeof target.closest === 'function' &&
+        (target.closest('.bookmark-bar-item.is-folder') || target.closest('.bookmarks-overflow-btn'));
       if (
         !target ||
         typeof target.nodeType !== 'number' ||
-        (!els.bookmarkPopover.contains(target) && !insideFolderButton)
+        (!els.bookmarkPopover.contains(target) && !insideBookmarkButton)
       ) {
         closeBookmarkPopover();
       }
@@ -1616,12 +2156,28 @@
 
   function computePanelMode() {
     if (!state.connected) return 'disconnected';
-    if (state.overlayPanel) return state.overlayPanel;
     const active = activeTab();
     if (!active) return 'newtab';
+    const internal = internalPanelForUrl(active.url);
+    if (internal) return internal;
+    if (state.overlayPanel) return state.overlayPanel;
     if (isBlankUrl(active.url)) return 'newtab';
     if (!isSafePageUrl(active.url)) return 'unsupported';
     return null;
+  }
+
+  function loadInternalPanelData(panel) {
+    if (panel === 'bookmarks') {
+      void runSafe(() => refreshBookmarks({ silent: true }), '读取书签失败');
+    } else if (panel === 'history') {
+      void runSafe(loadHistory, '读取历史记录失败');
+    } else if (panel === 'passwords') {
+      void runSafe(checkPasswordStatus, '读取密码库状态失败');
+    } else if (panel === 'capabilities') {
+      void runSafe(loadCapabilities, '读取能力列表失败');
+    } else if (panel === 'about') {
+      void runSafe(loadCookieStatus, '读取登录状态失败');
+    }
   }
 
   function updatePanelMode() {
@@ -1637,6 +2193,15 @@
         els.internalPanel.replaceChildren();
       } else {
         renderInternalPanel();
+        if (
+          desired === 'bookmarks' ||
+          desired === 'history' ||
+          desired === 'passwords' ||
+          desired === 'capabilities' ||
+          desired === 'about'
+        ) {
+          loadInternalPanelData(desired);
+        }
       }
     } else if (desired === null) {
       els.internalPanel.hidden = true;
@@ -1687,14 +2252,15 @@
     if (mode === 'newtab') renderNewtabSections();
   }
 
-  function openInternalPanel(panel) {
+  async function openInternalPanel(panel) {
     if (!state.connected) {
       showToast(STRINGS.disconnected, 'error');
       return;
     }
+    if (!INTERNAL_PAGE_TITLES[panel]) return;
     closePopovers();
-    closeDrawer();
-    state.overlayPanel = panel;
+    closeSessionStack();
+    state.overlayPanel = null;
     state.panelKey = null;
     if (panel === 'history') {
       state.history.query = '';
@@ -1712,15 +2278,16 @@
       state.capabilities.error = '';
       state.capabilities.loading = true;
     }
-    updatePanelMode();
-    if (panel === 'bookmarks') {
-      void runSafe(() => refreshBookmarks({ silent: true }), '读取书签失败');
-    } else if (panel === 'history') {
-      void runSafe(loadHistory, '读取历史记录失败');
-    } else if (panel === 'passwords') {
-      void runSafe(checkPasswordStatus, '读取密码库状态失败');
-    } else if (panel === 'capabilities') {
-      void runSafe(loadCapabilities, '读取能力列表失败');
+    const alreadyOpen = state.panelMode === panel;
+    const existing = state.tabs.find((tab) => tab.owner === 'user' && internalPanelForUrl(tab.url) === panel);
+    if (existing) {
+      await activateTab(existing.id);
+    } else {
+      await createTab(internalUrlForPanel(panel));
+    }
+    if (alreadyOpen) {
+      renderInternalPanel();
+      loadInternalPanelData(panel);
     }
   }
 
@@ -1984,6 +2551,7 @@
         state.bookmarkManager.selectedFolderId = node.id;
         renderInternalPanel();
       });
+      bindBookmarkDropTarget(item, node.id);
       aside.append(item);
     }
     const pathNodes = folderPathNodes(tree, selected.id) || [tree];
@@ -1991,10 +2559,11 @@
     const children = Array.isArray(selected.children) ? selected.children : [];
     const list = el('div', { class: 'folder-list' });
     if (!children.length) list.append(emptyText('此文件夹为空'));
-    for (const child of children) {
-      if (isFolderNode(child)) list.append(buildBookmarkRow(child, true));
-      else if (isBookmarkNode(child)) list.append(buildBookmarkRow(child, false));
-    }
+    children.forEach((child) => {
+      if (isFolderNode(child)) list.append(buildBookmarkRow(child, true, selected.id));
+      else if (isBookmarkNode(child)) list.append(buildBookmarkRow(child, false, selected.id));
+    });
+    const bulkBar = buildBookmarkBulkBar(children);
     const main = el(
       'section',
       { class: 'manager-main' },
@@ -2004,6 +2573,7 @@
         el('div', { class: 'breadcrumb', text: breadcrumb }),
         el('span', { class: 'muted', text: `${children.length} 项` }),
       ),
+      bulkBar,
       list,
     );
     layout.append(aside, main);
@@ -2011,11 +2581,397 @@
     return root;
   }
 
-  function buildBookmarkRow(node, isFolder) {
-    const row = el('div', { class: 'list-row', dataset: { bookmarkId: String(node.id) } });
+  function buildBookmarkBulkBar(children) {
+    const bar = el('div', { class: 'manager-bulk-bar' });
+    const childIds = children.map((child) => String(child.id));
+    const selectedIds = (state.bookmarkManager.selectedIds || []).map(String);
+    const selectedInFolder = childIds.filter((id) => selectedIds.includes(id));
+    const selectAllLabel = el('label', { class: 'row-select-label' });
+    const selectAll = el('input', {
+      type: 'checkbox',
+      class: 'row-select',
+      disabled: !childIds.length,
+      attrs: { 'aria-label': '全选当前文件夹' },
+    });
+    selectAll.checked = childIds.length > 0 && selectedInFolder.length === childIds.length;
+    selectAll.indeterminate = selectedInFolder.length > 0 && selectedInFolder.length < childIds.length;
+    selectAll.addEventListener('click', (event) => event.stopPropagation());
+    selectAll.addEventListener('change', () => {
+      const current = new Set((state.bookmarkManager.selectedIds || []).map(String));
+      for (const id of childIds) {
+        if (selectAll.checked) current.add(id);
+        else current.delete(id);
+      }
+      state.bookmarkManager.selectedIds = [...current];
+      renderInternalPanel();
+    });
+    selectAllLabel.append(selectAll, el('span', { text: '全选' }));
+    bar.append(selectAllLabel);
+    if (selectedIds.length) {
+      bar.append(
+        el('span', { class: 'muted', text: `已选 ${selectedIds.length} 项` }),
+        buttonNode('移动到…', { kind: 'btn-sm', onClick: () => openMoveBookmarksDialog() }),
+        buttonNode('删除', { kind: 'btn-sm btn-danger', onClick: () => confirmDeleteSelectedBookmarks() }),
+        buttonNode('取消选择', {
+          kind: 'btn-sm',
+          onClick: () => {
+            state.bookmarkManager.selectedIds = [];
+            renderInternalPanel();
+          },
+        }),
+      );
+    } else {
+      bar.append(
+        el('span', { class: 'muted', text: '勾选或 Ctrl 点击多选；拖到行上下调整顺序，拖到左侧文件夹移入' }),
+      );
+    }
+    return bar;
+  }
+
+  function clearBookmarkDropTargets() {
+    for (const target of document.querySelectorAll('.is-drop-target'))
+      target.classList.remove('is-drop-target');
+  }
+
+  function clearBookmarkDropIndicators() {
+    const target = state.bookmarkManager.dropIndicatorEl;
+    if (target) {
+      target.classList.remove('is-drop-before', 'is-drop-after');
+      if (target.dataset) delete target.dataset.bookmarkDropPosition;
+    }
+    state.bookmarkManager.dropIndicatorEl = null;
+    state.bookmarkManager.dropPosition = null;
+  }
+
+  function bookmarkDragIds(event) {
+    const stored = state.bookmarkManager.draggingIds;
+    if (Array.isArray(stored) && stored.length) return stored.map(String);
+    try {
+      const raw = event.dataTransfer && event.dataTransfer.getData('application/x-zcode-bookmarks');
+      if (typeof raw === 'string' && raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(String);
+      }
+    } catch {
+      // Drag data can be unavailable in synthetic events.
+    }
+    return [];
+  }
+
+  function setBookmarkDragLayer(active) {
+    if (!els.popoverDismiss || !els.popoverDismiss.style) return;
+    els.popoverDismiss.style.pointerEvents = active ? 'none' : '';
+  }
+
+  function bindBookmarkDragSource(element, id) {
+    element.addEventListener('dragstart', (event) => {
+      const unique = [String(id)];
+      state.bookmarkManager.draggingIds = unique;
+      element.classList.add('is-dragging');
+      setBookmarkDragLayer(true);
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('application/x-zcode-bookmarks', JSON.stringify(unique));
+          event.dataTransfer.setData('text/plain', unique.join('\n'));
+        } catch {
+          // Drag data is optional; in-memory draggingIds still drives drops.
+        }
+      }
+    });
+    element.addEventListener('dragend', () => {
+      state.bookmarkManager.draggingIds = [];
+      element.classList.remove('is-dragging');
+      setBookmarkDragLayer(false);
+      clearBookmarkDropTargets();
+      clearBookmarkDropIndicators();
+    });
+  }
+
+  function openBookmarkInNewTab(url) {
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!target) return;
+    closePopovers();
+    closeBookmarkPopover();
+    void runSafe(() => createTab(target), '新建标签页失败');
+  }
+
+  function bookmarkDropPosition(element, event, horizontal = false) {
+    const rect = element.getBoundingClientRect();
+    if (horizontal) {
+      if (rect.width > 0 && typeof event.clientX === 'number') {
+        return event.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+      }
+      return 'before';
+    }
+    if (rect.height > 0 && typeof event.clientY === 'number') {
+      return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    }
+    return 'before';
+  }
+
+  function bindBookmarkPositionDrop(element, parentId, targetId, options = {}) {
+    const horizontal = options.horizontal === true;
+    let dragRect = null;
+    element.addEventListener('dragenter', () => {
+      dragRect = null;
+    });
+    element.addEventListener('dragover', (event) => {
+      if (!state.bookmarkManager.draggingIds.length) return;
+      event.preventDefault();
+      if (!dragRect) dragRect = element.getBoundingClientRect();
+      let position = 'before';
+      if (horizontal) {
+        if (dragRect.width > 0 && typeof event.clientX === 'number') {
+          position = event.clientX < dragRect.left + dragRect.width / 2 ? 'before' : 'after';
+        }
+      } else if (dragRect.height > 0 && typeof event.clientY === 'number') {
+        position = event.clientY < dragRect.top + dragRect.height / 2 ? 'before' : 'after';
+      }
+      if (
+        state.bookmarkManager.dropIndicatorEl === element &&
+        state.bookmarkManager.dropPosition === position
+      ) {
+        return;
+      }
+      clearBookmarkDropIndicators();
+      element.classList.add(position === 'before' ? 'is-drop-before' : 'is-drop-after');
+      if (element.dataset) element.dataset.bookmarkDropPosition = position;
+      state.bookmarkManager.dropIndicatorEl = element;
+      state.bookmarkManager.dropPosition = position;
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.dropEffect = 'move';
+        } catch {
+          // Best-effort drop effect for synthetic events.
+        }
+      }
+    });
+    element.addEventListener('dragleave', () => {
+      dragRect = null;
+      element.classList.remove('is-drop-before', 'is-drop-after');
+      if (element.dataset) delete element.dataset.bookmarkDropPosition;
+      if (state.bookmarkManager.dropIndicatorEl === element) {
+        state.bookmarkManager.dropIndicatorEl = null;
+        state.bookmarkManager.dropPosition = null;
+      }
+    });
+    element.addEventListener('drop', (event) => {
+      const ids = bookmarkDragIds(event);
+      const position =
+        (element.dataset && element.dataset.bookmarkDropPosition) ||
+        bookmarkDropPosition(element, event, horizontal);
+      clearBookmarkDropIndicators();
+      clearBookmarkDropTargets();
+      state.bookmarkManager.draggingIds = [];
+      if (!ids.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void runSafe(
+        () => moveBookmarksToPosition(ids, String(parentId), position, String(targetId)),
+        '移动书签失败',
+      );
+    });
+  }
+
+  function bindBookmarkDropTarget(target, folderId) {
+    target.addEventListener('dragover', (event) => {
+      if (!state.bookmarkManager.draggingIds.length) return;
+      event.preventDefault();
+      clearBookmarkDropIndicators();
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.dropEffect = 'move';
+        } catch {
+          // Best-effort drop effect for synthetic events.
+        }
+      }
+      target.classList.add('is-drop-target');
+    });
+    target.addEventListener('dragleave', () => target.classList.remove('is-drop-target'));
+    target.addEventListener('drop', (event) => {
+      const ids = bookmarkDragIds(event);
+      target.classList.remove('is-drop-target');
+      clearBookmarkDropIndicators();
+      state.bookmarkManager.draggingIds = [];
+      if (!ids.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void runSafe(() => moveBookmarksToFolder(ids, String(folderId)), '移动书签失败');
+    });
+  }
+
+  async function moveBookmarksToPosition(ids, parentId, position, targetId) {
+    const targetParentId = String(parentId);
+    const targetKey = String(targetId);
+    const moving = topLevelBookmarkSelection(ids).filter((id) => !sameId(id, targetKey));
+    if (!moving.length) return;
+    if (!requireBridgeMethod('bookmarks', 'move')) return;
+    const tree = state.bookmarks;
+    const parent = tree ? findFolderById(tree, targetParentId) : null;
+    const siblings =
+      parent && Array.isArray(parent.children) ? parent.children.map((child) => String(child.id)) : [];
+    const ordered = moving.slice().sort((left, right) => {
+      const leftIndex = siblings.indexOf(left);
+      const rightIndex = siblings.indexOf(right);
+      if (leftIndex !== -1 && rightIndex !== -1) return leftIndex - rightIndex;
+      if (leftIndex !== -1) return -1;
+      if (rightIndex !== -1) return 1;
+      return 0;
+    });
+    const remaining = siblings.filter((id) => !ordered.some((movingId) => sameId(movingId, id)));
+    const targetPos = remaining.findIndex((id) => sameId(id, targetKey));
+    let insertIndex = 0;
+    if (targetPos >= 0) insertIndex = position === 'after' ? targetPos + 1 : targetPos;
+    else insertIndex = position === 'after' ? remaining.length : 0;
+    insertIndex = Math.max(0, Math.min(insertIndex, remaining.length));
+    showToast('正在移动书签…');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let moved = 0;
+    let failed = 0;
+    const anyInTarget = ordered.some((id) => siblings.some((existing) => sameId(existing, id)));
+    if (ordered.length === 1 || !anyInTarget) {
+      let index = insertIndex;
+      for (const id of ordered) {
+        try {
+          await callBridge('bookmarks', 'move', id, targetParentId, index);
+          moved += 1;
+          index += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    } else {
+      // Moving siblings inside the same folder changes indices as each one
+      // leaves; park them at the tail first, then insert them in order.
+      const parked = [];
+      for (const id of ordered) {
+        try {
+          await callBridge('bookmarks', 'move', id, targetParentId);
+          parked.push(id);
+        } catch {
+          failed += 1;
+        }
+      }
+      for (let offset = 0; offset < parked.length; offset += 1) {
+        try {
+          await callBridge('bookmarks', 'move', parked[offset], targetParentId, insertIndex + offset);
+          moved += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    }
+    state.bookmarkManager.selectedIds = [];
+    state.bookmarkManager.draggingIds = [];
+    setBookmarkDragLayer(false);
+    clearBookmarkDropIndicators();
+    clearBookmarkDropTargets();
+    await refreshBookmarks({ silent: true });
+    refreshOpenBookmarkOverflowPopover();
+    if (!failed) showToast(`已移动 ${moved} 项`);
+    else if (!moved) showToast('移动失败', 'error');
+    else showToast(`已移动 ${moved} 项，${failed} 项失败`, 'error');
+  }
+
+  async function moveBookmarksToFolder(ids, parentId) {
+    const targetId = String(parentId);
+    const moving = topLevelBookmarkSelection(ids).filter((id) => !sameId(id, targetId));
+    if (!moving.length) return;
+    if (!requireBridgeMethod('bookmarks', 'move')) return;
+    showToast('正在移动书签…');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let moved = 0;
+    let failed = 0;
+    for (const id of moving) {
+      try {
+        await callBridge('bookmarks', 'move', id, targetId);
+        moved += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    state.bookmarkManager.selectedIds = [];
+    state.bookmarkManager.draggingIds = [];
+    setBookmarkDragLayer(false);
+    clearBookmarkDropIndicators();
+    await refreshBookmarks({ silent: true });
+    refreshOpenBookmarkOverflowPopover();
+    if (!failed) showToast(`已移动 ${moved} 项`);
+    else if (!moved) showToast('移动失败', 'error');
+    else showToast(`已移动 ${moved} 项，${failed} 项失败`, 'error');
+  }
+
+  function openMoveBookmarksDialog() {
+    const ids = (state.bookmarkManager.selectedIds || []).map(String);
+    if (!ids.length) return;
+    if (!requireBridgeMethod('bookmarks', 'move')) return;
+    const tree = state.bookmarks;
+    if (!tree) return;
+    const folders = walkFolders(tree);
+    let select = null;
+    openFormModal({
+      title: `移动 ${ids.length} 项`,
+      submitLabel: '移动',
+      build(body) {
+        select = el('select', { class: 'select' });
+        populateFolderSelect(select, folders, ensureSelectedFolder()?.id ?? tree.id);
+        body.append(formField('目标文件夹', select));
+      },
+      async onSubmit() {
+        await moveBookmarksToFolder(ids, select.value);
+      },
+    });
+  }
+
+  function confirmDeleteSelectedBookmarks() {
+    const ids = topLevelBookmarkSelection(state.bookmarkManager.selectedIds || []);
+    if (!ids.length) return;
+    if (!requireBridgeMethod('bookmarks', 'remove')) return;
+    confirmAction({
+      title: '删除书签',
+      message: `确认删除选中的 ${ids.length} 项？`,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        let removed = 0;
+        for (const id of ids) {
+          try {
+            await callBridge('bookmarks', 'remove', id);
+            removed += 1;
+          } catch {
+            // A selected folder removal can already take a selected child with it.
+          }
+        }
+        state.bookmarkManager.selectedIds = [];
+        showToast(`已删除 ${removed} 项`);
+        await refreshBookmarks({ silent: true });
+      },
+    });
+  }
+
+  function buildBookmarkRow(node, isFolder, parentFolderId) {
+    const id = String(node.id);
+    const selected = bookmarkSelected(id);
+    const title = nodeTitle(node, isFolder ? '未命名文件夹' : node.url);
+    const row = el('div', {
+      class: `list-row${selected ? ' is-selected' : ''}${isFolder ? ' is-folder-row' : ''}`,
+      dataset: { bookmarkId: id },
+      draggable: true,
+    });
+    const checkbox = el('input', {
+      type: 'checkbox',
+      class: 'row-select',
+      checked: selected,
+      attrs: { 'aria-label': `选择 ${title}` },
+    });
+    checkbox.addEventListener('click', (event) => event.stopPropagation());
+    checkbox.addEventListener('change', () => {
+      toggleBookmarkSelection(id, checkbox.checked);
+      renderInternalPanel();
+    });
     const mainBtn = el('button', { type: 'button', class: 'row-main' });
     mainBtn.append(
-      el('span', { class: 'icon' }, makeIcon(isFolder ? 'folder' : 'bookmark', 14)),
+      isFolder ? el('span', { class: 'icon' }, makeIcon('folder', 14)) : bookmarkFavicon(node.url, 14),
       el(
         'span',
         { class: 'row-text' },
@@ -2027,16 +2983,60 @@
       ),
     );
     if (isFolder) {
-      mainBtn.addEventListener('click', () => {
+      mainBtn.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          toggleBookmarkSelection(id);
+          renderInternalPanel();
+          return;
+        }
         state.bookmarkManager.selectedFolderId = node.id;
         renderInternalPanel();
       });
     } else {
-      mainBtn.addEventListener('click', () => {
+      mainBtn.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          toggleBookmarkSelection(id);
+          renderInternalPanel();
+          return;
+        }
         closeOverlayPanel();
         void runSafe(() => navigateActive(node.url.trim()), '导航失败');
       });
+      mainBtn.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        openBookmarkInNewTab(node.url.trim());
+      });
     }
+    const folderId =
+      parentFolderId === undefined || parentFolderId === null
+        ? state.bookmarks
+          ? String(state.bookmarks.id)
+          : 'root'
+        : String(parentFolderId);
+    bindBookmarkPositionDrop(row, folderId, id);
+    row.addEventListener('dragstart', (event) => {
+      const ids = selected ? (state.bookmarkManager.selectedIds || []).map(String) : [id];
+      const unique = [...new Set(ids.length ? ids : [id])];
+      state.bookmarkManager.draggingIds = unique;
+      row.classList.add('is-dragging');
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('application/x-zcode-bookmarks', JSON.stringify(unique));
+          event.dataTransfer.setData('text/plain', unique.join('\n'));
+        } catch {
+          // Drag data is optional; in-memory draggingIds still drives drops.
+        }
+      }
+    });
+    row.addEventListener('dragend', () => {
+      state.bookmarkManager.draggingIds = [];
+      row.classList.remove('is-dragging');
+      clearBookmarkDropTargets();
+      clearBookmarkDropIndicators();
+    });
     const actions = el('div', { class: 'row-actions' });
     if (!isFolder) {
       actions.append(
@@ -2059,7 +3059,7 @@
       }),
       buttonNode('删除', { kind: 'btn-sm btn-danger', onClick: () => confirmDeleteBookmark(node, isFolder) }),
     );
-    row.append(mainBtn, actions);
+    row.append(checkbox, mainBtn, actions);
     return row;
   }
 
@@ -2272,6 +3272,8 @@
   async function importBookmarksFromFirefox() {
     if (!requireBridgeMethod('bookmarks', 'importFirefoxProfile')) return;
     try {
+      showToast('正在从 Firefox 导入书签…');
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const result = await callBridge('bookmarks', 'importFirefoxProfile');
       if (result && typeof result === 'object' && result.ok === false) {
         throw new Error(errorText(result.error || '导入失败'));
@@ -3136,9 +4138,270 @@
   // 设置 / 关于
   // ---------------------------------------------------------------------------
 
+  async function loadCookieStatus() {
+    if (!state.connected) return;
+    const cookies = state.cookies;
+    cookies.loading = true;
+    cookies.error = '';
+    if (state.panelMode === 'about') renderInternalPanel();
+    try {
+      if (!hasBridgeMethod('cookies', 'status')) throw new Error('当前主进程未提供登录状态接口');
+      const statusResult = await callBridge('cookies', 'status');
+      let backupsResult = null;
+      if (hasBridgeMethod('cookies', 'listBackups')) {
+        try {
+          backupsResult = await callBridge('cookies', 'listBackups');
+        } catch {
+          backupsResult = null;
+        }
+      }
+      const status = statusResult && typeof statusResult === 'object' ? statusResult : {};
+      cookies.total = typeof status.total === 'number' ? status.total : 0;
+      cookies.sites = Array.isArray(status.sites) ? status.sites : [];
+      cookies.backups = backupsResult && Array.isArray(backupsResult.backups) ? backupsResult.backups : [];
+      cookies.loaded = true;
+    } catch (error) {
+      cookies.error = errorText(error);
+      cookies.loaded = true;
+    } finally {
+      cookies.loading = false;
+      if (state.panelMode === 'about') renderInternalPanel();
+    }
+  }
+
+  function cookieApplyHint(applied) {
+    if (!applied || typeof applied !== 'object') return '';
+    if (applied.reloaded === true) return '，已通知 ZCode 刷新登录状态';
+    if (typeof applied.message === 'string' && applied.message.trim()) return `，${applied.message.trim()}`;
+    return '';
+  }
+
+  async function importCookiesFromFirefox() {
+    if (!requireBridgeMethod('cookies', 'importFirefox')) return;
+    showToast('正在从 Firefox 导入登录状态…');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+      const result = await callBridge('cookies', 'importFirefox');
+      const imported = result && typeof result.imported === 'number' ? result.imported : 0;
+      const failed = result && typeof result.failed === 'number' ? result.failed : 0;
+      const appliedHint = cookieApplyHint(result && result.applied);
+      showToast(
+        `已导入 ${imported} 条登录凭据${failed ? `，${failed} 条失败` : ''}${appliedHint}；刷新页面即可使用`,
+      );
+      await loadCookieStatus();
+    } catch (error) {
+      showToast(`导入 Firefox 登录状态失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  function confirmRemoveCookieSite(domain, count) {
+    if (!requireBridgeMethod('cookies', 'removeSite')) return;
+    confirmAction({
+      title: '退出站点登录',
+      message: `确认移除「${domain}」的 ${count} 条登录凭据？`,
+      confirmLabel: '移除',
+      onConfirm: async () => {
+        const result = await callBridge('cookies', 'removeSite', domain);
+        const removed = result && typeof result.removed === 'number' ? result.removed : 0;
+        showToast(`已移除 ${removed} 条凭据${cookieApplyHint(result && result.applied)}`);
+        await loadCookieStatus();
+      },
+    });
+  }
+
+  function confirmClearCookies() {
+    if (!requireBridgeMethod('cookies', 'clearAll')) return;
+    confirmAction({
+      title: '清空全部登录状态',
+      message: '确认清空共享浏览器分区中的全部 Cookie？手工登录的站点也会退出，清空前会自动备份。',
+      confirmLabel: '清空',
+      onConfirm: async () => {
+        const result = await callBridge('cookies', 'clearAll');
+        showToast(`已清空登录状态${cookieApplyHint(result && result.applied)}`);
+        await loadCookieStatus();
+      },
+    });
+  }
+
+  async function backupCookiesNow() {
+    if (!requireBridgeMethod('cookies', 'backup')) return;
+    const result = await callBridge('cookies', 'backup', '手动备份');
+    const count = result && typeof result.count === 'number' ? result.count : 0;
+    showToast(`已备份 ${count} 条登录凭据`);
+    await loadCookieStatus();
+  }
+
+  function confirmRestoreCookieBackup(path, name) {
+    if (!requireBridgeMethod('cookies', 'restoreBackup')) return;
+    confirmAction({
+      title: '恢复登录状态备份',
+      message: `确认恢复到备份「${name || path}」？当前状态会先自动备份。`,
+      confirmLabel: '恢复',
+      onConfirm: async () => {
+        const result = await callBridge('cookies', 'restoreBackup', path);
+        const restored = result && typeof result.restored === 'number' ? result.restored : 0;
+        showToast(`已恢复 ${restored} 条凭据${cookieApplyHint(result && result.applied)}`);
+        await loadCookieStatus();
+      },
+    });
+  }
+
+  function confirmDeleteCookieBackup(path, name) {
+    if (!requireBridgeMethod('cookies', 'deleteBackup')) return;
+    confirmAction({
+      title: '删除登录状态备份',
+      message: `确认删除备份「${name || path}」？删除后无法恢复。`,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        await callBridge('cookies', 'deleteBackup', path);
+        showToast('已删除备份');
+        await loadCookieStatus();
+      },
+    });
+  }
+
+  function confirmUndoCookieBackup() {
+    if (!requireBridgeMethod('cookies', 'undo')) return;
+    confirmAction({
+      title: '回滚最近登录状态备份',
+      message: '确认将共享浏览器分区恢复为最近一份登录状态备份？当前状态会先自动备份。',
+      confirmLabel: '回滚',
+      onConfirm: async () => {
+        const result = await callBridge('cookies', 'undo');
+        const restored = result && typeof result.restored === 'number' ? result.restored : 0;
+        showToast(`已回滚 ${restored} 条凭据${cookieApplyHint(result && result.applied)}`);
+        await loadCookieStatus();
+      },
+    });
+  }
+
+  async function exportCookiesNetscape() {
+    if (!requireBridgeMethod('cookies', 'exportNetscape')) return;
+    const text = await callBridge('cookies', 'exportNetscape');
+    if (typeof text !== 'string' || !text) throw new Error('导出内容为空');
+    if (downloadText('cookies.txt', text, 'text/plain;charset=utf-8')) {
+      showToast('已导出 cookies.txt');
+    } else {
+      openTextExportModal(
+        '导出登录状态（Netscape Cookie）',
+        text,
+        'cookies.txt',
+        'text/plain;charset=utf-8',
+        '文件包含可直接登录的 Cookie，请仅保存在本机，不要分享或上传。',
+      );
+    }
+  }
+
+  function buildCookieCard() {
+    const cookies = state.cookies;
+    const card = el('section', { class: 'card about-card cookie-card', dataset: { cookieCard: '1' } });
+    card.append(el('h2', { text: '登录状态' }));
+    const summary = `共享分区 ${STORAGE_PARTITION} · 共 ${cookies.total} 条凭据 · ${cookies.sites.length} 个站点${
+      cookies.backups.length ? ` · 备份 ${cookies.backups.length} 份` : ''
+    }`;
+    card.append(el('p', { class: 'cookie-summary', text: summary }));
+    const actions = el('div', { class: 'cookie-actions' });
+    actions.append(
+      buttonNode('从 Firefox 导入登录状态', {
+        kind: 'btn-primary cookie-action',
+        dataset: { testid: 'cookies-import-firefox' },
+        onClick: () => importCookiesFromFirefox(),
+      }),
+      buttonNode('刷新', { kind: 'cookie-action', onClick: () => loadCookieStatus() }),
+      buttonNode('导出', { kind: 'cookie-action', onClick: () => exportCookiesNetscape() }),
+      buttonNode('备份', { kind: 'cookie-action', onClick: () => backupCookiesNow() }),
+      buttonNode('回滚最近备份', {
+        kind: 'btn-danger cookie-action',
+        onClick: () => confirmUndoCookieBackup(),
+      }),
+      buttonNode('清空全部登录', { kind: 'btn-danger cookie-action', onClick: () => confirmClearCookies() }),
+    );
+    card.append(actions);
+    if (cookies.error) card.append(buildInlineError(cookies.error, () => void loadCookieStatus()));
+    if (cookies.loading && !cookies.loaded) {
+      card.append(el('p', { class: 'form-hint', text: '正在读取登录状态…' }));
+      return card;
+    }
+    const formatBackupName = (name) => {
+      const match = /^(\d{4})(\d{2})(\d{2})[-T](\d{2})(\d{2})(?:\d{2})?-(.*)$/.exec(name);
+      if (!match) return name;
+      const label = match[6] || '';
+      const time = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
+      return label ? `${time} · ${label}` : time;
+    };
+    if (cookies.backups.length) {
+      const backupSection = el('div', { class: 'cookie-section' });
+      backupSection.append(
+        el('h3', { class: 'cookie-section-title', text: `备份（${cookies.backups.length}）` }),
+      );
+      const backupList = el('div', { class: 'cookie-backup-list', dataset: { cookieBackups: '1' } });
+      for (const rawBackup of cookies.backups.slice(0, 20)) {
+        const backup = rawBackup && typeof rawBackup === 'object' ? rawBackup : {};
+        const backupPath = typeof backup.path === 'string' ? backup.path : '';
+        const backupName =
+          typeof backup.name === 'string' && backup.name
+            ? backup.name
+            : typeof backup.label === 'string'
+              ? backup.label
+              : backupPath;
+        const count = typeof backup.count === 'number' ? backup.count : 0;
+        if (!backupPath) continue;
+        const row = el('div', { class: 'cookie-backup-row', dataset: { cookieBackup: backupName } });
+        row.append(
+          el('span', {
+            class: 'cookie-backup-name',
+            text: formatBackupName(backupName),
+            title: backupName,
+          }),
+          el('span', { class: 'cookie-count', text: `${count} 条` }),
+          buttonNode('恢复', {
+            kind: 'cookie-row-btn',
+            onClick: () => confirmRestoreCookieBackup(backupPath, backupName),
+          }),
+          buttonNode('删除', {
+            kind: 'cookie-row-btn btn-danger',
+            onClick: () => confirmDeleteCookieBackup(backupPath, backupName),
+          }),
+        );
+        backupList.append(row);
+      }
+      if (backupList.childNodes.length) {
+        backupSection.append(backupList);
+        card.append(backupSection);
+      }
+    }
+    const siteSection = el('div', { class: 'cookie-section' });
+    siteSection.append(el('h3', { class: 'cookie-section-title', text: `站点（${cookies.sites.length}）` }));
+    if (!cookies.sites.length) {
+      siteSection.append(el('p', { class: 'form-hint', text: '当前共享分区没有登录凭据' }));
+      card.append(siteSection);
+      return card;
+    }
+    const list = el('div', { class: 'cookie-site-list' });
+    for (const rawSite of cookies.sites) {
+      const site = rawSite && typeof rawSite === 'object' ? rawSite : {};
+      const domain = typeof site.domain === 'string' ? site.domain : '';
+      const count = typeof site.count === 'number' ? site.count : 0;
+      if (!domain) continue;
+      const row = el('div', { class: 'cookie-site-row', dataset: { siteDomain: domain } });
+      row.append(
+        el('span', { class: 'cookie-site-name', text: domain, title: domain }),
+        el('span', { class: 'cookie-count', text: `${count} 条` }),
+        buttonNode('退出', {
+          kind: 'cookie-row-btn btn-danger',
+          onClick: () => confirmRemoveCookieSite(domain, count),
+        }),
+      );
+      list.append(row);
+    }
+    siteSection.append(list);
+    card.append(siteSection);
+    return card;
+  }
+
   function buildAboutPanel() {
     const root = pageRoot('about');
-    root.append(pageHeader('设置与关于', '独立浏览器窗口的本地信息与快捷键'));
+    root.append(pageHeader('设置与关于', 'ZCode Browser 的本地信息与快捷键'));
     const grid = el('div', { class: 'about-grid' });
     const bookmarkCount = state.bookmarks ? collectBookmarks(state.bookmarks).length : 0;
     const userCount = state.tabs.filter((tab) => tab.owner !== 'session').length;
@@ -3159,7 +4422,7 @@
       info,
       el('p', {
         class: 'form-hint',
-        text: '本界面与 ZCode 侧栏浏览器共用同一用户级实例；会话标签仅可从会话面板查看与激活，不提供关闭操作。',
+        text: 'ZCode Browser 与 ZCode 侧栏浏览器共用同一用户级实例；会话标签堆叠在标签栏最左侧，悬停展开后选择，不提供关闭操作。',
       }),
     );
     const shortcutCard = el('section', { class: 'card about-card' });
@@ -3176,7 +4439,7 @@
     for (const [key, desc] of shortcuts) list.append(el('dt', { text: key }), el('dd', { text: desc }));
     shortcutCard.append(list);
     grid.append(infoCard, shortcutCard);
-    root.append(grid);
+    root.append(buildCookieCard(), grid);
     return root;
   }
 
@@ -3512,8 +4775,8 @@
         closeBookmarkPopover();
         return;
       }
-      if (state.sessionsOpen) {
-        closeDrawer();
+      if (els.sessionStack && els.sessionStack.contains(document.activeElement)) {
+        closeSessionStack();
         return;
       }
       if (state.overlayPanel) {
@@ -3540,20 +4803,26 @@
     const signal = controller.signal;
 
     window.addEventListener('keydown', onGlobalKeyDown, { signal });
+    if (els.userTabs) {
+      els.userTabs.addEventListener('scroll', updateTabOverflowFade, { signal });
+    }
+    window.addEventListener(
+      'resize',
+      () => {
+        updateTabOverflowFade();
+        updateBookmarksOverflow();
+      },
+      { signal },
+    );
 
     els.newTabBtn.addEventListener('click', () => void runSafe(() => createTab(), '新建标签页失败'), {
       signal,
     });
-    els.sessionToggle.addEventListener(
-      'click',
-      (event) => {
-        event.stopPropagation();
-        toggleSessionDrawer();
-      },
-      { signal },
-    );
-    els.drawerCloseBtn.addEventListener('click', () => closeDrawer(), { signal });
-    els.drawerBackdrop.addEventListener('click', () => closeDrawer(), { signal });
+    if (els.sessionStack) {
+      const clearDismissed = () => els.sessionStack.classList.remove('is-dismissed');
+      els.sessionStack.addEventListener('mouseenter', clearDismissed, { signal });
+      els.sessionStack.addEventListener('mouseleave', clearDismissed, { signal });
+    }
 
     els.backBtn.addEventListener('click', () => void runSafe(goBack, '后退失败'), { signal });
     els.forwardBtn.addEventListener('click', () => void runSafe(goForward, '前进失败'), { signal });
@@ -3635,11 +4904,21 @@
       'click',
       (event) => {
         const target = event.target;
-        const item = target && typeof target.closest === 'function' ? target.closest('[data-panel]') : null;
-        if (item) {
-          const panel = item.getAttribute('data-panel');
-          if (panel) openInternalPanel(panel);
+        const item =
+          target && typeof target.closest === 'function'
+            ? target.closest('[data-panel], [data-capability-action]')
+            : null;
+        if (!item) return;
+        const capabilityAction = item.getAttribute('data-capability-action');
+        if (capabilityAction) {
+          const capabilityId = item.getAttribute('data-capability-id') || '';
+          const label = item.textContent || '';
+          closeMenuPopover();
+          void executeCapabilityAction(capabilityId, capabilityAction, label);
+          return;
         }
+        const panel = item.getAttribute('data-panel');
+        if (panel) void openInternalPanel(panel);
       },
       { signal },
     );
@@ -3650,6 +4929,10 @@
       },
       { signal },
     );
+    if (els.popoverDismiss) {
+      els.popoverDismiss.addEventListener('click', () => closePopovers(), { signal });
+    }
+    window.addEventListener('blur', () => closePopovers(), { signal });
     document.addEventListener('click', onDocumentClick, { signal });
     els.bookmarkImportFile.addEventListener(
       'change',
@@ -3658,6 +4941,37 @@
       },
       { signal },
     );
+    if (els.bookmarksBar) {
+      els.bookmarksBar.addEventListener(
+        'dragover',
+        (event) => {
+          if (!state.bookmarkManager.draggingIds.length) return;
+          const target = event.target;
+          if (target && typeof target.closest === 'function' && target.closest('.bookmark-bar-item')) return;
+          event.preventDefault();
+        },
+        { signal },
+      );
+      els.bookmarksBar.addEventListener(
+        'drop',
+        (event) => {
+          const target = event.target;
+          if (target && typeof target.closest === 'function' && target.closest('.bookmark-bar-item')) return;
+          const ids = bookmarkDragIds(event);
+          clearBookmarkDropIndicators();
+          clearBookmarkDropTargets();
+          state.bookmarkManager.draggingIds = [];
+          if (!ids.length) return;
+          const root = state.bookmarks;
+          if (!root) return;
+          event.preventDefault();
+          const children = Array.isArray(root.children) ? root.children : [];
+          const lastId = children.length ? String(children[children.length - 1].id) : '';
+          void runSafe(() => moveBookmarksToPosition(ids, String(root.id), 'after', lastId), '移动书签失败');
+        },
+        { signal },
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3670,11 +4984,6 @@
     renderTabStrip();
     renderToolbar();
     renderBookmarksBar();
-    renderSessionDrawer();
-    if (els.sessionDrawer) {
-      els.sessionDrawer.hidden = !state.sessionsOpen;
-      els.drawerBackdrop.hidden = !state.sessionsOpen;
-    }
   }
 
   function refreshUi() {
@@ -3753,7 +5062,11 @@
         // Subscription is optional; fall back to explicit refreshes.
       }
     }
-    await Promise.allSettled([loadInitialTabs(), refreshBookmarks({ silent: true, skipRender: true })]);
+    await Promise.allSettled([
+      loadInitialTabs(),
+      refreshBookmarks({ silent: true, skipRender: true }),
+      loadCapabilities(),
+    ]);
     refreshUi();
   }
 

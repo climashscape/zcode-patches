@@ -62,6 +62,19 @@ export interface FirefoxLoginRecord extends FirefoxPasswordRecord {
 
 export type FirefoxLoginsReadResult = { ok: true; records: FirefoxLoginRecord[] } | FirefoxReadFailure;
 
+export interface FirefoxCookieRecord {
+  host: string;
+  name: string;
+  value: string;
+  path: string;
+  expirationDate?: number;
+  isSecure: boolean;
+  isHttpOnly: boolean;
+  sameSite: 'no_restriction' | 'lax' | 'strict' | 'unspecified';
+}
+
+export type FirefoxCookiesReadResult = { ok: true; records: FirefoxCookieRecord[] } | FirefoxReadFailure;
+
 export const FIREFOX_HISTORY_SCRIPT = String.raw`
 import json
 import os
@@ -314,7 +327,95 @@ def fail(code):
     emit({"ok": False, "error": code})
 
 
+def bundled_nss_dirs():
+    override = os.environ.get("FIREFOX_NSS_DIR", "").strip()
+    dirs = [override] if override else []
+    home = os.path.expanduser("~")
+    dirs.extend(
+        [
+            "/usr/lib/firefox",
+            "/usr/lib64/firefox",
+            "/usr/lib/firefox-esr",
+            "/usr/lib64/firefox-esr",
+            "/opt/firefox",
+            "/snap/firefox/current/usr/lib/firefox",
+            os.path.join(home, "snap", "firefox", "current", "usr", "lib", "firefox"),
+            "/var/lib/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox",
+            os.path.join(
+                home,
+                ".local",
+                "share",
+                "flatpak",
+                "app",
+                "org.mozilla.firefox",
+                "current",
+                "active",
+                "files",
+                "lib",
+                "firefox",
+            ),
+            "/Applications/Firefox.app/Contents/MacOS",
+        ]
+    )
+    launcher = shutil.which("firefox")
+    if launcher:
+        dirs.append(os.path.dirname(os.path.realpath(launcher)))
+        try:
+            with open(launcher, "r", encoding="utf-8", errors="ignore") as handle:
+                text = handle.read(4096)
+            for token in text.replace('"', " ").replace("'", " ").split():
+                if "/" in token:
+                    parent = os.path.dirname(token)
+                    if parent:
+                        dirs.append(parent)
+        except OSError:
+            pass
+    return dirs
+
+
+def load_bundled_nss():
+    mode = getattr(ctypes, "RTLD_GLOBAL", 0)
+    seen = set()
+    for raw in bundled_nss_dirs():
+        if not raw:
+            continue
+        directory = os.path.realpath(os.path.expanduser(raw))
+        if directory in seen:
+            continue
+        seen.add(directory)
+        lib_name = None
+        for name in ("libnss3.so", "libnss3.dylib", "nss3.dll"):
+            if os.path.isfile(os.path.join(directory, name)):
+                lib_name = name
+                break
+        if lib_name is None:
+            continue
+        try:
+            for dep in (
+                "libmozsqlite3.so",
+                "libnspr4.so",
+                "libplc4.so",
+                "libplds4.so",
+                "libnssutil3.so",
+                "libfreeblpriv3.so",
+                "libsoftokn3.so",
+            ):
+                dep_path = os.path.join(directory, dep)
+                if os.path.isfile(dep_path):
+                    try:
+                        ctypes.CDLL(dep_path, mode=mode)
+                    except OSError:
+                        pass
+            return ctypes.CDLL(os.path.join(directory, lib_name), mode=mode)
+        except OSError:
+            continue
+    return None
+
+
 def load_nss():
+    lib = load_bundled_nss()
+    if lib is not None:
+        return lib
     candidates = []
     try:
         found = ctypes.util.find_library("nss3")
@@ -350,10 +451,6 @@ def configure_nss(lib):
         ctypes.c_void_p,
     ]
     lib.PK11SDR_Decrypt.restype = ctypes.c_int
-    free_item = getattr(lib, "SECITEM_FreeItem", None)
-    if free_item is not None:
-        free_item.argtypes = [ctypes.POINTER(SECItem), ctypes.c_int]
-        free_item.restype = ctypes.c_int
 
 
 def decrypt_value(lib, raw):
@@ -377,22 +474,14 @@ def decrypt_value(lib, raw):
     target.data = ctypes.POINTER(ctypes.c_ubyte)()
     target.len = 0
     status = lib.PK11SDR_Decrypt(ctypes.byref(source), ctypes.byref(target), None)
-    plain = None
-    if status == 0:
-        try:
-            if target.len == 0:
-                plain = ""
-            else:
-                plain = ctypes.string_at(target.data, target.len).decode("utf-8", "replace")
-        except Exception:
-            plain = None
-    free_item = getattr(lib, "SECITEM_FreeItem", None)
-    if free_item is not None and target.data:
-        try:
-            free_item(ctypes.byref(target), 1)
-        except Exception:
-            pass
-    return plain
+    if status != 0:
+        return None
+    try:
+        if target.len == 0:
+            return ""
+        return ctypes.string_at(target.data, target.len).decode("utf-8", "replace")
+    except Exception:
+        return None
 
 
 def main():
@@ -459,12 +548,18 @@ def main():
                 if not isinstance(hostname, str) or not hostname.strip():
                     continue
                 encrypted = entry.get("encrypted")
-                if not isinstance(encrypted, dict):
+                if isinstance(encrypted, dict):
+                    raw_username = encrypted.get("username")
+                    raw_password = encrypted.get("password")
+                else:
+                    raw_username = entry.get("encryptedUsername")
+                    raw_password = entry.get("encryptedPassword")
+                if not isinstance(raw_username, str) or not isinstance(raw_password, str):
                     continue
-                username = decrypt_value(lib, encrypted.get("username"))
+                username = decrypt_value(lib, raw_username)
                 if username is None:
                     continue
-                password = decrypt_value(lib, encrypted.get("password"))
+                password = decrypt_value(lib, raw_password)
                 if password is None:
                     continue
                 form_submit_url = entry.get("formSubmitURL")
@@ -497,6 +592,91 @@ def main():
         emit({"ok": False, "error": error})
     else:
         emit({"ok": True, "records": records})
+
+
+main()
+`;
+
+export const FIREFOX_COOKIES_SCRIPT = String.raw`
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+    sys.stdout.flush()
+
+
+def snapshot_cookies(profile_dir, work_dir):
+    source = os.path.join(profile_dir, "cookies.sqlite")
+    if not os.path.isfile(source):
+        return None, "missing-cookies-db"
+    target = os.path.join(work_dir, "cookies.sqlite")
+    try:
+        shutil.copyfile(source, target)
+        for suffix in ("-wal", "-shm"):
+            extra = source + suffix
+            if os.path.isfile(extra):
+                shutil.copyfile(extra, target + suffix)
+    except OSError:
+        return None, "cookies-copy-failed"
+    return target, None
+
+
+def main():
+    if len(sys.argv) < 2 or not sys.argv[1].strip():
+        emit({"ok": False, "error": "missing-profile-dir"})
+        return
+    profile_dir = sys.argv[1]
+    records = []
+    error = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="zcode-firefox-cookies-") as work_dir:
+            db_path, snapshot_error = snapshot_cookies(profile_dir, work_dir)
+            if snapshot_error is not None:
+                error = snapshot_error
+            else:
+                connection = None
+                try:
+                    connection = sqlite3.connect(db_path)
+                    cursor = connection.execute(
+                        "SELECT host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes "
+                        "FROM moz_cookies"
+                    )
+                    for host, name, value, path, expiry, is_secure, is_http_only, same_site, origin_attrs in cursor:
+                        if not isinstance(host, str) or not host.strip():
+                            continue
+                        if not isinstance(name, str) or not name:
+                            continue
+                        if origin_attrs is not None and str(origin_attrs).strip():
+                            continue
+                        records.append(
+                            {
+                                "host": host.strip(),
+                                "name": name,
+                                "value": value if isinstance(value, str) else "",
+                                "path": path if isinstance(path, str) and path else "/",
+                                "expiry": expiry if isinstance(expiry, (int, float)) else 0,
+                                "isSecure": bool(is_secure),
+                                "isHttpOnly": bool(is_http_only),
+                                "sameSite": same_site if isinstance(same_site, int) else 256,
+                            }
+                        )
+                except sqlite3.Error as exc:
+                    error = "sqlite-error: %s" % exc
+                finally:
+                    if connection is not None:
+                        connection.close()
+    except OSError as exc:
+        error = "io-error: %s" % exc
+    if error is not None:
+        emit({"ok": False, "error": error})
+        return
+    emit({"ok": True, "records": records})
 
 
 main()
@@ -699,9 +879,17 @@ export function findFirefoxProfiles(options: FindFirefoxProfilesOptions): Firefo
     seenRoots.add(normalized);
     roots.push(normalized);
   };
+  const xdgConfigRaw = env.XDG_CONFIG_HOME?.trim() ?? '';
+  const xdgConfigHome =
+    xdgConfigRaw && isSafeAbsolutePath(xdgConfigRaw)
+      ? normalizePath(xdgConfigRaw)
+      : normalizePath(path.join(normalizedHome, '.config'));
+  addRoot(path.join(xdgConfigHome, 'mozilla', 'firefox'));
   addRoot(path.join(normalizedHome, '.mozilla', 'firefox'));
   addRoot(path.join(normalizedHome, 'snap', 'firefox', 'common', '.mozilla', 'firefox'));
+  addRoot(path.join(normalizedHome, 'snap', 'firefox', 'common', '.config', 'mozilla', 'firefox'));
   addRoot(path.join(normalizedHome, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'));
+  addRoot(path.join(normalizedHome, '.var', 'app', 'org.mozilla.firefox', 'config', 'mozilla', 'firefox'));
 
   const profiles: FirefoxProfile[] = [];
   const seenProfilePaths = new Set<string>();
@@ -815,6 +1003,53 @@ function runPythonScript(
     return { ok: false, error: `${label}: runner produced an invalid response` };
   }
   return { ok: true, payload: parsed };
+}
+
+export function readFirefoxCookies(profileDir: string, runner: FirefoxRunner): FirefoxCookiesReadResult {
+  const response = runPythonScript('firefox-cookies', FIREFOX_COOKIES_SCRIPT, profileDir, runner);
+  if (!response.ok) return response;
+  const rawRecords = response.payload.records;
+  if (!Array.isArray(rawRecords)) {
+    return { ok: false, error: 'firefox-cookies: records must be an array' };
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const records: FirefoxCookieRecord[] = [];
+  for (const entry of rawRecords) {
+    if (!isRecord(entry)) continue;
+    const host = typeof entry.host === 'string' ? entry.host.trim() : '';
+    const name = typeof entry.name === 'string' ? entry.name : '';
+    if (!host || !name) continue;
+    const rawExpiry =
+      typeof entry.expiry === 'number' && Number.isFinite(entry.expiry) && entry.expiry > 0
+        ? entry.expiry
+        : 0;
+    const expirationDate = rawExpiry > 0 ? Math.floor(rawExpiry >= 1e11 ? rawExpiry / 1000 : rawExpiry) : 0;
+    if (expirationDate > 0 && expirationDate <= nowSeconds) continue;
+    const isSecure = entry.isSecure === true;
+    const sameSiteRaw = typeof entry.sameSite === 'number' ? entry.sameSite : 256;
+    const sameSite: FirefoxCookieRecord['sameSite'] =
+      sameSiteRaw === 0
+        ? isSecure
+          ? 'no_restriction'
+          : 'unspecified'
+        : sameSiteRaw === 1
+          ? 'lax'
+          : sameSiteRaw === 2
+            ? 'strict'
+            : 'unspecified';
+    const record: FirefoxCookieRecord = {
+      host,
+      name,
+      value: typeof entry.value === 'string' ? entry.value : '',
+      path: typeof entry.path === 'string' && entry.path.startsWith('/') ? entry.path : '/',
+      isSecure,
+      isHttpOnly: entry.isHttpOnly === true,
+      sameSite,
+    };
+    if (expirationDate > 0) record.expirationDate = expirationDate;
+    records.push(record);
+  }
+  return { ok: true, records };
 }
 
 export function readFirefoxHistory(

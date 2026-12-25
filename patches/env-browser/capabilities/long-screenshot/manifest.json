@@ -1,0 +1,16 @@
+{
+  "id": "long-screenshot",
+  "version": "1.0.1",
+  "name": "导出页面长截图",
+  "description": "把当前页面完整截图为 PNG，支持滚动页面与超过视口的长页面。",
+  "app": "browser",
+  "permissions": ["page-capture", "downloads"],
+  "actions": [
+    {
+      "id": "capture",
+      "label": "导出页面长截图",
+      "description": "将当前页面导出为完整长截图 PNG",
+      "js": "action.js"
+    }
+  ]
+}
