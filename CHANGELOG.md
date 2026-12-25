@@ -6,6 +6,7 @@
 
 - New experimental `study-memory` unit: selected-text questions are saved to a user-owned Markdown ledger with source, heading, quote and line anchors; the same source selection or file read recalls earlier answers and study progress, follow-up questions continue in the same source, “continue last time” resumes the latest source in a fresh session, the preview pane lists old Q&A inline, and an optional Socratic state machine advances ask → attempt → close and resolves open questions when it closes.
 - New experimental `worktree-start-commit` unit: the new-worktree session start-ref picker lists recent commits of the source repository (short hash + subject) beside branches; selecting a commit creates the worktree detached at that commit.
+- New experimental `git-workbench` unit: the Review side pane gains Changes and History modes with per-file and bulk stage/unstage, confirmed discard for tracked files, commit details with file diffs, history search and branch filtering, create-branch-from-commit and copy SHA; the branch menu and Quick Pick open History directly, and unpatched remote Hosts fall back to metadata-only history.
 
 ### Fixed
 
