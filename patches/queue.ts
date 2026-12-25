@@ -7,6 +7,7 @@ import { diffWrap } from './diff-wrap/patch.js';
 import { fileNavCollapsed } from './file-nav-collapsed/patch.js';
 import { fileNavWorkbench } from './file-nav-workbench/patch.js';
 import { gitSessionScope } from './git-session-scope/patch.js';
+import { gitWorkbench } from './git-workbench/patch.js';
 import { iconFill } from './icon-fill/patch.js';
 import { idleParticles } from './idle-particles/patch.js';
 import { linksInApp } from './links-in-app/patch.js';
@@ -78,4 +79,5 @@ export const QUEUE: PatchUnit[] = [
   envKernel,
   envBrowser,
   envSession,
+  gitWorkbench,
 ];

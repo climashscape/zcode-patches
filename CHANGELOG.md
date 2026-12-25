@@ -9,6 +9,7 @@
 - New experimental `env-kernel` unit: a separate utility process owning the environment root under `~/.zcode/env` (or `ZCODE_DATA_DIR`), a private Unix socket and token, and the app-instance, document, capability, binding and audit core.
 - New experimental `env-browser` unit: a standalone browser window with tabs, bookmarks and history, an encrypted local password vault, Firefox bookmark/password/history import adapters and page capability management/injection; depends on `env-kernel`.
 - New experimental `env-session` CLI unit: registers the built-in `env_kernel` MCP stdio server per session, exposing environment kernel app, document, capability, binding and audit operations as `mcp__env_kernel__*` tools.
+- New experimental `git-workbench` unit: the Review side pane gains Changes and History modes with per-file and bulk stage/unstage, confirmed discard for tracked files, commit details with file diffs, history search and branch filtering, create-branch-from-commit and copy SHA; the branch menu and Quick Pick open History directly, and unpatched remote Hosts fall back to metadata-only history.
 
 ### Fixed
 
