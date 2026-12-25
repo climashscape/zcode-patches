@@ -8,9 +8,10 @@ const LABELS = [
   { zh: '新建任务宽度', en: 'New task: width' },
   { zh: '自动化距左', en: 'Automations: left' },
   { zh: '插件市场距左', en: 'Plugin store: left' },
+  { zh: '启动台距左', en: 'Launchpad: left' },
 ] as const;
 
-const MAXIMA = [96, 400, 200, 500, 600] as const;
+const MAXIMA = [96, 400, 200, 500, 600, 700] as const;
 
 /** One pixel setting per quick-action offset; the fallback is the shipped value. */
 export const SIDEBAR_SETTINGS: SettingDef[] = QUICK_ACTION_OFFSETS.map(({ key, fallback }, index) => ({

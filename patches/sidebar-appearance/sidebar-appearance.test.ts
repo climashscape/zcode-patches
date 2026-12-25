@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installRuntime, type RuntimeApi, type RuntimeState } from '../../src/payload-kit/flags.js';
 import { computeState, type JsonValue, type UnitCatalogEntry } from '../../src/payload-kit/settings.js';
-import { buildFixture, clientFixture, RENDERER_CSS, RENDERER_JS } from '../../test/helpers/client.js';
+import {
+  buildFixture,
+  clientFixture,
+  RENDERER_CSS,
+  RENDERER_JS,
+  withFile,
+} from '../../test/helpers/client.js';
 import { runtime } from '../runtime/patch.js';
 import offsetsPayload from './payload/offsets.js';
 import { QUICK_ACTION_OFFSETS } from './offsets.js';
@@ -11,6 +17,13 @@ import { sidebarAppearance } from './patch.js';
 
 const MARKER = 'zcode-patches:sidebar-appearance';
 const GUARD = 'html:not([data-zp-off~="sidebar-appearance"])';
+
+const WIDTH_GEOMETRY =
+  'var J7n=800,Y7n=4,X7n=264,I7=264,Z7n=.5,Q7n=`zcode:workspace-shell:sidebar-width-px`;\n';
+
+function fixture() {
+  return withFile(clientFixture(), RENDERER_JS, `const a=1;\n${WIDTH_GEOMETRY}export{a};\n`);
+}
 
 const CATALOG: UnitCatalogEntry[] = [runtime, sidebarAppearance].map((unit) => ({
   id: unit.id,
@@ -47,7 +60,11 @@ function page(): { variables(): Record<string, string> } {
 }
 
 async function build(): Promise<Map<string, string>> {
-  const result = await buildFixture([runtime, sidebarAppearance], { only: ['sidebar-appearance'] });
+  const result = await buildFixture(
+    [runtime, sidebarAppearance],
+    { only: ['sidebar-appearance'] },
+    fixture(),
+  );
   return result.files;
 }
 
@@ -65,6 +82,18 @@ describe('sidebar-appearance build', () => {
       ),
     );
     expect(files.get(RENDERER_JS)).toContain(`/*${MARKER}:begin*/`);
+    expect(sheet).toContain('[data-testid="env-apps-sidebar-open"]');
+    expect(sheet).toContain('var(--zp-sidebar-env-apps-left, 260px)');
+  });
+
+  it('widens the default and minimum sidebar only while both units are enabled', async () => {
+    const bundle = (await build()).get(RENDERER_JS)!;
+    const flag = 'globalThis.__zcodePatches?.flags?.["sidebar-appearance"]!==false';
+    const envBrowser =
+      '(globalThis.__zcodePatches?.flags?.[`env-browser`]===true||window.zcodePatches?.flags?.[`env-browser`]===true)';
+    expect(bundle).toContain('J7n=800,Y7n=4,');
+    expect(bundle.split(`=(${flag}&&${envBrowser}?300:264)`).length - 1).toBe(2);
+    expect(bundle).toContain('Q7n=`zcode:workspace-shell:sidebar-width-px`');
   });
 
   it('stops when the renderer stylesheet or bundle is missing', async () => {
@@ -131,6 +160,7 @@ describe('sidebar-appearance switch', () => {
       '--zp-sidebar-new-width': '64px',
       '--zp-sidebar-automations-left': '188px',
       '--zp-sidebar-plugins-left': '224px',
+      '--zp-sidebar-env-apps-left': '260px',
     });
     globalThis.__zcodePatches?.apply(state({ 'sidebar-appearance': false }, {}));
     expect(dom.variables()).toEqual({});
@@ -150,7 +180,7 @@ describe('sidebar-appearance switch', () => {
   it('falls back to the shipped offsets when no runtime object exists in the page', () => {
     const dom = page();
     offsetsPayload();
-    expect(Object.keys(dom.variables())).toHaveLength(5);
+    expect(Object.keys(dom.variables())).toHaveLength(6);
     expect(dom.variables()['--zp-sidebar-new-left']).toBe('120px');
   });
 
@@ -161,6 +191,7 @@ describe('sidebar-appearance switch', () => {
       ['sidebar-appearance.newWidth', 64],
       ['sidebar-appearance.automationsLeft', 188],
       ['sidebar-appearance.pluginsLeft', 224],
+      ['sidebar-appearance.envAppsLeft', 260],
     ]);
     // The stylesheet reads the same fallbacks, so a page without the payload keeps the shipped layout.
     const sheet = (await build()).get(RENDERER_CSS)!;

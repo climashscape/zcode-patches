@@ -58,6 +58,23 @@ html.platform-linux-desktop [data-testid="plugin-store-sidebar-open"] {
   justify-content: center !important;
 }
 
+html.platform-linux-desktop [data-testid="env-apps-sidebar-open"] {
+  position: fixed !important;
+  top: var(--zp-sidebar-top, 12px) !important;
+  left: var(--zp-sidebar-env-apps-left, 260px) !important;
+  z-index: 50 !important;
+  pointer-events: auto !important;
+  -webkit-app-region: no-drag !important;
+  width: 32px !important;
+  height: 32px !important;
+  font-size: 0 !important;
+  gap: 0 !important;
+  padding: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
 /* No divider above the task list. */
 html.platform-linux-desktop [data-testid="sidebar-task-list-region"] {
   border-top: 0 !important;

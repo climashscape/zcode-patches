@@ -18,7 +18,7 @@ real('sidebar-appearance on the installed client', () => {
     );
     const sheetPath = Object.keys(own).find((path) => path.endsWith('.css'))!;
     expect(own[sheetPath]).toBe(2);
-    expect(own[Object.keys(own).find((path) => path.endsWith('.js'))!]).toBe(2);
+    expect(own[Object.keys(own).find((path) => path.endsWith('.js'))!]).toBe(3);
     const sheet = build.entries.get(sheetPath)!;
     // Every selector this unit tests against still exists in the 4.2.0 renderer.
     const bundle = build.entries.get(Object.keys(own).find((path) => path.endsWith('.js'))!)!;
@@ -37,5 +37,10 @@ real('sidebar-appearance on the installed client', () => {
     expect(compactSheet).toContain(
       'html:not([data-zp-off~="sidebar-appearance"]).platform-linux-desktop[data-testid="task-new-button"]',
     );
+    expect(compactSheet).toContain('[data-testid="env-apps-sidebar-open"]');
+    const flag = 'globalThis.__zcodePatches?.flags?.["sidebar-appearance"]!==false';
+    const envBrowser =
+      '(globalThis.__zcodePatches?.flags?.[`env-browser`]===true||window.zcodePatches?.flags?.[`env-browser`]===true)';
+    expect(bundle.split(`=(${flag}&&${envBrowser}?300:264)`).length - 1).toBe(2);
   }, 120_000);
 });
