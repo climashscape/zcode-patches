@@ -180,6 +180,13 @@ export interface CapabilityUi {
   settings?: unknown;
 }
 
+export interface CapabilityAction {
+  id: string;
+  label: string;
+  description?: string;
+  js: string;
+}
+
 export interface CapabilityManifest {
   id: string;
   version: string;
@@ -188,6 +195,7 @@ export interface CapabilityManifest {
   app: string;
   page?: CapabilityPageEntry[];
   background?: string;
+  actions?: CapabilityAction[];
   ui?: CapabilityUi;
   permissions?: string[];
 }

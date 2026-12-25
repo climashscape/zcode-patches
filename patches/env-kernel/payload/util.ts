@@ -103,7 +103,7 @@ export function ensurePrivateDir(fs: NodeFsLike, dir: string): void {
   }
 }
 
-export function writeFileAtomic(fs: NodeFsLike, path: string, data: string, mode: number): void {
+export function writeFileAtomic(fs: NodeFsLike, path: string, data: string | Uint8Array, mode: number): void {
   const temp = `${path}.${process.pid}.${nextTempSuffix()}.tmp`;
   try {
     fs.writeFileSync(temp, data, { mode });

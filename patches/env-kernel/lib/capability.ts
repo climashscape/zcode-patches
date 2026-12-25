@@ -24,6 +24,7 @@ import {
   isPlainObject,
   toEnvError,
   type CapabilityActiveState,
+  type CapabilityAction,
   type CapabilityFailure,
   type CapabilityListingResult,
   type CapabilityManifest,
@@ -45,10 +46,12 @@ const TOP_LEVEL_FIELDS = new Set([
   'app',
   'page',
   'background',
+  'actions',
   'ui',
   'permissions',
 ]);
 const PAGE_FIELDS = new Set(['matches', 'runAt', 'world', 'js', 'css']);
+const ACTION_FIELDS = new Set(['id', 'label', 'description', 'js']);
 const UI_ARRAY_FIELDS = new Set(['toolbarButtons', 'sidePanels', 'menus', 'newTabWidgets']);
 const UI_FIELDS = new Set([...UI_ARRAY_FIELDS, 'settings']);
 const RUN_AT_VALUES: ReadonlySet<string> = new Set<CapabilityRunAt>([
@@ -187,6 +190,58 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
     }
   }
 
+  let actions: CapabilityAction[] | undefined;
+  if (raw.actions !== undefined) {
+    if (!Array.isArray(raw.actions) || raw.actions.length === 0) {
+      issues.push('actions: must be a non-empty array');
+    } else {
+      actions = [];
+      const seenActions = new Set<string>();
+      for (let index = 0; index < raw.actions.length; index += 1) {
+        const entry: unknown = raw.actions[index];
+        const prefix = `actions[${index}]`;
+        if (!isPlainObject(entry)) {
+          issues.push(`${prefix}: must be an object`);
+          continue;
+        }
+        for (const key of Object.keys(entry)) {
+          if (!ACTION_FIELDS.has(key)) issues.push(`${prefix}: unknown field "${key}"`);
+        }
+        const actionId = entry.id;
+        let validId = false;
+        if (typeof actionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(actionId)) {
+          issues.push(`${prefix}.id: must be a non-empty path-safe identifier`);
+        } else if (seenActions.has(actionId)) {
+          issues.push(`${prefix}.id: duplicate action id "${actionId}"`);
+        } else {
+          seenActions.add(actionId);
+          validId = true;
+        }
+        const label = entry.label;
+        if (!isNonEmptyString(label) || label.length > 120) {
+          issues.push(`${prefix}.label: must be a non-empty string of at most 120 characters`);
+        }
+        let description: string | undefined;
+        if (entry.description !== undefined) {
+          if (typeof entry.description !== 'string' || entry.description.length > 2048) {
+            issues.push(`${prefix}.description: must be a string of at most 2048 characters`);
+          } else {
+            description = entry.description;
+          }
+        }
+        const normalizedJs = normalizeSafeRelativePath(entry.js);
+        if (normalizedJs === null) {
+          issues.push(`${prefix}.js: must be a safe relative package path`);
+        }
+        if (validId && typeof actionId === 'string' && isNonEmptyString(label) && normalizedJs !== null) {
+          const normalized: CapabilityAction = { id: actionId, label, js: normalizedJs };
+          if (description !== undefined) normalized.description = description;
+          actions.push(normalized);
+        }
+      }
+    }
+  }
+
   let ui: CapabilityUi | undefined;
   if (raw.ui !== undefined) {
     if (!isPlainObject(raw.ui)) {
@@ -225,6 +280,7 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
   if (description !== undefined) manifest.description = description;
   if (page !== undefined) manifest.page = page;
   if (background !== undefined) manifest.background = background;
+  if (actions !== undefined) manifest.actions = actions;
   if (ui !== undefined) manifest.ui = ui;
   if (permissions !== undefined) manifest.permissions = permissions;
   return { ok: true, manifest };
@@ -412,6 +468,10 @@ function validateManifestAssets(
   }
   if (manifest.background !== undefined) {
     refs.push({ label: 'background', path: manifest.background });
+  }
+  for (let index = 0; index < (manifest.actions ?? []).length; index += 1) {
+    const action = manifest.actions?.[index];
+    if (action) refs.push({ label: `actions[${index}].js`, path: action.js });
   }
   const lstat = requireLstat(fs);
   const issues: string[] = [];
