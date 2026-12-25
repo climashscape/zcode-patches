@@ -1,6 +1,6 @@
 import { flag, value } from '../../../src/payload-kit/flags.js';
 import { fileLog, type LogFs, type LogSink } from '../../../src/payload-kit/log.js';
-import { resolveToolPaths } from '../../../src/payload-kit/paths.js';
+import { readProcessEnv, resolveToolPaths } from '../../../src/payload-kit/paths.js';
 
 import type * as FsModule from 'node:fs';
 import type * as OsModule from 'node:os';
@@ -87,7 +87,7 @@ async function boot(): Promise<void> {
   const [fs, os, path] = await Promise.all([import('node:fs'), import('node:os'), import('node:path')]);
   const dataDir =
     value('db-watch.dataDir', '').trim() ||
-    process.env.ZCODE_DATA_DIR?.trim() ||
+    readProcessEnv().ZCODE_DATA_DIR?.trim() ||
     path.join(os.homedir(), '.zcode');
   const debounceMs = Math.max(10, value('db-watch.debounceMs', 60));
   const fallbackMs = Math.max(30, value('db-watch.fallbackSeconds', 300)) * 1000;

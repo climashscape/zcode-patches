@@ -15,6 +15,7 @@ import {
   computeSocketPath,
   ensurePrivateDir,
   errorMessage,
+  readProcessEnv,
   readTokenValue,
   writeFileAtomic,
   type NodeFsLike,
@@ -54,7 +55,7 @@ export interface ProcessLike {
 }
 
 export interface ServerHost extends PayloadHost {
-  require(id: string): unknown;
+  require: (id: string) => unknown;
   stdin?: ReadableStreamLike;
   stdout?: WritableStreamLike;
   stderr?: WritableStreamLike;
@@ -1239,7 +1240,7 @@ export default function envMcpServer(host: ServerHost, data: EnvMcpServerData = 
   const fs = host.require('node:fs') as NodeFsLike;
   const path = host.require('node:path') as NodePathLike;
   const join: JoinPath = (...parts: string[]): string => path.join(...parts);
-  const env = host.env ?? (typeof process !== 'undefined' ? process.env : {});
+  const env = host.env ?? readProcessEnv();
   const root = resolveServerEnvRoot(host, env, join);
   const tokenPath = join(root, 'kernel', 'token');
   const socketPath = computeSocketPath(root, host).socketPath;

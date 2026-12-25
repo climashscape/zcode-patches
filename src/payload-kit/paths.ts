@@ -15,13 +15,18 @@ export function safeDirectory(
   return join(raw);
 }
 
+/** Read the process environment where a host process exists. */
+export function readProcessEnv(): Record<string, string | undefined> {
+  return typeof process !== 'undefined' && process.env ? process.env : {};
+}
+
 /** Resolve the data directory the way the client does: an explicit override, else `~/.zcode`. */
 export function resolveToolPaths(load: <T>(id: string) => T): ToolPaths {
   const os = load<{ homedir(): string }>('node:os');
   const path = load<{ join(...parts: string[]): string }>('node:path');
   const join = (...parts: string[]): string => path.join(...parts);
   const home = os.homedir();
-  const env = process.env;
+  const env = readProcessEnv();
   return toolPaths({
     dataDir: safeDirectory(env.ZCODE_DATA_DIR, join(home, '.zcode'), join),
     cacheHome: safeDirectory(env.XDG_CACHE_HOME, join(home, '.cache'), join),

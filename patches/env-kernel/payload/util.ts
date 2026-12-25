@@ -41,7 +41,7 @@ export interface NodeCryptoLike {
 }
 
 export interface PayloadHost {
-  require(id: string): unknown;
+  require: (id: string) => unknown;
   electron?: unknown;
 }
 
@@ -57,6 +57,11 @@ export function errorMessage(error: unknown): string {
   return String(error);
 }
 
+/** Read the process environment where a host process exists. */
+export function readProcessEnv(): Record<string, string | undefined> {
+  return typeof process !== 'undefined' ? process.env : {};
+}
+
 /** Resolve `<dataDir>/env`; an explicit override is accepted only when it is a safe absolute path. */
 export function resolveRoot(host: PayloadHost, override?: string): string {
   const path = host.require('node:path') as NodePathLike;
@@ -64,7 +69,7 @@ export function resolveRoot(host: PayloadHost, override?: string): string {
   const raw = override?.trim();
   if (raw && isSafeAbsolutePath(raw)) return envPaths(join(raw), join).root;
   const os = host.require('node:os') as NodeOsLike;
-  const env = typeof process !== 'undefined' ? process.env : {};
+  const env = readProcessEnv();
   return resolveEnvPaths({ home: os.homedir(), env, join }).root;
 }
 

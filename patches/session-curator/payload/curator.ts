@@ -1,5 +1,5 @@
 import { flag, value } from '../../../src/payload-kit/flags.js';
-import { resolveToolPaths } from '../../../src/payload-kit/paths.js';
+import { readProcessEnv, resolveToolPaths } from '../../../src/payload-kit/paths.js';
 
 import {
   buildSystemPrompt,
@@ -337,7 +337,7 @@ async function boot(): Promise<SessionCuratorApi> {
   if (!Constructor) throw new Error('node:sqlite DatabaseSync is unavailable');
   const dataDir =
     value('session-curator.dataDir', '').trim() ||
-    process.env.ZCODE_DATA_DIR?.trim() ||
+    readProcessEnv().ZCODE_DATA_DIR?.trim() ||
     path.join(os.homedir(), '.zcode');
   const load = <T>(id: string): T => (id === 'node:os' ? os : id === 'node:path' ? path : undefined) as T;
   const toolPaths = resolveToolPaths(load);

@@ -20,6 +20,7 @@ import {
   contentHashPrefix,
   ensurePrivateDir,
   errorMessage,
+  readProcessEnv,
   resolveRoot,
   writeFileAtomic,
   writeIfChanged,
@@ -1216,8 +1217,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   function discoverFirefoxProfiles(): FirefoxProfile[] {
     const home = firefoxHomeDir();
-    const env: Record<string, string | undefined> =
-      typeof process !== 'undefined' && process.env ? process.env : {};
+    const env = readProcessEnv();
     try {
       return findFirefoxProfiles({
         home,
@@ -1829,15 +1829,15 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       logBrowserIpc(`failed to read request id=${id}: ${errorMessage(error)}`);
       return;
     }
-    const request: BrowserIpcRequest | null = parseBrowserIpcRequest(raw, id);
-    if (!request) {
+    const ipcRequest: BrowserIpcRequest | null = parseBrowserIpcRequest(raw, id);
+    if (!ipcRequest) {
       removeBrowserIpcFile(browserIpcFs, requestPath);
       logBrowserIpc(`ignored malformed request id=${id}`);
       return;
     }
     let response: BrowserIpcResponse;
     try {
-      const result = executeBrowserIpcAction(request.action, request.params);
+      const result = executeBrowserIpcAction(ipcRequest.action, ipcRequest.params);
       response = { id, ok: true, result: result === undefined ? null : result };
     } catch (error) {
       response = { id, ok: false, error: browserIpcFailure(error) };
@@ -1851,7 +1851,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     removeBrowserIpcFile(browserIpcFs, requestPath);
     if (!response.ok) {
       logBrowserIpc(
-        `request id=${id} action=${safeLogValue(request.action)} failed code=${response.error.code}`,
+        `request id=${id} action=${safeLogValue(ipcRequest.action)} failed code=${response.error.code}`,
       );
     }
   }
@@ -2812,7 +2812,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     try {
       const childProcess = host.require('node:child_process') as { execFile?: ExecFileLike };
       const os = host.require('node:os') as { homedir?(): string };
-      const env = typeof process !== 'undefined' && process.env ? process.env : {};
+      const env = readProcessEnv();
       const home = typeof os.homedir === 'function' ? os.homedir() : undefined;
       const execPath =
         typeof process !== 'undefined' && typeof process.execPath === 'string' ? process.execPath : '';
@@ -3228,7 +3228,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (!spawnFn) {
       throw codedError('spawn-unavailable', 'env-browser: 无法启动 ZCode 打开工作区');
     }
-    const env = typeof process !== 'undefined' && process.env ? process.env : {};
+    const env = readProcessEnv();
     try {
       const child = spawnFn(zcodeExecPath, ['--open-workspace', workspacePath], {
         detached: true,

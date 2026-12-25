@@ -20,7 +20,6 @@ declare global {
  */
 export default function install(host: RuntimeHost, data: EnvSessionData = {}): void {
   globalThis.__zcodeEnvSession = {
-    serverConfig: (sessionId?: string) =>
-      buildServerConfig(host, data, sessionId, typeof process !== 'undefined' ? process.env : {}),
+    serverConfig: (sessionId?: string) => buildServerConfig(host, data, sessionId),
   };
 }

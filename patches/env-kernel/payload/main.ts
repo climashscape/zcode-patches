@@ -17,6 +17,7 @@ import {
   ensurePrivateDir,
   errorMessage,
   readOrCreateToken,
+  readProcessEnv,
   readTokenValue,
   resolveRoot,
   writeIfChanged,
@@ -206,7 +207,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       const scriptPath = ensureRuntimePrepared();
       const forked = utilityProcess.fork(scriptPath, [], {
         serviceName: KERNEL_SERVICE_NAME,
-        env: buildChildEnv(process.env),
+        env: buildChildEnv(readProcessEnv()),
         stdio: 'pipe',
       });
       const thisGeneration = ++generation;

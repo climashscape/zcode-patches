@@ -5,6 +5,7 @@ import {
   appendLog,
   ensurePrivateDir,
   errorMessage,
+  readProcessEnv,
   resolveRoot,
   writeFileAtomic,
   writeIfChanged,
@@ -58,6 +59,8 @@ export interface LauncherFs extends NodeFsLike {
 
 export interface LauncherPath extends NodePathLike {
   dirname(path: string): string;
+  resolve(...parts: string[]): string;
+  readonly sep: string;
 }
 
 export interface SpawnedChildLike {
@@ -464,8 +467,12 @@ export function materializeRuntime(options: MaterializeRuntimeOptions): RuntimeL
   ensurePrivateDir(fs, layout.userDataDir);
   ensurePrivateDir(fs, stateDir);
 
+  const sourceRoot = path.resolve(runtimeSourceDir);
   for (const spec of RUNTIME_SUPPORT_FILES) {
-    const sourcePath = path.join(runtimeSourceDir, spec.name);
+    const sourcePath = path.resolve(sourceRoot, spec.name);
+    if (sourceRoot !== path.sep && !sourcePath.startsWith(sourceRoot + path.sep)) {
+      throw new Error(`env-browser: runtime support path escapes its directory: ${spec.name}`);
+    }
     if (!fs.existsSync(sourcePath)) {
       if (spec.name === 'zcode') {
         throw new Error(`env-browser: runtime binary is missing: ${sourcePath}`);
@@ -766,11 +773,9 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     const args = [BROWSER_LAUNCH_FLAG];
     if (targetUrl) args.push(targetUrl);
     try {
-      const env: Record<string, string | undefined> = {
-        ...(typeof process !== 'undefined' && process.env ? process.env : {}),
-      };
-      const zcodeDataDir =
-        typeof process !== 'undefined' && process.env ? process.env.ZCODE_DATA_DIR : undefined;
+      const sourceEnv = readProcessEnv();
+      const env: Record<string, string | undefined> = { ...sourceEnv };
+      const zcodeDataDir = sourceEnv.ZCODE_DATA_DIR;
       if (typeof zcodeDataDir === 'string' && zcodeDataDir.length > 0) {
         env.ZCODE_DATA_DIR = zcodeDataDir;
       }
@@ -860,7 +865,7 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     try {
       const childProcess = host.require('node:child_process') as { execFile?: ExecFileLike };
       const os = host.require('node:os') as { homedir?(): string };
-      const env = typeof process !== 'undefined' && process.env ? process.env : {};
+      const env = readProcessEnv();
       const home = typeof os.homedir === 'function' ? os.homedir() : undefined;
       void registerDefaultBrowser({
         fs,
