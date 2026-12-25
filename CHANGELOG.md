@@ -6,6 +6,9 @@
 
 - New experimental `study-memory` unit: selected-text questions are saved to a user-owned Markdown ledger with source, heading, quote and line anchors; the same source selection or file read recalls earlier answers and study progress, follow-up questions continue in the same source, “continue last time” resumes the latest source in a fresh session, the preview pane lists old Q&A inline, and an optional Socratic state machine advances ask → attempt → close and resolves open questions when it closes.
 - New experimental `worktree-start-commit` unit: the new-worktree session start-ref picker lists recent commits of the source repository (short hash + subject) beside branches; selecting a commit creates the worktree detached at that commit.
+- New experimental `env-kernel` unit: a separate utility process owning the environment root under `~/.zcode/env` (or `ZCODE_DATA_DIR`), a private Unix socket and token, and the app-instance, document, capability, binding and audit core.
+- New experimental `env-browser` unit: a standalone browser window with tabs, bookmarks and history, an encrypted local password vault, Firefox bookmark/password/history import adapters and page capability management/injection; depends on `env-kernel`.
+- New experimental `env-session` CLI unit: registers the built-in `env_kernel` MCP stdio server per session, exposing environment kernel app, document, capability, binding and audit operations as `mcp__env_kernel__*` tools.
 
 ### Fixed
 
