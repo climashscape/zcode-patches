@@ -541,6 +541,44 @@ button:disabled {
   height: 26px;
 }
 
+.cap-toolbar {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.address-form .cap-toolbar-btn {
+  position: relative;
+}
+
+.cap-toolbar-btn.is-active {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.cap-toolbar-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.cap-toolbar-badge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 8px;
+  line-height: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
 .icon-btn:hover:not(:disabled) {
   background: var(--tab-hover-bg);
   color: var(--text);
@@ -1034,6 +1072,11 @@ button:disabled {
   background: var(--surface-2);
 }
 
+.menu-item:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 .menu-popover {
   width: min(360px, calc(100vw - 16px));
 }
@@ -1064,6 +1107,18 @@ button:disabled {
 
 .menu-grid > .menu-item:last-child:nth-child(odd) {
   grid-column: 1 / -1;
+}
+
+.page-menu {
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 16px));
+}
+
+.page-menu-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bookmark-popover {
@@ -1955,6 +2010,48 @@ button:disabled {
   gap: 6px;
   margin-top: auto;
   padding-top: 2px;
+}
+
+.cap-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.cap-settings-heading {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cap-setting-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.cap-setting-row > .form-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.cap-setting-row > .toggle {
+  flex: 0 0 auto;
+  padding-bottom: 6px;
+}
+
+.cap-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cap-secret-row > .input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .toggle {

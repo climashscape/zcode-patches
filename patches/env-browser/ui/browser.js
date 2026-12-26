@@ -37,6 +37,7 @@
     plus: ['M8 3.2v9.6', 'M3.2 8h9.6'],
     search: ['M7 11.5A4.5 4.5 0 1 0 7 2.5a4.5 4.5 0 0 0 0 9z', 'M10.4 10.4 13.7 13.7'],
     chevron: ['M6 3.5 10.5 8 6 12.5'],
+    extensions: ['M2.5 2.5h4.5v4.5H2.5z', 'M9 2.5h4.5v4.5H9z', 'M2.5 9h4.5v4.5H2.5z', 'M9 9h4.5v4.5H9z'],
   };
 
   const previousCleanup = window.__zcodeEnvBrowserUiCleanup;
@@ -86,6 +87,12 @@
       error: '',
     },
     capabilities: { items: [], loading: false, error: '', busy: new Set() },
+    pageMenu: null,
+    pageMenuUnsubscribe: null,
+    capabilityUiUnsubscribe: null,
+    capabilityNotifyUnsubscribe: null,
+    capToolbar: { ...readToolbarChoice(), states: new Map(), signature: null },
+    aiChannels: null,
     webviews: new Map(),
     navState: new Map(),
     faviconRequests: new Map(),
@@ -124,6 +131,7 @@
     els.indicatorGlobe = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-globe') : null;
     els.indicatorLock = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-lock') : null;
     els.starBtn = document.getElementById('star-btn');
+    els.capToolbar = document.getElementById('cap-toolbar');
     els.menuBtn = document.getElementById('menu-btn');
     els.sessionHereBtn = null;
     if (els.menuBtn && els.menuBtn.parentNode) {
@@ -150,6 +158,7 @@
     els.themeToggle = document.getElementById('theme-toggle');
     els.themeToggleLabel = document.getElementById('theme-toggle-label');
     els.bookmarkPopover = document.getElementById('bookmark-popover');
+    els.pageMenu = document.getElementById('page-menu');
     els.toast = document.getElementById('toast');
     els.modalRoot = document.getElementById('modal-root');
     els.bookmarkImportFile = document.getElementById('bookmark-import-file');
@@ -426,6 +435,20 @@
       return false;
     }
     return true;
+  }
+
+  /** Subscribe to a main → window event when the host offers it; the unsubscribe is kept for cleanup. */
+  function subscribeUiEvent(method, key, listener) {
+    state[key] = null;
+    const bridge = getBridge();
+    const ui = bridge && bridge.ui ? bridge.ui : null;
+    if (!ui || typeof ui[method] !== 'function') return;
+    try {
+      const unsubscribe = ui[method](listener);
+      state[key] = typeof unsubscribe === 'function' ? unsubscribe : null;
+    } catch {
+      state[key] = null;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -733,6 +756,10 @@
   function applyThemeMode() {
     applyTheme(state.themeMode === 'system' ? state.systemTheme : state.themeMode);
     updateThemeToggle();
+    // The host mirrors this choice into each guest page's prefers-color-scheme.
+    if (state.connected && hasBridgeMethod('ui', 'setThemePreference')) {
+      void callBridge('ui', 'setThemePreference', state.themeMode).catch(() => {});
+    }
   }
 
   function setThemeMode(mode) {
@@ -1077,6 +1104,203 @@
     els.starBtn.setAttribute('aria-pressed', bookmarked ? 'true' : 'false');
     els.starBtn.title = bookmarked ? '取消收藏当前页' : '收藏当前页';
     els.starBtn.setAttribute('aria-label', els.starBtn.title);
+    renderCapabilityToolbar();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 能力工具栏：地址栏右侧的能力按钮槽位
+  // ---------------------------------------------------------------------------
+
+  const CAP_TOOLBAR_STORE_KEY = 'zcode-env-browser.cap-toolbar';
+
+  function readToolbarChoice() {
+    try {
+      const raw = window.localStorage.getItem(CAP_TOOLBAR_STORE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const list = (value) =>
+        new Set(Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []);
+      return { hidden: list(parsed?.hidden), shown: list(parsed?.shown) };
+    } catch {
+      return { hidden: new Set(), shown: new Set() };
+    }
+  }
+
+  function storeToolbarChoice() {
+    try {
+      window.localStorage.setItem(
+        CAP_TOOLBAR_STORE_KEY,
+        JSON.stringify({ hidden: [...state.capToolbar.hidden], shown: [...state.capToolbar.shown] }),
+      );
+    } catch {
+      // Storage is optional; the choice still applies to this window session.
+    }
+  }
+
+  function toolbarButtonKey(capabilityId, buttonId) {
+    return `${capabilityId}\u0000${buttonId}`;
+  }
+
+  /** Buttons default to shown; a `defaultVisible: false` button shows only once the user opts in. */
+  function isToolbarButtonVisible(capabilityId, button) {
+    const key = toolbarButtonKey(capabilityId, String(button.id));
+    if (button.defaultVisible === false) return state.capToolbar.shown.has(key);
+    return !state.capToolbar.hidden.has(key);
+  }
+
+  function setToolbarButtonVisible(cap, button, visible) {
+    const key = toolbarButtonKey(String(cap.id), String(button.id));
+    if (button.defaultVisible === false) {
+      if (visible) state.capToolbar.shown.add(key);
+      else state.capToolbar.shown.delete(key);
+    } else if (visible) {
+      state.capToolbar.hidden.delete(key);
+    } else {
+      state.capToolbar.hidden.add(key);
+    }
+    storeToolbarChoice();
+    renderToolbar();
+    if (state.panelMode === 'capabilities') renderInternalPanel();
+    const label = String(button.label || button.id);
+    showToast(visible ? `已显示「${label}」` : `已隐藏「${label}」，可在能力页恢复`);
+  }
+
+  function toolbarButtonsFor(active) {
+    const buttons = [];
+    if (!active || isBlankUrl(active.url) || internalPanelForUrl(active.url)) return buttons;
+    const items = Array.isArray(state.capabilities.items) ? state.capabilities.items : [];
+    for (const cap of items) {
+      if (!cap || cap.enabled === false) continue;
+      const capabilityId = cap.id === undefined || cap.id === null ? '' : String(cap.id);
+      if (!capabilityId) continue;
+      for (const button of Array.isArray(cap.toolbar) ? cap.toolbar : []) {
+        if (!button || typeof button.id !== 'string' || typeof button.action !== 'string') continue;
+        if (!matchPatternsMatch(button.documentUrlPatterns, active.url)) continue;
+        if (isToolbarButtonVisible(capabilityId, button)) {
+          buttons.push({ cap, capabilityId, button });
+        }
+      }
+    }
+    return buttons;
+  }
+
+  /** Only `data:` image sources from the capability view reach the DOM; anything else falls back. */
+  function toolbarIconSource(icon) {
+    return typeof icon === 'string' && /^data:image\/(?:svg[+]xml|png);base64,[A-Za-z0-9+/=]+$/.test(icon)
+      ? icon
+      : '';
+  }
+
+  function normalizeToolbarState(raw) {
+    const record = raw && typeof raw === 'object' ? raw : {};
+    const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+    return {
+      title: text(record.title, 120),
+      badge: text(record.badge, 4),
+      active: record.active === true,
+      disabled: record.disabled === true,
+    };
+  }
+
+  function applyToolbarButtonState(node, rawState) {
+    const buttonState = normalizeToolbarState(rawState);
+    const title = buttonState.title || node.dataset.label || '';
+    node.title = title;
+    node.setAttribute('aria-label', title);
+    node.setAttribute('aria-pressed', buttonState.active ? 'true' : 'false');
+    node.classList.toggle('is-active', buttonState.active);
+    node.disabled = buttonState.disabled;
+    let badge = node.querySelector('.cap-toolbar-badge');
+    if (buttonState.badge) {
+      if (!badge) {
+        badge = el('span', { class: 'cap-toolbar-badge' });
+        node.append(badge);
+      }
+      badge.textContent = buttonState.badge;
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  function buildToolbarButton(cap, capabilityId, button) {
+    const label = String(button.label || button.id);
+    const node = el('button', {
+      type: 'button',
+      class: 'icon-btn cap-toolbar-btn',
+      title: label,
+      attrs: { 'aria-label': label, 'aria-pressed': 'false' },
+      dataset: { capabilityId, toolbarButton: String(button.id), label },
+    });
+    const icon = toolbarIconSource(button.icon);
+    node.append(
+      icon
+        ? el('img', { class: 'cap-toolbar-icon', src: icon, alt: '', width: '16', height: '16' })
+        : el('span', { class: 'icon' }, makeIcon('extensions', 15)),
+    );
+    node.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (node.disabled) return;
+      void executeCapabilityAction(capabilityId, String(button.action), label, {
+        quiet: true,
+        trigger: { source: 'toolbar', id: String(button.id) },
+      });
+    });
+    node.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      openToolbarButtonMenu(cap, button, node);
+    });
+    return node;
+  }
+
+  function renderCapabilityToolbar() {
+    if (!els.capToolbar) return;
+    const buttons = toolbarButtonsFor(activeTab());
+    const signature = buttons.map((item) => toolbarButtonKey(item.capabilityId, item.button.id)).join('\n');
+    if (signature !== state.capToolbar.signature) {
+      state.capToolbar.signature = signature;
+      const fragment = document.createDocumentFragment();
+      for (const item of buttons) {
+        fragment.append(buildToolbarButton(item.cap, item.capabilityId, item.button));
+      }
+      els.capToolbar.replaceChildren(fragment);
+    }
+    for (const node of els.capToolbar.querySelectorAll('.cap-toolbar-btn')) {
+      const key = toolbarButtonKey(node.dataset.capabilityId || '', node.dataset.toolbarButton || '');
+      applyToolbarButtonState(node, state.capToolbar.states.get(key));
+    }
+  }
+
+  function openToolbarButtonMenu(cap, button, anchor) {
+    if (!els.pageMenu) return;
+    closeMenuPopover();
+    closeBookmarkPopover();
+    const label = String(button.label || button.id);
+    els.pageMenu.replaceChildren(
+      pageMenuItem(`隐藏「${label}」`, () => setToolbarButtonVisible(cap, button, false)),
+      pageMenuItem('管理能力', () => void runSafe(() => openInternalPanel('capabilities'))),
+    );
+    els.pageMenu.hidden = false;
+    positionPopover(els.pageMenu, anchor, 220);
+    syncPopoverDismissLayer();
+  }
+
+  /** A capability asked for a toast through `cap.notify`. */
+  function applyCapabilityNotification(rawNotification) {
+    const notification = rawNotification && typeof rawNotification === 'object' ? rawNotification : null;
+    if (!notification || typeof notification.message !== 'string' || !notification.message.trim()) return;
+    showToast(notification.message.trim().slice(0, 400), notification.kind === 'error' ? 'error' : undefined);
+  }
+
+  /** A capability page reported a button state through `cap.ui.setState`. */
+  function applyCapabilityUiEvent(rawEvent) {
+    const event = rawEvent && typeof rawEvent === 'object' ? rawEvent : null;
+    if (!event || typeof event.capabilityId !== 'string' || typeof event.buttonId !== 'string') return;
+    state.capToolbar.states.set(toolbarButtonKey(event.capabilityId, event.buttonId), event.state);
+    if (!els.capToolbar) return;
+    for (const node of els.capToolbar.querySelectorAll('.cap-toolbar-btn')) {
+      if (node.dataset.capabilityId === event.capabilityId && node.dataset.toolbarButton === event.buttonId) {
+        applyToolbarButtonState(node, event.state);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1373,16 +1597,11 @@
     const viewportHeight = (root && root.clientHeight) || window.innerHeight || 768;
     const margin = 8;
     const rect =
-      anchor && typeof anchor.getBoundingClientRect === 'function'
-        ? anchor.getBoundingClientRect()
-        : null;
-    const measured =
-      typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
+      anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null;
+    const measured = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
     const fallbackWidth = Math.max(width || 220, 180);
     const popWidth =
-      measured && Number.isFinite(measured.width) && measured.width > 0
-        ? measured.width
-        : fallbackWidth;
+      measured && Number.isFinite(measured.width) && measured.width > 0 ? measured.width : fallbackWidth;
     const popHeight =
       measured && Number.isFinite(measured.height) && measured.height > 0 ? measured.height : 0;
     const maxLeft = Math.max(margin, viewportWidth - popWidth - margin);
@@ -1409,7 +1628,8 @@
     if (!els.popoverDismiss) return;
     const open = !!(
       (els.menuPopover && !els.menuPopover.hidden) ||
-      (els.bookmarkPopover && !els.bookmarkPopover.hidden)
+      (els.bookmarkPopover && !els.bookmarkPopover.hidden) ||
+      (els.pageMenu && !els.pageMenu.hidden)
     );
     els.popoverDismiss.hidden = !open;
   }
@@ -2193,19 +2413,27 @@
     if (els.menuCapabilityGap) els.menuCapabilityGap.hidden = !hasActions;
   }
 
-  async function executeCapabilityAction(capabilityId, actionId, label) {
+  /**
+   * Run a capability action in the active page. `options.trigger` names the UI
+   * slot that started it; `options.quiet` drops the progress toast for slots
+   * that live next to the page (toolbar buttons, context menu).
+   */
+  async function executeCapabilityAction(capabilityId, actionId, label, options = {}) {
     if (!requireBridgeMethod('capabilities', 'execute')) return;
     const name = label && String(label).trim() ? String(label).trim() : '能力动作';
-    showToast(`正在执行：${name}`);
+    const quiet = options.quiet === true;
+    if (!quiet) showToast(`正在执行：${name}`);
     try {
-      const response = await callBridge('capabilities', 'execute', capabilityId, actionId);
+      const response = await callBridge('capabilities', 'execute', capabilityId, actionId, options.trigger);
       const result = response && typeof response === 'object' ? response.result : null;
       if (result && typeof result === 'object' && result.canceled === true) return;
       const message =
         result && typeof result === 'object' && typeof result.message === 'string' && result.message.trim()
           ? result.message.trim()
-          : `已执行：${name}`;
-      showToast(message);
+          : quiet
+            ? ''
+            : `已执行：${name}`;
+      if (message) showToast(message);
     } catch (error) {
       showToast(`执行能力失败：${errorText(error)}`, 'error');
     }
@@ -2214,6 +2442,225 @@
   // ---------------------------------------------------------------------------
   // 菜单与弹层
   // ---------------------------------------------------------------------------
+
+  const ALL_URL_SCHEMES = ['http:', 'https:', 'ws:', 'wss:', 'ftp:', 'file:'];
+
+  /** Match one WebExtension-style match pattern; mirrors the main-process matcher. */
+  function patternMatchesUrl(pattern, url) {
+    if (typeof pattern !== 'string' || !pattern.trim()) return false;
+    const source = pattern.trim();
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return false;
+    }
+    if (source === '<all_urls>') return ALL_URL_SCHEMES.includes(parsed.protocol);
+    const match = /^(\*|https?|wss?|ftp|file):\/\/([^/]*)(\/.*)$/.exec(source);
+    if (!match) return false;
+    const scheme = match[1];
+    const hostPattern = match[2].toLowerCase();
+    const pathPattern = match[3];
+    const protocol = parsed.protocol.slice(0, -1);
+    if (scheme === '*') {
+      if (protocol !== 'http' && protocol !== 'https') return false;
+    } else if (protocol !== scheme) {
+      return false;
+    }
+    if (hostPattern !== '*') {
+      const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (hostPattern === '') return scheme === 'file';
+      if (hostPattern.startsWith('*.')) {
+        const suffix = hostPattern.slice(2);
+        if (hostname !== suffix && !hostname.endsWith(`.${suffix}`)) return false;
+      } else if (hostname !== hostPattern) {
+        return false;
+      }
+    }
+    const target = `${parsed.pathname}${parsed.search}`;
+    const escapedPath = pathPattern
+      .split('*')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*');
+    return new RegExp(`^${escapedPath}$`).test(target);
+  }
+
+  /** An absent list matches everything; otherwise any single pattern must match. */
+  function matchPatternsMatch(patterns, url) {
+    if (!Array.isArray(patterns) || patterns.length === 0) return true;
+    return patterns.some((pattern) => patternMatchesUrl(pattern, url));
+  }
+
+  function pageMenuItem(label, onClick, options = {}) {
+    const item = el('button', {
+      type: 'button',
+      class: 'menu-item page-menu-item',
+      role: 'menuitem',
+      title: options.title,
+    });
+    if (options.disabled) item.disabled = true;
+    item.append(el('span', { text: label }));
+    item.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (item.disabled) return;
+      closePageMenu();
+      void onClick();
+    });
+    return item;
+  }
+
+  function pageMenuDivider() {
+    return el('div', { class: 'menu-divider', attrs: { role: 'separator' } });
+  }
+
+  /** Capability context-menu entries that apply to this click's target and page. */
+  function capabilityMenuContributions(menu) {
+    const items = [];
+    const capabilities = Array.isArray(state.capabilities.items) ? state.capabilities.items : [];
+    for (const capability of capabilities) {
+      if (!capability || capability.enabled === false) continue;
+      const capabilityId = capability.id === undefined || capability.id === null ? '' : String(capability.id);
+      if (!capabilityId) continue;
+      const declared = Array.isArray(capability.contextMenus) ? capability.contextMenus : [];
+      for (const entry of declared) {
+        if (!entry || typeof entry.id !== 'string' || typeof entry.action !== 'string') continue;
+        const contexts = Array.isArray(entry.contexts) ? entry.contexts : [];
+        if (!contexts.includes(menu.contextType)) continue;
+        if (!matchPatternsMatch(entry.documentUrlPatterns, menu.pageUrl)) continue;
+        items.push({
+          capabilityId,
+          menuId: entry.id,
+          actionId: entry.action,
+          label: String(entry.label || entry.id),
+        });
+      }
+    }
+    return items;
+  }
+
+  /** Map a click point inside the guest to window coordinates. */
+  function pageMenuPoint(menu) {
+    const host = state.webviews.get(String(menu.tabId));
+    let left = 0;
+    let top = 0;
+    if (host && typeof host.getBoundingClientRect === 'function') {
+      const rect = host.getBoundingClientRect();
+      left = rect.left;
+      top = rect.top;
+    }
+    return { x: left + (Number(menu.x) || 0), y: top + (Number(menu.y) || 0) };
+  }
+
+  function openPageMenu(rawMenu) {
+    if (!els.pageMenu || !state.connected) return;
+    const menu = rawMenu && typeof rawMenu === 'object' ? rawMenu : null;
+    if (!menu || typeof menu.tabId !== 'string') return;
+    closeMenuPopover();
+    closeBookmarkPopover();
+    closePageMenu();
+    state.pageMenu = menu;
+    const tabId = menu.tabId;
+    const text = (value) => (typeof value === 'string' ? value : '');
+    const linkUrl = text(menu.linkUrl);
+    const srcUrl = text(menu.srcUrl);
+    const selectionText = text(menu.selectionText);
+    const mediaType = text(menu.mediaType);
+    const runCommand = (command) => () =>
+      callBridge('tabs', 'pageCommand', tabId, command).catch((error) =>
+        showToast(`操作失败：${errorText(error)}`, 'error'),
+      );
+    const openInTab = (url) => () => void runSafe(() => createTab(url), '新建标签页失败');
+    const fragment = document.createDocumentFragment();
+
+    if (mediaType === 'image' && srcUrl) {
+      fragment.append(
+        pageMenuItem('在新标签页打开图片', openInTab(srcUrl)),
+        pageMenuItem('复制图片', runCommand('copy')),
+        pageMenuItem('复制图片地址', () => void copyToClipboard(srcUrl)),
+      );
+    } else if (mediaType === 'video' && srcUrl) {
+      fragment.append(
+        pageMenuItem('在新标签页打开视频', openInTab(srcUrl)),
+        pageMenuItem('复制视频地址', () => void copyToClipboard(srcUrl)),
+      );
+    } else if (mediaType === 'audio' && srcUrl) {
+      fragment.append(pageMenuItem('复制音频地址', () => void copyToClipboard(srcUrl)));
+    } else if (linkUrl) {
+      fragment.append(
+        pageMenuItem('在新标签页打开链接', openInTab(linkUrl)),
+        pageMenuItem('复制链接地址', () => void copyToClipboard(linkUrl)),
+      );
+    }
+    if (selectionText && mediaType !== 'image') {
+      fragment.append(pageMenuItem('复制', runCommand('copy')));
+    }
+    if (menu.isEditable === true) {
+      fragment.append(pageMenuItem('剪切', runCommand('cut')));
+      if (!selectionText) fragment.append(pageMenuItem('复制', runCommand('copy')));
+      fragment.append(
+        pageMenuItem('粘贴', runCommand('paste')),
+        pageMenuItem('全选', runCommand('selectAll')),
+      );
+    }
+
+    const contributions = capabilityMenuContributions(menu);
+    if (contributions.length) {
+      if (fragment.childNodes.length) fragment.append(pageMenuDivider());
+      for (const entry of contributions) {
+        const context = {
+          contextType: menu.contextType,
+          pageUrl: text(menu.pageUrl),
+          frameUrl: text(menu.frameUrl),
+          linkUrl,
+          linkText: text(menu.linkText),
+          srcUrl,
+          mediaType,
+          selectionText,
+          x: Number(menu.x) || 0,
+          y: Number(menu.y) || 0,
+        };
+        fragment.append(
+          pageMenuItem(entry.label, () =>
+            executeCapabilityAction(entry.capabilityId, entry.actionId, entry.label, {
+              quiet: true,
+              trigger: { source: 'context-menu', id: entry.menuId, context },
+            }),
+          ),
+        );
+      }
+    }
+
+    const nav = state.navState.get(String(tabId));
+    const tabCommand = (method) => () =>
+      callBridge('tabs', method, tabId).catch((error) => showToast(`操作失败：${errorText(error)}`, 'error'));
+    if (fragment.childNodes.length) fragment.append(pageMenuDivider());
+    fragment.append(
+      pageMenuItem('后退', tabCommand('back'), { disabled: !!nav && nav.canGoBack === false }),
+      pageMenuItem('前进', tabCommand('forward'), { disabled: !!nav && nav.canGoForward === false }),
+      pageMenuItem('重新加载', tabCommand('reload')),
+    );
+
+    els.pageMenu.replaceChildren(fragment);
+    els.pageMenu.hidden = false;
+    const root = document.documentElement;
+    const viewportWidth = (root && root.clientWidth) || window.innerWidth || 1024;
+    const viewportHeight = (root && root.clientHeight) || window.innerHeight || 768;
+    const measured = els.pageMenu.getBoundingClientRect();
+    const point = pageMenuPoint(menu);
+    const left = Math.max(8, Math.min(point.x, viewportWidth - measured.width - 8));
+    const top = Math.max(8, Math.min(point.y, viewportHeight - measured.height - 8));
+    els.pageMenu.style.left = `${Math.round(left)}px`;
+    els.pageMenu.style.top = `${Math.round(top)}px`;
+    syncPopoverDismissLayer();
+  }
+
+  function closePageMenu() {
+    if (!els.pageMenu) return;
+    els.pageMenu.hidden = true;
+    els.pageMenu.replaceChildren();
+    state.pageMenu = null;
+    syncPopoverDismissLayer();
+  }
 
   function closeSessionStack() {
     if (!els.sessionStack) return;
@@ -2252,10 +2699,16 @@
   function closePopovers() {
     closeMenuPopover();
     closeBookmarkPopover();
+    closePageMenu();
   }
 
   function onDocumentClick(event) {
     const target = event ? event.target : null;
+    if (els.pageMenu && !els.pageMenu.hidden) {
+      if (!target || typeof target.nodeType !== 'number' || !els.pageMenu.contains(target)) {
+        closePageMenu();
+      }
+    }
     if (els.menuPopover && !els.menuPopover.hidden) {
       if (
         !target ||
@@ -4149,6 +4602,12 @@
       chips.append(el('span', { class: 'muted', text: '无额外权限' }));
     }
     card.append(meta, chips);
+    for (const section of [
+      buildCapabilityToolbarSection(cap, busy),
+      buildCapabilitySettingsSection(cap, busy),
+    ]) {
+      if (section) card.append(section);
+    }
     const actions = el('div', { class: 'cap-actions' });
     actions.append(
       buttonNode('查看源码', {
@@ -4174,6 +4633,273 @@
     );
     card.append(actions);
     return card;
+  }
+
+  /** Per-button visibility toggles; the toolbar slot itself honours the same choice. */
+  function buildCapabilityToolbarSection(cap, busy) {
+    const buttons = Array.isArray(cap.toolbar) ? cap.toolbar : [];
+    if (!buttons.length) return null;
+    const section = el('div', { class: 'cap-settings' });
+    section.append(el('div', { class: 'cap-settings-heading', text: '工具栏按钮' }));
+    for (const button of buttons) {
+      if (!button || typeof button.id !== 'string') continue;
+      const label = String(button.label || button.id);
+      const toggle = el('label', { class: 'toggle' });
+      const checkbox = el('input', {
+        type: 'checkbox',
+        checked: isToolbarButtonVisible(String(cap.id), button),
+        disabled: busy || !state.connected,
+        attrs: { 'aria-label': `${label} 在工具栏显示` },
+      });
+      checkbox.addEventListener('change', () => setToolbarButtonVisible(cap, button, checkbox.checked));
+      toggle.append(checkbox, el('span', { class: 'toggle-track' }), el('span', { text: label }));
+      section.append(toggle);
+    }
+    return section;
+  }
+
+  /** Settings and secrets a capability declared, rendered from the capability view. */
+  function buildCapabilitySettingsSection(cap, busy) {
+    const settings = (Array.isArray(cap.settings) ? cap.settings : []).filter(
+      (setting) => setting && typeof setting.key === 'string',
+    );
+    const secrets = (Array.isArray(cap.secrets) ? cap.secrets : []).filter(
+      (secret) => secret && typeof secret.key === 'string',
+    );
+    if (!settings.length && !secrets.length) return null;
+    const section = el('div', { class: 'cap-settings' });
+    if (settings.length) {
+      section.append(el('div', { class: 'cap-settings-heading', text: '设置' }));
+      for (const setting of settings) section.append(buildSettingField(cap, setting, busy));
+    }
+    if (secrets.length) {
+      section.append(el('div', { class: 'cap-settings-heading', text: '密钥' }));
+      for (const secret of secrets) section.append(buildSecretField(cap, secret, busy));
+    }
+    return section;
+  }
+
+  /** Effective value of a setting: the stored one, else the declared default. */
+  function settingValue(setting) {
+    return setting.value === undefined || setting.value === null ? (setting.default ?? null) : setting.value;
+  }
+
+  async function saveCapabilitySetting(cap, setting, value) {
+    if (!requireBridgeMethod('capabilities', 'setSetting')) return null;
+    try {
+      const response = await callBridge('capabilities', 'setSetting', cap.id, setting.key, value);
+      const result = response && typeof response === 'object' ? response : {};
+      setting.value = result.value;
+      setting.stored = result.isDefault === false;
+      return result;
+    } catch (error) {
+      showToast(`保存设置失败：${errorText(error)}`, 'error');
+      return null;
+    }
+  }
+
+  async function loadAiChannels() {
+    if (!state.connected || !hasBridgeMethod('capabilities', 'aiChannels')) return [];
+    if (!state.aiChannels) {
+      try {
+        const list = await callBridge('capabilities', 'aiChannels');
+        state.aiChannels = Array.isArray(list)
+          ? list
+              .filter((item) => item && typeof item.id === 'string')
+              .map((item) => ({ id: String(item.id), label: String(item.label || item.id) }))
+          : [];
+      } catch {
+        state.aiChannels = [];
+      }
+    }
+    return state.aiChannels;
+  }
+
+  function buildSettingField(cap, setting, busy) {
+    const key = String(setting.key);
+    const type = String(setting.type || 'string');
+    const label = String(setting.label || key);
+    const current = settingValue(setting);
+    const hint =
+      typeof setting.description === 'string' && setting.description.trim() ? setting.description.trim() : '';
+    const disabled = busy || !state.connected;
+    const reset = buttonNode('恢复默认', {
+      kind: 'btn-sm',
+      disabled: disabled || setting.stored !== true,
+      onClick: async () => {
+        if (await saveCapabilitySetting(cap, setting, null)) reset.disabled = !setting.stored;
+      },
+    });
+    const field = (control) =>
+      el('div', { class: 'cap-setting-row' }, formField(label, control, hint), reset);
+
+    if (type === 'boolean') {
+      const toggle = el('label', { class: 'toggle' });
+      const checkbox = el('input', {
+        type: 'checkbox',
+        checked: current === true,
+        disabled,
+        attrs: { 'aria-label': label },
+      });
+      const stateLabel = el('span', { text: checkbox.checked ? '开' : '关' });
+      checkbox.addEventListener('change', async () => {
+        stateLabel.textContent = checkbox.checked ? '开' : '关';
+        if (await saveCapabilitySetting(cap, setting, checkbox.checked)) {
+          reset.disabled = !setting.stored;
+        }
+      });
+      toggle.append(checkbox, el('span', { class: 'toggle-track' }), stateLabel);
+      return field(toggle);
+    }
+
+    if (type === 'select' || type === 'ai-channel') {
+      const select = el('select', { class: 'select', disabled, attrs: { 'aria-label': label } });
+      select.append(el('option', { value: '', text: '（未设置）' }));
+      const choices = [];
+      if (type === 'select') {
+        for (const option of Array.isArray(setting.options) ? setting.options : []) {
+          if (option && typeof option.value === 'string') {
+            choices.push({ value: option.value, label: String(option.label || option.value) });
+          }
+        }
+      } else {
+        const channels = state.aiChannels || [];
+        for (const channel of channels) choices.push({ value: channel.id, label: channel.label });
+        if (typeof current === 'string' && current && !channels.some((channel) => channel.id === current)) {
+          choices.push({ value: current, label: current });
+        }
+        if (!channels.length) {
+          void loadAiChannels().then((list) => {
+            if (list.length && state.panelMode === 'capabilities') renderInternalPanel();
+          });
+        }
+      }
+      for (const choice of choices) select.append(el('option', { value: choice.value, text: choice.label }));
+      select.value = typeof current === 'string' ? current : '';
+      select.addEventListener('change', async () => {
+        if (await saveCapabilitySetting(cap, setting, select.value || null)) {
+          reset.disabled = !setting.stored;
+        }
+      });
+      return field(select);
+    }
+
+    const isNumber = type === 'number';
+    const input = el('input', {
+      class: 'input',
+      type: isNumber ? 'number' : 'text',
+      value: current === null || current === undefined ? '' : String(current),
+      disabled,
+      attrs: { 'aria-label': label },
+    });
+    if (isNumber) {
+      if (typeof setting.min === 'number') input.min = String(setting.min);
+      if (typeof setting.max === 'number') input.max = String(setting.max);
+      if (typeof setting.step === 'number') input.step = String(setting.step);
+    }
+    let timer = null;
+    const commit = async (raw) => {
+      const value = isNumber ? Number(raw) : raw;
+      if (isNumber && (raw === '' || !Number.isFinite(value))) {
+        input.setAttribute('aria-invalid', 'true');
+        return;
+      }
+      input.removeAttribute('aria-invalid');
+      if (await saveCapabilitySetting(cap, setting, value)) reset.disabled = !setting.stored;
+    };
+    // Text commits on blur and after a short pause in typing, so an unfinished edit is not lost.
+    input.addEventListener('input', () => {
+      if (timer) {
+        clearTimeout(timer);
+        state.timers.delete(timer);
+      }
+      timer = setManagedTimeout(() => {
+        timer = null;
+        void commit(input.value);
+      }, 600);
+    });
+    input.addEventListener('change', () => {
+      if (timer) {
+        clearTimeout(timer);
+        state.timers.delete(timer);
+        timer = null;
+      }
+      void commit(input.value);
+    });
+    return field(input);
+  }
+
+  function buildSecretField(cap, secret, busy) {
+    const key = String(secret.key);
+    const label = String(secret.label || key);
+    const hint =
+      typeof secret.description === 'string' && secret.description.trim() ? secret.description.trim() : '';
+    const disabled = busy || !state.connected;
+    const setInputState = (isSet) => {
+      input.setAttribute('placeholder', isSet ? '已设置，留空保持不变' : '尚未设置');
+      clear.disabled = disabled || !isSet;
+    };
+    const input = el('input', {
+      class: 'input',
+      type: 'password',
+      value: '',
+      disabled,
+      attrs: {
+        autocomplete: 'new-password',
+        placeholder: secret.set === true ? '已设置，留空保持不变' : '尚未设置',
+        'aria-label': label,
+      },
+    });
+    const save = buttonNode('保存', {
+      kind: 'btn-sm',
+      disabled,
+      onClick: async () => {
+        if (!input.value) {
+          showToast('请输入密钥', 'error');
+          return;
+        }
+        if (await saveCapabilitySecret(cap, key, input.value)) {
+          input.value = '';
+          setInputState(true);
+        }
+      },
+    });
+    const clear = buttonNode('清除', {
+      kind: 'btn-sm btn-danger',
+      disabled: disabled || secret.set !== true,
+      onClick: async () => {
+        if (await clearCapabilitySecret(cap, key)) setInputState(false);
+      },
+    });
+    return el(
+      'div',
+      { class: 'cap-setting-row' },
+      formField(label, el('div', { class: 'cap-secret-row' }, input, save, clear), hint),
+    );
+  }
+
+  async function saveCapabilitySecret(cap, key, value) {
+    if (!requireBridgeMethod('capabilities', 'setSecret')) return false;
+    try {
+      await callBridge('capabilities', 'setSecret', cap.id, key, value);
+      showToast('已保存密钥');
+      return true;
+    } catch (error) {
+      showToast(`保存密钥失败：${errorText(error)}`, 'error');
+      return false;
+    }
+  }
+
+  async function clearCapabilitySecret(cap, key) {
+    if (!requireBridgeMethod('capabilities', 'clearSecret')) return false;
+    try {
+      await callBridge('capabilities', 'clearSecret', cap.id, key);
+      showToast('已清除密钥');
+      return true;
+    } catch (error) {
+      showToast(`清除密钥失败：${errorText(error)}`, 'error');
+      return false;
+    }
   }
 
   async function setCapabilityEnabled(cap, enabled) {
@@ -4897,6 +5623,10 @@
         closeModal();
         return;
       }
+      if (els.pageMenu && !els.pageMenu.hidden) {
+        closePageMenu();
+        return;
+      }
       if (els.menuPopover && !els.menuPopover.hidden) {
         closeMenuPopover();
         return;
@@ -4944,11 +5674,7 @@
         if (els.menuPopover && !els.menuPopover.hidden && els.menuBtn) {
           positionPopover(els.menuPopover, els.menuBtn, 360);
         }
-        if (
-          els.bookmarkPopover &&
-          !els.bookmarkPopover.hidden &&
-          state.bookmarkPopoverAnchor
-        ) {
+        if (els.bookmarkPopover && !els.bookmarkPopover.hidden && state.bookmarkPopoverAnchor) {
           positionPopover(els.bookmarkPopover, state.bookmarkPopoverAnchor, 280);
         }
       },
@@ -5059,7 +5785,9 @@
           const capabilityId = item.getAttribute('data-capability-id') || '';
           const label = item.textContent || '';
           closeMenuPopover();
-          void executeCapabilityAction(capabilityId, capabilityAction, label);
+          void executeCapabilityAction(capabilityId, capabilityAction, label, {
+            trigger: { source: 'menu' },
+          });
           return;
         }
         const panel = item.getAttribute('data-panel');
@@ -5138,13 +5866,21 @@
   }
 
   function cleanup() {
-    if (state.unsubscribeTabs) {
-      try {
-        state.unsubscribeTabs();
-      } catch {
-        // ignore
+    for (const key of [
+      'unsubscribeTabs',
+      'pageMenuUnsubscribe',
+      'capabilityUiUnsubscribe',
+      'capabilityNotifyUnsubscribe',
+    ]) {
+      const unsubscribe = state[key];
+      if (typeof unsubscribe === 'function') {
+        try {
+          unsubscribe();
+        } catch {
+          // ignore
+        }
       }
-      state.unsubscribeTabs = null;
+      state[key] = null;
     }
     if (state.abortController) {
       try {
@@ -5215,6 +5951,9 @@
         // Subscription is optional; fall back to explicit refreshes.
       }
     }
+    subscribeUiEvent('onPageContextMenu', 'pageMenuUnsubscribe', (payload) => openPageMenu(payload));
+    subscribeUiEvent('onCapabilityUi', 'capabilityUiUnsubscribe', applyCapabilityUiEvent);
+    subscribeUiEvent('onCapabilityNotify', 'capabilityNotifyUnsubscribe', applyCapabilityNotification);
     await Promise.allSettled([
       loadInitialTabs(),
       refreshBookmarks({ silent: true, skipRender: true }),

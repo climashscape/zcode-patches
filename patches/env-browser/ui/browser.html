@@ -157,6 +157,7 @@
                 />
               </svg>
             </button>
+            <div id="cap-toolbar" class="cap-toolbar" role="toolbar" aria-label="扩展能力"></div>
           </form>
 
           <button
@@ -208,13 +209,7 @@
           <button type="button" class="menu-item" role="menuitem" data-panel="capabilities">
             <span>能力</span>
           </button>
-          <button
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            id="theme-toggle"
-            data-theme-toggle="1"
-          >
+          <button type="button" class="menu-item" role="menuitem" id="theme-toggle" data-theme-toggle="1">
             <span id="theme-toggle-label">主题：跟随系统</span>
           </button>
           <button type="button" class="menu-item" role="menuitem" data-panel="about">
@@ -224,6 +219,7 @@
       </div>
 
       <div id="bookmark-popover" class="popover bookmark-popover" hidden></div>
+      <div id="page-menu" class="popover page-menu" role="menu" hidden></div>
       <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
       <div id="modal-root" class="modal-root" hidden></div>
       <input id="bookmark-import-file" type="file" accept=".html,.htm,text/html" hidden />

@@ -38,6 +38,44 @@ interface MockPassword {
   notes?: string;
 }
 
+interface MockCapabilitySetting {
+  key: string;
+  type?: string;
+  label?: string;
+  description?: string;
+  default?: unknown;
+  value?: unknown;
+  stored?: boolean;
+  options?: Array<{ value: string; label: string }>;
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+interface MockCapabilityToolbarButton {
+  id: string;
+  label?: string;
+  action: string;
+  icon?: string;
+  defaultVisible?: boolean;
+  documentUrlPatterns?: string[];
+}
+
+interface MockCapabilityContextMenu {
+  id: string;
+  label?: string;
+  contexts?: string[];
+  action: string;
+  documentUrlPatterns?: string[];
+}
+
+interface MockCapabilitySecret {
+  key: string;
+  label?: string;
+  description?: string;
+  set?: boolean;
+}
+
 interface MockCapability {
   id: string;
   version: string;
@@ -49,6 +87,10 @@ interface MockCapability {
   permissions: string[];
   hasVersions?: boolean;
   actions?: Array<{ id: string; label: string; description?: string }>;
+  toolbar?: MockCapabilityToolbarButton[];
+  contextMenus?: MockCapabilityContextMenu[];
+  settings?: MockCapabilitySetting[];
+  secrets?: MockCapabilitySecret[];
 }
 
 interface MockBridge {
@@ -62,6 +104,7 @@ interface MockBridge {
     forward(id: string): Promise<void>;
     reload(id: string): Promise<void>;
     stop(id: string): Promise<void>;
+    pageCommand?(id: string, command: string): Promise<unknown>;
     onChanged(cb: (payload: { tabs: MockTab[]; activeTabId: string | null }) => void): () => void;
     updateState?: (id: string, patch: Record<string, unknown>) => Promise<void>;
   };
@@ -120,11 +163,17 @@ interface MockBridge {
     rollback(id: string): Promise<void>;
     remove(id: string): Promise<void>;
     readSource(id: string): Promise<{ manifest: unknown; files: Array<{ path: string; text: string }> }>;
-    execute(capabilityId: string, actionId: string): Promise<unknown>;
+    execute(capabilityId: string, actionId: string, trigger?: unknown): Promise<unknown>;
+    setSetting?(id: string, key: string, value: unknown): Promise<unknown>;
+    setSecret?(id: string, key: string, value: string): Promise<unknown>;
+    clearSecret?(id: string, key: string): Promise<unknown>;
+    aiChannels?(): Promise<unknown>;
   };
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
     onThemeChanged(listener: (theme: 'light' | 'dark') => void): () => void;
+    onPageContextMenu?(listener: (menu: unknown) => void): () => void;
+    onCapabilityUi?(listener: (event: unknown) => void): () => void;
     favicon(url: string): Promise<string | null>;
   };
   app: {
@@ -235,6 +284,14 @@ function createMockBridge(options: MockOptions = {}) {
   const emitTheme = (theme: 'light' | 'dark'): void => {
     for (const listener of [...themeListeners]) listener(theme);
   };
+  const pageMenuListeners = new Set<(menu: unknown) => void>();
+  const emitPageMenu = (menu: unknown): void => {
+    for (const listener of [...pageMenuListeners]) listener(menu);
+  };
+  const capabilityUiListeners = new Set<(event: unknown) => void>();
+  const emitCapabilityUi = (event: unknown): void => {
+    for (const listener of [...capabilityUiListeners]) listener(event);
+  };
   let cookieTotal = 0;
   let cookieSites: Array<{ domain: string; count: number }> = [];
   let cookieBackups: Array<{ path: string; count: number }> = [];
@@ -300,6 +357,10 @@ function createMockBridge(options: MockOptions = {}) {
       stop: (id) => {
         record('tabs', 'stop', id);
         return Promise.resolve();
+      },
+      pageCommand: (id, command) => {
+        record('tabs', 'pageCommand', id, command);
+        return Promise.resolve({ ok: true });
       },
       onChanged: (cb) => {
         state.listeners.add(cb);
@@ -589,8 +650,14 @@ function createMockBridge(options: MockOptions = {}) {
           files: [{ path: 'index.js', text: 'console.log("<script>alert(1)</script>");' }],
         });
       },
-      execute: (capabilityId, actionId) => {
-        record('capabilities', 'execute', capabilityId, actionId);
+      execute: (capabilityId, actionId, trigger) => {
+        record(
+          'capabilities',
+          'execute',
+          capabilityId,
+          actionId,
+          ...(trigger === undefined ? [] : [trigger]),
+        );
         return Promise.resolve({
           ok: true,
           result:
@@ -598,6 +665,42 @@ function createMockBridge(options: MockOptions = {}) {
               ? { message: '已导出长截图（800×1600）' }
               : { message: '已保存为单个 HTML（1024 字节）' },
         });
+      },
+      setSetting: (id, key, value) => {
+        record('capabilities', 'setSetting', id, key, value);
+        const cap = state.capabilities.find((item) => item.id === id);
+        const setting = Array.isArray(cap?.settings)
+          ? cap.settings.find((item) => item && item.key === key)
+          : undefined;
+        const isDefault = value === null || value === undefined;
+        if (setting) {
+          setting.value = isDefault ? (setting.default ?? null) : value;
+          setting.stored = !isDefault;
+          return Promise.resolve({ ok: true, key, value: setting.value, isDefault });
+        }
+        return Promise.resolve({ ok: true, key, value, isDefault: true });
+      },
+      setSecret: (id, key, value) => {
+        record('capabilities', 'setSecret', id, key, value);
+        const cap = state.capabilities.find((item) => item.id === id);
+        const secret = Array.isArray(cap?.secrets)
+          ? cap.secrets.find((item) => item && item.key === key)
+          : undefined;
+        if (secret) secret.set = true;
+        return Promise.resolve({ ok: true });
+      },
+      clearSecret: (id, key) => {
+        record('capabilities', 'clearSecret', id, key);
+        const cap = state.capabilities.find((item) => item.id === id);
+        const secret = Array.isArray(cap?.secrets)
+          ? cap.secrets.find((item) => item && item.key === key)
+          : undefined;
+        if (secret) secret.set = false;
+        return Promise.resolve({ ok: true });
+      },
+      aiChannels: () => {
+        record('capabilities', 'aiChannels');
+        return Promise.resolve([]);
       },
     },
     ui: {
@@ -608,6 +711,14 @@ function createMockBridge(options: MockOptions = {}) {
       onThemeChanged: (listener) => {
         themeListeners.add(listener);
         return () => themeListeners.delete(listener);
+      },
+      onPageContextMenu: (listener) => {
+        pageMenuListeners.add(listener);
+        return () => pageMenuListeners.delete(listener);
+      },
+      onCapabilityUi: (listener) => {
+        capabilityUiListeners.add(listener);
+        return () => capabilityUiListeners.delete(listener);
       },
       favicon: (url) => {
         record('ui', 'favicon', url);
@@ -621,7 +732,7 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
   };
-  return { bridge, state, emitTheme };
+  return { bridge, state, emitTheme, emitPageMenu, emitCapabilityUi };
 }
 
 const uiDir = join(process.cwd(), 'patches/env-browser/ui');
@@ -711,6 +822,11 @@ beforeEach(() => {
   cleanupBrowser();
   document.body.innerHTML = '';
   document.documentElement.removeAttribute('data-theme');
+  try {
+    window.localStorage.clear();
+  } catch {
+    // Storage is optional in minimal hosts.
+  }
 });
 
 describe('独立浏览器界面', () => {
@@ -2026,14 +2142,22 @@ describe('独立浏览器界面', () => {
     ]);
     click(q('#menu-popover [data-capability-action="save"]'));
     await settle();
-    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual(['save-single-html', 'save']);
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual([
+      'save-single-html',
+      'save',
+      { source: 'menu' },
+    ]);
     expect(q<HTMLElement>('#menu-popover').hidden).toBe(true);
     expect(q('#toast').textContent).toContain('已保存为单个 HTML');
 
     click(q('#menu-btn'));
     click(q('#menu-popover [data-capability-action="capture"]'));
     await settle();
-    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual(['long-screenshot', 'capture']);
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual([
+      'long-screenshot',
+      'capture',
+      { source: 'menu' },
+    ]);
     expect(q('#toast').textContent).toContain('800×1600');
   });
 
@@ -2077,5 +2201,372 @@ describe('独立浏览器界面', () => {
     await settle();
     expect(called(state, 'passwords', 'importFirefoxProfile')).toBe(true);
     expect(q('#toast').textContent).toContain('已导入 1 条密码');
+  });
+});
+
+describe('能力界面槽位', () => {
+  it('页面右键菜单按点击目标给出内置项与能力贡献项，点击时带来源触发动作', async () => {
+    const { bridge, state, emitPageMenu } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://shop.example/item', title: 'Item', owner: 'user' }],
+      activeTabId: 'u1',
+      capabilities: [
+        {
+          id: 'link-grab',
+          version: '1.0.0',
+          name: '链接抓取',
+          app: { id: 'browser' },
+          enabled: true,
+          status: 'active',
+          permissions: ['downloads-handoff'],
+          contextMenus: [
+            {
+              id: 'grab-link',
+              label: '用 Motrix 下载链接',
+              contexts: ['link'],
+              action: 'grab',
+              documentUrlPatterns: ['https://shop.example/*'],
+            },
+            {
+              id: 'grab-image',
+              label: '用 Motrix 下载图片',
+              contexts: ['image'],
+              action: 'grab',
+              documentUrlPatterns: ['*://*/*'],
+            },
+            {
+              id: 'other-site',
+              label: '仅其他站点',
+              contexts: ['link'],
+              action: 'grab',
+              documentUrlPatterns: ['https://other.example/*'],
+            },
+          ],
+        },
+        {
+          id: 'disabled-cap',
+          version: '1.0.0',
+          name: '停用能力',
+          app: { id: 'browser' },
+          enabled: false,
+          status: 'disabled',
+          permissions: [],
+          contextMenus: [{ id: 'off', label: '停用项', contexts: ['page'], action: 'x' }],
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+
+    const menu = q<HTMLElement>('#page-menu');
+    const labels = () => Array.from(menu.querySelectorAll('.page-menu-item')).map((node) => node.textContent);
+    emitPageMenu({
+      tabId: 'u1',
+      webContentsId: 81,
+      x: 20,
+      y: 30,
+      contextType: 'link',
+      pageUrl: 'https://shop.example/item',
+      frameUrl: '',
+      linkUrl: 'https://cdn.example/file.zip',
+      linkText: 'file.zip',
+      srcUrl: '',
+      mediaType: '',
+      selectionText: '',
+      isEditable: false,
+    });
+    await settle();
+    expect(menu.hidden).toBe(false);
+    expect(labels()).toEqual([
+      '在新标签页打开链接',
+      '复制链接地址',
+      '用 Motrix 下载链接',
+      '后退',
+      '前进',
+      '重新加载',
+    ]);
+    expect(menu.style.left).toBe('20px');
+    expect(menu.style.top).toBe('30px');
+
+    click(menu.querySelectorAll('.page-menu-item')[2]!);
+    await settle();
+    expect(menu.hidden).toBe(true);
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual([
+      'link-grab',
+      'grab',
+      {
+        source: 'context-menu',
+        id: 'grab-link',
+        context: {
+          contextType: 'link',
+          pageUrl: 'https://shop.example/item',
+          frameUrl: '',
+          linkUrl: 'https://cdn.example/file.zip',
+          linkText: 'file.zip',
+          srcUrl: '',
+          mediaType: '',
+          selectionText: '',
+          x: 20,
+          y: 30,
+        },
+      },
+    ]);
+
+    emitPageMenu({
+      tabId: 'u1',
+      webContentsId: 81,
+      x: 8,
+      y: 9,
+      contextType: 'image',
+      pageUrl: 'https://shop.example/item',
+      frameUrl: '',
+      linkUrl: '',
+      linkText: '',
+      srcUrl: 'https://cdn.example/a.png',
+      mediaType: 'image',
+      selectionText: '',
+      isEditable: false,
+    });
+    await settle();
+    expect(labels()).toEqual([
+      '在新标签页打开图片',
+      '复制图片',
+      '复制图片地址',
+      '用 Motrix 下载图片',
+      '后退',
+      '前进',
+      '重新加载',
+    ]);
+    const copyImage = Array.from(menu.querySelectorAll<HTMLButtonElement>('.page-menu-item')).find(
+      (node) => node.textContent === '复制图片',
+    );
+    if (copyImage) click(copyImage);
+    await settle();
+    expect(lastCall(state, 'tabs', 'pageCommand')?.args).toEqual(['u1', 'copy']);
+
+    emitPageMenu({
+      tabId: 'u1',
+      webContentsId: 81,
+      x: 1,
+      y: 1,
+      contextType: 'page',
+      pageUrl: 'https://shop.example/item',
+      frameUrl: '',
+      linkUrl: '',
+      linkText: '',
+      srcUrl: '',
+      mediaType: '',
+      selectionText: '',
+      isEditable: true,
+    });
+    await settle();
+    expect(labels()).toEqual(['剪切', '复制', '粘贴', '全选', '后退', '前进', '重新加载']);
+
+    keydown('Escape');
+    expect(menu.hidden).toBe(true);
+  });
+
+  it('地址栏工具栏按页面匹配渲染能力按钮，支持隐藏、恢复与状态事件', async () => {
+    const { bridge, state, emitCapabilityUi } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://www.bilibili.com/video/BV1', title: 'B', owner: 'user' }],
+      activeTabId: 'u1',
+      capabilities: [
+        {
+          id: 'dark-mode',
+          version: '1.0.0',
+          name: '深色模式',
+          app: { id: 'browser' },
+          enabled: true,
+          status: 'active',
+          permissions: ['storage'],
+          toolbar: [
+            {
+              id: 'toggle',
+              label: '深色模式',
+              action: 'toggle',
+              documentUrlPatterns: ['*://*.bilibili.com/*'],
+              icon: 'data:image/svg+xml;base64,PHN2Zy8+',
+            },
+            {
+              id: 'always',
+              label: '始终深色',
+              action: 'always',
+              documentUrlPatterns: ['https://example.com/*'],
+            },
+            { id: 'optin', label: '默认隐藏', action: 'opt', defaultVisible: false },
+          ],
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+    const toolbar = q<HTMLElement>('#cap-toolbar');
+    expect(toolbar.children.length).toBe(1);
+    const button = toolbar.querySelector<HTMLButtonElement>('.cap-toolbar-btn')!;
+    expect(button.getAttribute('title')).toBe('深色模式');
+    expect(button.querySelector('img.cap-toolbar-icon')?.getAttribute('src')).toBe(
+      'data:image/svg+xml;base64,PHN2Zy8+',
+    );
+
+    click(button);
+    await settle();
+    expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual([
+      'dark-mode',
+      'toggle',
+      { source: 'toolbar', id: 'toggle' },
+    ]);
+
+    emitCapabilityUi({
+      capabilityId: 'dark-mode',
+      buttonId: 'toggle',
+      state: { active: true, badge: '开', title: '深色模式：已开启' },
+    });
+    await settle();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.classList.contains('is-active')).toBe(true);
+    expect(button.querySelector('.cap-toolbar-badge')?.textContent).toBe('开');
+    expect(button.getAttribute('title')).toBe('深色模式：已开启');
+
+    button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const hide = q<HTMLButtonElement>('#page-menu .page-menu-item');
+    expect(hide.textContent).toBe('隐藏「深色模式」');
+    click(hide);
+    await settle();
+    expect(toolbar.children.length).toBe(0);
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="capabilities"]'));
+    await settle();
+    const card = q('.capability-card[data-capability-id="dark-mode"]');
+    const toggles = Array.from(
+      card.querySelectorAll<HTMLInputElement>('.cap-settings input[type="checkbox"]'),
+    );
+    expect(toggles.map((node) => node.getAttribute('aria-label'))).toEqual([
+      '深色模式 在工具栏显示',
+      '始终深色 在工具栏显示',
+      '默认隐藏 在工具栏显示',
+    ]);
+    expect(toggles.map((node) => node.checked)).toEqual([false, true, false]);
+    toggles[0]!.checked = true;
+    toggles[0]!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    click(q('#user-tabs [data-tab-id="u1"]'));
+    await settle();
+    expect(q('#cap-toolbar').children.length).toBe(1);
+  });
+
+  it('能力卡片渲染设置表单与密钥输入，改动写入主进程且密钥只写不读', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://example.com/', title: 'E', owner: 'user' }],
+      activeTabId: 'u1',
+      capabilities: [
+        {
+          id: 'translate',
+          version: '1.0.0',
+          name: '网页翻译',
+          app: { id: 'browser' },
+          enabled: true,
+          status: 'active',
+          permissions: ['ai', 'storage'],
+          settings: [
+            {
+              key: 'engine',
+              type: 'ai-channel',
+              label: '翻译渠道',
+              description: '翻译请求发往所选渠道',
+              default: '',
+            },
+            { key: 'bilingual', type: 'boolean', label: '双语对照', default: false },
+            { key: 'maxBatch', type: 'number', label: '每批段落', default: 24, min: 1, max: 200, step: 1 },
+            {
+              key: 'mode',
+              type: 'select',
+              label: '模式',
+              default: 'replace',
+              options: [
+                { value: 'replace', label: '原位替换' },
+                { value: 'dual', label: '双语' },
+              ],
+            },
+            { key: 'style', type: 'string', label: '样式', default: 'plain' },
+          ],
+          secrets: [{ key: 'apiKey', label: '自定义 API Key', description: '留空使用内置渠道', set: false }],
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="capabilities"]'));
+    await settle();
+    const card = q('.capability-card[data-capability-id="translate"]');
+    expect(card.textContent).toContain('翻译渠道');
+    expect(card.textContent).toContain('自定义 API Key');
+
+    const bilingual = q<HTMLInputElement>(
+      '.capability-card[data-capability-id="translate"] input[aria-label="双语对照"]',
+    );
+    bilingual.checked = true;
+    bilingual.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(lastCall(state, 'capabilities', 'setSetting')?.args).toEqual(['translate', 'bilingual', true]);
+
+    const maxBatch = q<HTMLInputElement>(
+      '.capability-card[data-capability-id="translate"] input[aria-label="每批段落"]',
+    );
+    setInput(maxBatch, '48');
+    maxBatch.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(lastCall(state, 'capabilities', 'setSetting')?.args).toEqual(['translate', 'maxBatch', 48]);
+
+    const mode = q<HTMLSelectElement>(
+      '.capability-card[data-capability-id="translate"] select[aria-label="模式"]',
+    );
+    expect(Array.from(mode.options).map((option) => option.value)).toEqual(['', 'replace', 'dual']);
+    mode.value = 'dual';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(lastCall(state, 'capabilities', 'setSetting')?.args).toEqual(['translate', 'mode', 'dual']);
+
+    const batchRow = Array.from(card.querySelectorAll<HTMLElement>('.cap-setting-row')).find((row) =>
+      row.textContent?.includes('每批段落'),
+    );
+    const reset = batchRow
+      ? Array.from(batchRow.querySelectorAll<HTMLButtonElement>('button')).find(
+          (node) => node.textContent === '恢复默认',
+        )
+      : undefined;
+    expect(reset?.disabled).toBe(false);
+    if (reset) click(reset);
+    await settle();
+    expect(lastCall(state, 'capabilities', 'setSetting')?.args).toEqual(['translate', 'maxBatch', null]);
+
+    const secretInput = q<HTMLInputElement>(
+      '.capability-card[data-capability-id="translate"] input[type="password"]',
+    );
+    expect(secretInput.value).toBe('');
+    setInput(secretInput, 'sk-test-123');
+    const secretButtons = () =>
+      Array.from(
+        q('.capability-card[data-capability-id="translate"]').querySelectorAll<HTMLButtonElement>(
+          '.cap-secret-row .btn',
+        ),
+      );
+    const saveSecret = secretButtons().find((node) => node.textContent === '保存');
+    if (saveSecret) click(saveSecret);
+    await settle();
+    expect(lastCall(state, 'capabilities', 'setSecret')?.args).toEqual([
+      'translate',
+      'apiKey',
+      'sk-test-123',
+    ]);
+    expect(secretInput.value).toBe('');
+    expect(secretInput.getAttribute('placeholder')).toBe('已设置，留空保持不变');
+
+    const clearSecret = secretButtons().find((node) => node.textContent === '清除');
+    expect(clearSecret?.disabled).toBe(false);
+    if (clearSecret) click(clearSecret);
+    await settle();
+    expect(lastCall(state, 'capabilities', 'clearSecret')?.args).toEqual(['translate', 'apiKey']);
+    expect(secretInput.getAttribute('placeholder')).toBe('尚未设置');
   });
 });
