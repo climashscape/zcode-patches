@@ -139,6 +139,7 @@ export interface EnvBrowserBridge {
   ui: {
     getTheme(): Promise<unknown>;
     onThemeChanged(listener: (theme: unknown) => void): () => void;
+    favicon(url: string): Promise<unknown>;
     openExternal(url: string): Promise<unknown>;
   };
 }

@@ -169,6 +169,7 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
           }
         };
       },
+      favicon: (url: string): Promise<unknown> => call('ui', 'favicon', url),
       openExternal: (url: string): Promise<unknown> => call('ui', 'openExternal', url),
     },
     app: {

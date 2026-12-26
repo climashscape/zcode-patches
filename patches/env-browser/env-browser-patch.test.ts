@@ -1638,6 +1638,7 @@ describe('env-browser preload payloads', () => {
     expect(typeof bridge.tabs.onChanged).toBe('function');
     expect(typeof bridge.ui.openExternal).toBe('function');
     expect(typeof bridge.ui.onThemeChanged).toBe('function');
+    expect(typeof bridge.ui.favicon).toBe('function');
 
     await bridge.tabs.list();
     expect(invokes.at(-1)).toEqual({
@@ -2330,6 +2331,44 @@ describe('env-browser main payload lifecycle', () => {
       payload: { theme: 'dark' },
     });
     expect(await Promise.resolve(harness.call('ui', 'getTheme'))).toBe('dark');
+  });
+
+  it('discovers a bookmark favicon from the site HTML', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    harness.sessionFetch.handler = (url) => {
+      if (url === 'https://mail.example.com/') {
+        const html = Buffer.from(
+          '<html><head><link rel="icon" href="/assets/icon.png"></head></html>',
+          'utf8',
+        );
+        return {
+          ok: true,
+          status: 200,
+          url,
+          headers: { get: () => 'text/html; charset=utf-8' },
+          arrayBuffer: () =>
+            Promise.resolve(html.buffer.slice(html.byteOffset, html.byteOffset + html.byteLength)),
+        };
+      }
+      if (url === 'https://mail.example.com/assets/icon.png') {
+        const icon = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'image/png' },
+          arrayBuffer: () => Promise.resolve(icon.buffer),
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        headers: { get: () => null },
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+      };
+    };
+    const dataUrl = await Promise.resolve(harness.call('ui', 'favicon', ['https://mail.example.com/']));
+    expect(dataUrl).toBe('data:image/png;base64,iVBORw==');
   });
 
   it('opens guest popup requests as tabs and allows internal zcode tabs', async () => {

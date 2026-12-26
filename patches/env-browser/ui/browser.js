@@ -60,6 +60,7 @@
     bookmarkIndex: new Map(),
     bookmarkPopoverFolderId: null,
     bookmarkPopoverOverflow: false,
+    bookmarkPopoverAnchor: null,
     bookmarkBarEntries: [],
     bookmarkOverflowButton: null,
     bookmarkOverflowNodes: [],
@@ -87,6 +88,7 @@
     capabilities: { items: [], loading: false, error: '', busy: new Set() },
     webviews: new Map(),
     navState: new Map(),
+    faviconRequests: new Map(),
     addressDirty: false,
     addressTabId: undefined,
     theme: 'light',
@@ -231,6 +233,20 @@
     return svg;
   }
 
+  function requestFaviconData(url, originKey) {
+    const existing = state.faviconRequests.get(originKey);
+    if (existing) return existing;
+    const bridge = getBridge();
+    const ui = bridge && bridge.ui ? bridge.ui : null;
+    if (!ui || typeof ui.favicon !== 'function') return Promise.resolve(null);
+    const pending = Promise.resolve()
+      .then(() => ui.favicon(url))
+      .then((value) => (typeof value === 'string' && /^data:image\//i.test(value) ? value : null))
+      .catch(() => null);
+    state.faviconRequests.set(originKey, pending);
+    return pending;
+  }
+
   function bookmarkFavicon(url, size = 14) {
     let parsed = null;
     try {
@@ -251,8 +267,20 @@
       loading: 'lazy',
       attrs: { alt: '', referrerpolicy: 'no-referrer' },
     });
+    let fallbackTried = false;
     img.addEventListener('error', () => {
-      wrap.replaceChildren(makeIcon('bookmark', size));
+      if (fallbackTried) {
+        wrap.replaceChildren(makeIcon('bookmark', size));
+        return;
+      }
+      fallbackTried = true;
+      void requestFaviconData(url, parsed.origin).then((dataUrl) => {
+        if (!dataUrl) {
+          wrap.replaceChildren(makeIcon('bookmark', size));
+          return;
+        }
+        img.src = dataUrl;
+      });
     });
     wrap.append(img);
     return wrap;
@@ -1339,17 +1367,39 @@
   }
 
   function positionPopover(pop, anchor, width) {
-    let left = 8;
-    let top = 8;
-    if (anchor && typeof anchor.getBoundingClientRect === 'function') {
-      const rect = anchor.getBoundingClientRect();
-      const viewportWidth = window.innerWidth || 1024;
-      const viewportHeight = window.innerHeight || 768;
-      const popWidth = Math.max(width || 220, 180);
+    if (!pop) return;
+    const root = document.documentElement;
+    const viewportWidth = (root && root.clientWidth) || window.innerWidth || 1024;
+    const viewportHeight = (root && root.clientHeight) || window.innerHeight || 768;
+    const margin = 8;
+    const rect =
+      anchor && typeof anchor.getBoundingClientRect === 'function'
+        ? anchor.getBoundingClientRect()
+        : null;
+    const measured =
+      typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
+    const fallbackWidth = Math.max(width || 220, 180);
+    const popWidth =
+      measured && Number.isFinite(measured.width) && measured.width > 0
+        ? measured.width
+        : fallbackWidth;
+    const popHeight =
+      measured && Number.isFinite(measured.height) && measured.height > 0 ? measured.height : 0;
+    const maxLeft = Math.max(margin, viewportWidth - popWidth - margin);
+    let left = margin;
+    let top = margin;
+    if (rect) {
       left = pop === els.menuPopover ? rect.right - popWidth : rect.left;
-      left = Math.max(8, Math.min(left, Math.max(8, viewportWidth - popWidth - 8)));
+      left = Math.max(margin, Math.min(left, maxLeft));
       top = rect.bottom + 4;
-      if (top > viewportHeight - 180) top = Math.max(8, viewportHeight - 220);
+      if (popHeight > 0) {
+        if (top + popHeight > viewportHeight - margin) {
+          const above = rect.top - popHeight - 4;
+          top = above >= margin ? above : Math.max(margin, viewportHeight - popHeight - margin);
+        }
+      } else if (top > viewportHeight - 180) {
+        top = Math.max(margin, viewportHeight - 220);
+      }
     }
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
@@ -1370,6 +1420,7 @@
     els.bookmarkPopover.replaceChildren();
     state.bookmarkPopoverFolderId = null;
     state.bookmarkPopoverOverflow = false;
+    state.bookmarkPopoverAnchor = null;
     syncPopoverDismissLayer();
   }
 
@@ -1428,6 +1479,7 @@
     closeMenuPopover();
     state.bookmarkPopoverFolderId = folder.id;
     state.bookmarkPopoverOverflow = false;
+    state.bookmarkPopoverAnchor = anchor;
     const nodes = [el('div', { class: 'popover-heading', text: nodeTitle(folder, '未命名文件夹') })];
     const list = buildBookmarkMenuChildren(folder, 0);
     if (list) nodes.push(list);
@@ -1503,6 +1555,7 @@
     closeMenuPopover();
     state.bookmarkPopoverFolderId = null;
     state.bookmarkPopoverOverflow = true;
+    state.bookmarkPopoverAnchor = anchor;
     renderBookmarkOverflowPopover(anchor);
   }
 
@@ -4888,6 +4941,16 @@
       () => {
         updateTabOverflowFade();
         updateBookmarksOverflow();
+        if (els.menuPopover && !els.menuPopover.hidden && els.menuBtn) {
+          positionPopover(els.menuPopover, els.menuBtn, 360);
+        }
+        if (
+          els.bookmarkPopover &&
+          !els.bookmarkPopover.hidden &&
+          state.bookmarkPopoverAnchor
+        ) {
+          positionPopover(els.bookmarkPopover, state.bookmarkPopoverAnchor, 280);
+        }
       },
       { signal },
     );

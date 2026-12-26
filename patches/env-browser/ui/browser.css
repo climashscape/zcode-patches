@@ -1007,6 +1007,7 @@ button:disabled {
   position: fixed;
   z-index: 90;
   min-width: 200px;
+  max-width: calc(100vw - 16px);
   max-height: 65vh;
   padding: 6px;
   overflow: auto;
@@ -1067,7 +1068,7 @@ button:disabled {
 
 .bookmark-popover {
   min-width: 240px;
-  max-width: 340px;
+  max-width: min(340px, calc(100vw - 16px));
 }
 
 .popover-heading {

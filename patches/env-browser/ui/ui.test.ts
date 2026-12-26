@@ -125,6 +125,7 @@ interface MockBridge {
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
     onThemeChanged(listener: (theme: 'light' | 'dark') => void): () => void;
+    favicon(url: string): Promise<string | null>;
   };
   app: {
     openSessionHere(options?: { url?: string }): Promise<{
@@ -162,6 +163,7 @@ interface MockOptions {
   locked?: boolean;
   capabilities?: MockCapability[];
   theme?: 'light' | 'dark';
+  faviconData?: string | null;
   sessionHereResult?: { ok: boolean; canceled?: boolean; workspacePath?: string; error?: string };
 }
 
@@ -606,6 +608,10 @@ function createMockBridge(options: MockOptions = {}) {
       onThemeChanged: (listener) => {
         themeListeners.add(listener);
         return () => themeListeners.delete(listener);
+      },
+      favicon: (url) => {
+        record('ui', 'favicon', url);
+        return Promise.resolve(options.faviconData ?? null);
       },
     },
     app: {
@@ -1381,7 +1387,7 @@ describe('独立浏览器界面', () => {
   });
 
   it('书签网站图标加载失败时回退到通用书签图标', async () => {
-    const { bridge } = createMockBridge({
+    const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
       activeTabId: 'u1',
       tree: {
@@ -1396,8 +1402,31 @@ describe('独立浏览器界面', () => {
     const img = wrap.querySelector('img')!;
     expect(img.getAttribute('src')).toBe('https://mail.example.com/favicon.ico');
     img.dispatchEvent(new Event('error'));
+    await settle();
     expect(wrap.querySelector('img')).toBeNull();
     expect(wrap.querySelector('svg')).toBeTruthy();
+    expect(state.calls.some((call) => call.module === 'ui' && call.method === 'favicon')).toBe(true);
+  });
+
+  it('书签站内图标发现成功时使用站点数据图标替换', async () => {
+    const faviconData = 'data:image/png;base64,iVBORw0KGgo=';
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'b1', title: 'Example Mail', url: 'https://mail.example.com/' }],
+      },
+      faviconData,
+    });
+    startBrowser(bridge);
+    await settle();
+    const wrap = q<HTMLElement>('#bookmarks-bar .bookmark-favicon');
+    const img = wrap.querySelector('img')!;
+    img.dispatchEvent(new Event('error'));
+    await settle();
+    expect(wrap.querySelector('img')?.getAttribute('src')).toBe(faviconData);
   });
 
   it('多选书签拖拽到同文件夹内时按原位置落点排序', async () => {

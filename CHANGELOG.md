@@ -39,7 +39,7 @@
 - The address bar can shrink to 64px and the tab strip can grow to 640px/52vw; overflowing tabs fade out at the right edge instead of being hard-clipped, and overflowing bookmarks collapse into a chevron menu pinned to the right edge and centered on the same column as the top-right menu button instead of scrolling horizontally.
 - Bookmarks inside the collapsed more-bookmarks popover can be dragged to reorder or move onto bookmarks-bar targets, including into folders; clicking a folder in that popover now opens and lists its bookmarks instead of closing the popover.
 - The browser menu popover is split into a top capability-actions group and a bottom built-in settings group, separated by a divider; each group uses a two-column grid whose odd last item spans the full row.
-- Bookmark favicons load the site's `/favicon.ico` and fall back to the generic bookmark glyph; no third-party icon service is queried.
+- Bookmark favicons load the site's `/favicon.ico`, then discover `<link rel="icon">` icons from the site page (or its apple-touch-icon / favicon root paths) before falling back to the generic bookmark glyph; no third-party icon service is queried.
 - The `env-browser` window follows live Electron `nativeTheme` updates, offers a three-state theme switch (follow system / light / dark) in the page menu, and uses the ZCode light and dark color palette for its chrome.
 
 ## [0.3.0] - 2026-12-22

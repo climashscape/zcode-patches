@@ -4763,6 +4763,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     switch (method) {
       case 'getTheme':
         return currentThemeName();
+      case 'favicon':
+        return discoverSiteFavicon(typeof args[0] === 'string' ? args[0] : '');
       case 'openExternal': {
         const url = nonEmptyString(args[0], 'external url').trim();
         let parsed: URL;
@@ -5080,8 +5082,192 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   interface ExportFetchResponseLike {
     ok?: boolean;
     status?: number;
+    url?: string;
     headers?: { get?(name: string): string | null };
     arrayBuffer?(): Promise<ArrayBuffer>;
+  }
+
+  const MAX_FAVICON_PAGE_BYTES = 4 * 1024 * 1024;
+  const MAX_FAVICON_ICON_BYTES = 512 * 1024;
+  const faviconCache = new Map<string, { dataUrl: string | null; expiresAt: number }>();
+
+  function htmlAttrValue(tag: string, name: string): string {
+    const pattern = new RegExp(
+      `(?:^|[\\s<])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`,
+      'i',
+    );
+    const match = pattern.exec(tag);
+    return match ? (match[1] ?? match[2] ?? match[3] ?? '') : '';
+  }
+
+  function decodeHtmlAttribute(value: string): string {
+    return value
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .trim();
+  }
+
+  function extractFaviconCandidates(html: string, pageUrl: string): string[] {
+    const head = html.slice(0, 300_000);
+    let base = pageUrl;
+    const baseTag = /<base\b[^>]*>/i.exec(head);
+    if (baseTag) {
+      const href = decodeHtmlAttribute(htmlAttrValue(baseTag[0], 'href'));
+      if (href) {
+        try {
+          base = new URL(href, pageUrl).href;
+        } catch {
+          // Keep the page URL as base.
+        }
+      }
+    }
+    const candidates: string[] = [];
+    const linkPattern = /<link\b[^>]*>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = linkPattern.exec(head))) {
+      const tag = match[0];
+      const rel = decodeHtmlAttribute(htmlAttrValue(tag, 'rel')).toLowerCase();
+      if (!rel) continue;
+      const tokens = rel.split(/\s+/);
+      if (
+        !tokens.some(
+          (token) =>
+            token === 'icon' ||
+            token === 'shortcut' ||
+            token === 'apple-touch-icon' ||
+            token === 'apple-touch-icon-precomposed' ||
+            token === 'mask-icon',
+        )
+      ) {
+        continue;
+      }
+      const href = decodeHtmlAttribute(htmlAttrValue(tag, 'href'));
+      if (!href || /^data:/i.test(href)) continue;
+      try {
+        const absolute = new URL(href, base).href;
+        if (/^https?:/i.test(absolute)) candidates.push(absolute);
+      } catch {
+        // Skip malformed href values.
+      }
+    }
+    return [...new Set(candidates)];
+  }
+
+  function faviconMime(bytes: Uint8Array, contentType: string | null, url: string): string | null {
+    const header = contentType ? contentType.split(';')[0]!.trim().toLowerCase() : '';
+    if (header.startsWith('image/')) return header;
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
+    if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00)
+      return 'image/x-icon';
+    if (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    const text = Buffer.from(bytes.slice(0, 200)).toString('utf8').trimStart();
+    if (text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'))) {
+      return 'image/svg+xml';
+    }
+    if (/\.ico(\?|$)/i.test(url)) return 'image/x-icon';
+    return null;
+  }
+
+  async function fetchFaviconDataUrl(
+    candidate: string,
+    doFetch: (url: string) => Promise<unknown>,
+  ): Promise<string | null> {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    } catch {
+      return null;
+    }
+    try {
+      const response = await doFetch(candidate);
+      const info = response as ExportFetchResponseLike | null;
+      const status = typeof info?.status === 'number' ? info.status : 0;
+      if (info?.ok === false || status >= 400 || typeof info?.arrayBuffer !== 'function') return null;
+      let contentType: string | null = null;
+      try {
+        contentType =
+          typeof info.headers?.get === 'function' ? (info.headers.get('content-type') ?? null) : null;
+      } catch {
+        contentType = null;
+      }
+      const bytes = new Uint8Array(await info.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_FAVICON_ICON_BYTES) return null;
+      const mime = faviconMime(bytes, typeof contentType === 'string' ? contentType : null, candidate);
+      if (!mime) return null;
+      return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
+  async function discoverSiteFavicon(rawUrl: string): Promise<string | null> {
+    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    let page: URL;
+    try {
+      page = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (page.protocol !== 'http:' && page.protocol !== 'https:') return null;
+    const key = page.origin;
+    const cached = faviconCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.dataUrl;
+    const doFetch = resolveExportFetch();
+    let dataUrl: string | null = null;
+    if (doFetch) {
+      try {
+        const response = await doFetch(page.href);
+        const info = response as ExportFetchResponseLike | null;
+        const status = typeof info?.status === 'number' ? info.status : 0;
+        if (info && info.ok !== false && status < 400 && typeof info.arrayBuffer === 'function') {
+          const pageBytes = new Uint8Array(await info.arrayBuffer());
+          if (pageBytes.byteLength > 0 && pageBytes.byteLength <= MAX_FAVICON_PAGE_BYTES) {
+            const html = Buffer.from(pageBytes).toString('utf8');
+            const resolvedBase = typeof info.url === 'string' && info.url ? info.url : page.href;
+            const candidates = extractFaviconCandidates(html, resolvedBase);
+            for (const candidate of candidates.slice(0, 4)) {
+              dataUrl = await fetchFaviconDataUrl(candidate, doFetch);
+              if (dataUrl) break;
+            }
+          }
+        }
+      } catch {
+        // Fall through to the conventional root icon paths.
+      }
+      if (!dataUrl) {
+        for (const suffix of ['/apple-touch-icon.png', '/favicon.ico']) {
+          let candidate = '';
+          try {
+            candidate = new URL(suffix, page.origin).href;
+          } catch {
+            candidate = '';
+          }
+          if (!candidate) continue;
+          dataUrl = await fetchFaviconDataUrl(candidate, doFetch);
+          if (dataUrl) break;
+        }
+      }
+    }
+    if (faviconCache.size >= 256) faviconCache.clear();
+    faviconCache.set(key, {
+      dataUrl,
+      expiresAt: Date.now() + (dataUrl ? 24 * 60 * 60 * 1000 : 10 * 60 * 1000),
+    });
+    return dataUrl;
   }
 
   function resolveExportFetch(): ((url: string) => Promise<unknown>) | null {
