@@ -131,7 +131,9 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       apply: (): Promise<unknown> => call('cookies', 'apply'),
     },
     history: {
-      search: (query: string, limit?: number): Promise<unknown> => call('history', 'search', query, limit),
+      count: (query: string): Promise<unknown> => call('history', 'count', query),
+      search: (query: string, limit?: number, offset?: number): Promise<unknown> =>
+        call('history', 'search', query, limit, offset),
       remove: (urlOrId: string): Promise<unknown> => call('history', 'remove', urlOrId),
       clear: (): Promise<unknown> => call('history', 'clear'),
       importFirefoxProfile: (profileDir?: string): Promise<unknown> =>

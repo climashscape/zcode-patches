@@ -78,6 +78,7 @@ import {
   type PageInjection,
 } from '../lib/capability-runtime.js';
 import {
+  countSearchHistory,
   mergeImported,
   parseHistory,
   recordVisit,
@@ -1753,7 +1754,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
         return;
       }
-      const entries = loadHistory();
+      const entries = readHistoryOrNull();
+      if (entries === null) return;
       const next = recordVisit(entries, {
         url,
         title: typeof title === 'string' ? title : '',
@@ -3263,14 +3265,40 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }));
   }
 
-  function loadHistory(): HistoryEntry[] {
+  let preservedUnreadableHistorySignature: string | null = null;
+  function preserveUnreadableHistory(): void {
+    try {
+      const stat = fs.statSync(historyFile);
+      const signature = `${stat.size ?? 0}:${stat.mtimeMs ?? 0}`;
+      if (signature === preservedUnreadableHistorySignature) return;
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:TZ.]/g, '')
+        .slice(0, 14);
+      const backupPath = `${historyFile}.unreadable-${stamp}`;
+      fs.writeFileSync(backupPath, fs.readFileSync(historyFile, 'utf8'), { mode: 0o600 });
+      preservedUnreadableHistorySignature = signature;
+      logBrowser(`preserved unreadable history at ${backupPath}`);
+    } catch (error) {
+      logBrowser(`preserve unreadable history failed: ${errorMessage(error)}`);
+    }
+  }
+
+  // Null means the file exists but failed to parse; mutating callers skip the write so
+  // a broken parse can never replace the stored history with just the newest visit.
+  function readHistoryOrNull(): HistoryEntry[] | null {
     try {
       if (!fs.existsSync(historyFile)) return [];
       return parseHistory(fs.readFileSync(historyFile, 'utf8'));
     } catch (error) {
       logBrowser(`load history failed: ${errorMessage(error)}`);
-      return [];
+      preserveUnreadableHistory();
+      return null;
     }
+  }
+
+  function loadHistory(): HistoryEntry[] {
+    return readHistoryOrNull() ?? [];
   }
 
   function saveHistory(entries: readonly HistoryEntry[]): void {
@@ -3286,7 +3314,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const profile = resolveFirefoxProfilePath(rawProfileDir);
     const read = readFirefoxHistory(profile, createFirefoxRunner());
     if (!read.ok) throw new Error(describeFirefoxError('读取 Firefox 历史记录', read.error));
-    const merged = mergeImported(loadHistory(), read.records);
+    const current = readHistoryOrNull();
+    if (current === null) throw new Error('env-browser: history file is unreadable; import skipped');
+    const merged = mergeImported(current, read.records);
     saveHistory(merged);
     return { ok: true, imported: read.records.length };
   }
@@ -3843,7 +3873,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
       case 'history.remove': {
         const target = ipcNonEmptyString(params.target, 'history url or id');
-        saveHistory(removeHistory(loadHistory(), target));
+        const entries = readHistoryOrNull();
+        if (entries === null) throw codedError('corrupt', 'history file is unreadable; remove skipped');
+        saveHistory(removeHistory(entries, target));
         return { ok: true };
       }
       case 'history.clear':
@@ -5301,7 +5333,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }),
       remove: guarded('history', (...args: unknown[]) => {
         const target = nonEmptyString(args[0], 'history url or id');
-        saveHistory(removeHistory(loadHistory(), target));
+        const entries = readHistoryOrNull();
+        if (entries === null) throw new Error('env-browser: history file is unreadable; remove skipped');
+        saveHistory(removeHistory(entries, target));
         return { ok: true };
       }),
     });
@@ -6031,12 +6065,19 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         if (typeof args[1] === 'number' && Number.isFinite(args[1])) {
           limit = Math.max(0, Math.floor(args[1]));
         }
-        return searchHistory(loadHistory(), query, limit).map(cloneHistoryEntry);
+        const offset =
+          typeof args[2] === 'number' && Number.isFinite(args[2]) ? Math.max(0, Math.floor(args[2])) : 0;
+        return searchHistory(loadHistory(), query, limit, offset).map(cloneHistoryEntry);
+      }
+      case 'count': {
+        const query = typeof args[0] === 'string' ? args[0] : '';
+        return countSearchHistory(loadHistory(), query);
       }
       case 'remove': {
         const target = nonEmptyString(args[0], 'history url or id');
-        const next = removeHistory(loadHistory(), target);
-        saveHistory(next);
+        const entries = readHistoryOrNull();
+        if (entries === null) throw new Error('env-browser: history file is unreadable; remove skipped');
+        saveHistory(removeHistory(entries, target));
         return { ok: true };
       }
       case 'clear':

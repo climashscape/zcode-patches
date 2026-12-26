@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -1669,6 +1670,18 @@ describe('env-browser preload payloads', () => {
     expect(typeof bridge.ui.openExternal).toBe('function');
     expect(typeof bridge.ui.onThemeChanged).toBe('function');
     expect(typeof bridge.ui.favicon).toBe('function');
+    expect(typeof bridge.history.count).toBe('function');
+
+    await bridge.history.count('example');
+    expect(invokes.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.call,
+      args: [{ module: 'history', method: 'count', args: ['example'] }],
+    });
+    await bridge.history.search('example', 50, 100);
+    expect(invokes.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.call,
+      args: [{ module: 'history', method: 'search', args: ['example', 50, 100] }],
+    });
 
     await bridge.tabs.list();
     expect(invokes.at(-1)).toEqual({
@@ -5582,6 +5595,36 @@ describe('env-browser browser IPC bridge', () => {
       schemaVersion: 1,
       entries: [],
     });
+
+    // A legacy row with a zero first-visit time still loads, reusing its last visit time.
+    writeFileSync(
+      join(stateDir, 'history.json'),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        entries: [{ ...historyEntry, firstVisitAt: 0, lastVisitAt: 2000 }],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    writeIpcRequest(stateDir, 'req-history-legacy', 'history.search', { query: 'history.example' });
+    const legacySearch = await waitForIpcResponse(stateDir, 'req-history-legacy');
+    expect(legacySearch.ok).toBe(true);
+    expect(legacySearch.result).toEqual([{ ...historyEntry, firstVisitAt: 2000, lastVisitAt: 2000 }]);
+
+    // An unreadable file is copied aside and never overwritten by a failed mutation.
+    writeFileSync(join(stateDir, 'history.json'), '{bad json', { mode: 0o600 });
+    writeIpcRequest(stateDir, 'req-history-broken-search', 'history.search', {});
+    const brokenSearch = await waitForIpcResponse(stateDir, 'req-history-broken-search');
+    expect(brokenSearch).toEqual({ id: 'req-history-broken-search', ok: true, result: [] });
+    writeIpcRequest(stateDir, 'req-history-broken-remove', 'history.remove', {
+      target: 'https://history.example/page',
+    });
+    const brokenRemove = await waitForIpcResponse(stateDir, 'req-history-broken-remove');
+    expect(brokenRemove.ok).toBe(false);
+    expect((brokenRemove.error as { code?: string }).code).toBe('corrupt');
+    expect(readFileSync(join(stateDir, 'history.json'), 'utf8')).toBe('{bad json');
+    expect(readdirSync(stateDir).filter((name) => name.startsWith('history.json.unreadable-'))).toHaveLength(
+      1,
+    );
   }, 30_000);
 
   it('serves password vault requests, enforces locking and never logs secrets', async () => {

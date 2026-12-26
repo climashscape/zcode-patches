@@ -22,7 +22,7 @@
   const STORAGE_PARTITION = 'persist:zcode-embedded-browser';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const SEARCH_URL = 'https://www.bing.com/search?q=';
-  const HISTORY_LIMIT = 200;
+  const LIST_PAGE_SIZE = 50;
   const DEFAULT_QUICK_LINKS = [
     { title: 'GitHub', url: 'https://github.com/' },
     { title: 'MDN Web Docs', url: 'https://developer.mozilla.org/' },
@@ -71,12 +71,13 @@
       draggingIds: [],
       dropIndicatorEl: null,
       dropPosition: null,
+      listPage: 0,
     },
-    cookies: { loaded: false, loading: false, error: '', total: 0, sites: [], backups: [] },
+    cookies: { loaded: false, loading: false, error: '', total: 0, sites: [], backups: [], page: 0 },
     newtabLoaded: false,
     newtabLoading: false,
     recentHistory: [],
-    history: { query: '', entries: [], loading: false, error: '' },
+    history: { query: '', entries: [], page: 0, total: 0, loading: false, error: '' },
     passwords: {
       unlocked: false,
       checked: false,
@@ -85,8 +86,9 @@
       revealed: new Set(),
       loading: false,
       error: '',
+      page: 0,
     },
-    capabilities: { items: [], loading: false, error: '', busy: new Set() },
+    capabilities: { items: [], loading: false, error: '', busy: new Set(), page: 0 },
     pageMenu: null,
     pageMenuUnsubscribe: null,
     capabilityUiUnsubscribe: null,
@@ -347,6 +349,37 @@
     field.append(el('span', { class: 'form-label', text: label }), control);
     if (hint) field.append(el('span', { class: 'form-hint', text: hint }));
     return field;
+  }
+
+  /** Slice one page out of a list; out-of-range pages clamp to the last page. */
+  function paginateList(items, page) {
+    const list = Array.isArray(items) ? items : [];
+    const pages = Math.max(1, Math.ceil(list.length / LIST_PAGE_SIZE));
+    const current = Math.min(Math.max(0, Number.isFinite(page) ? Math.floor(page) : 0), pages - 1);
+    const start = current * LIST_PAGE_SIZE;
+    return { items: list.slice(start, start + LIST_PAGE_SIZE), page: current, pages, total: list.length };
+  }
+
+  function buildPager(info, onPage) {
+    if (!info || info.pages <= 1) return null;
+    const bar = el('nav', { class: 'pager', attrs: { 'aria-label': '分页' } });
+    bar.append(
+      buttonNode('上一页', {
+        kind: 'btn-sm pager-prev',
+        disabled: info.page <= 0,
+        onClick: () => onPage(info.page - 1),
+      }),
+      el('span', {
+        class: 'pager-status',
+        text: `第 ${info.page + 1} / ${info.pages} 页 · 共 ${info.total} 条`,
+      }),
+      buttonNode('下一页', {
+        kind: 'btn-sm pager-next',
+        disabled: info.page >= info.pages - 1,
+        onClick: () => onPage(info.page + 1),
+      }),
+    );
+    return bar;
   }
 
   function errorText(error) {
@@ -3158,6 +3191,7 @@
       );
       item.addEventListener('click', () => {
         state.bookmarkManager.selectedFolderId = node.id;
+        state.bookmarkManager.listPage = 0;
         renderInternalPanel();
       });
       bindBookmarkDropTarget(item, node.id);
@@ -3166,12 +3200,19 @@
     const pathNodes = folderPathNodes(tree, selected.id) || [tree];
     const breadcrumb = pathNodes.map((node) => nodeTitle(node, '书签')).join(' / ');
     const children = Array.isArray(selected.children) ? selected.children : [];
+    const childrenPage = paginateList(children, state.bookmarkManager.listPage);
+    state.bookmarkManager.listPage = childrenPage.page;
     const list = el('div', { class: 'folder-list' });
     if (!children.length) list.append(emptyText('此文件夹为空'));
-    children.forEach((child) => {
+    childrenPage.items.forEach((child) => {
       if (isFolderNode(child)) list.append(buildBookmarkRow(child, true, selected.id));
       else if (isBookmarkNode(child)) list.append(buildBookmarkRow(child, false, selected.id));
     });
+    const listPager = buildPager(childrenPage, (next) => {
+      state.bookmarkManager.listPage = Math.max(0, next);
+      renderInternalPanel();
+    });
+    if (listPager) list.append(listPager);
     const bulkBar = buildBookmarkBulkBar(children);
     const main = el(
       'section',
@@ -3921,10 +3962,12 @@
     searchWrap.addEventListener('submit', (event) => {
       event.preventDefault();
       state.history.query = input.value;
+      state.history.page = 0;
       void loadHistory();
     });
     input.addEventListener('input', () => {
       state.history.query = input.value;
+      state.history.page = 0;
       if (state.searchTimers.history) {
         clearTimeout(state.searchTimers.history);
         state.timers.delete(state.searchTimers.history);
@@ -4012,7 +4055,16 @@
       tbody.append(row);
     }
     table.append(tbody);
-    container.replaceChildren(el('div', { class: 'table-wrap' }, table));
+    const total = Math.max(state.history.total, state.history.entries.length);
+    const pages = Math.max(1, Math.ceil(total / LIST_PAGE_SIZE));
+    const fragment = document.createDocumentFragment();
+    fragment.append(el('div', { class: 'table-wrap' }, table));
+    const pager = buildPager({ page: state.history.page, pages, total }, (next) => {
+      state.history.page = Math.max(0, next);
+      void loadHistory();
+    });
+    if (pager) fragment.append(pager);
+    container.replaceChildren(fragment);
   }
 
   async function loadHistory() {
@@ -4022,8 +4074,29 @@
     updateHistoryResults();
     try {
       if (!hasBridgeMethod('history', 'search')) throw new Error('当前主进程未提供历史记录接口');
-      const entries = await callBridge('history', 'search', state.history.query, HISTORY_LIMIT);
+      const page = Math.max(0, Number.isFinite(state.history.page) ? Math.floor(state.history.page) : 0);
+      let total = -1;
+      if (hasBridgeMethod('history', 'count')) {
+        const counted = await callBridge('history', 'count', state.history.query);
+        if (typeof counted === 'number' && Number.isFinite(counted)) total = counted;
+      }
+      const entries = await callBridge(
+        'history',
+        'search',
+        state.history.query,
+        LIST_PAGE_SIZE,
+        page * LIST_PAGE_SIZE,
+      );
       state.history.entries = Array.isArray(entries) ? entries : [];
+      state.history.total = total >= 0 ? total : state.history.entries.length;
+      const pages = Math.max(1, Math.ceil(state.history.total / LIST_PAGE_SIZE));
+      if (page > pages - 1) {
+        state.history.page = pages - 1;
+        state.history.loading = false;
+        await loadHistory();
+        return;
+      }
+      state.history.page = page;
     } catch (error) {
       state.history.entries = [];
       state.history.error = errorText(error);
@@ -4037,13 +4110,8 @@
     if (!requireBridgeMethod('history', 'remove')) return;
     const target = entry.id !== undefined && entry.id !== null ? entry.id : entry.url;
     await callBridge('history', 'remove', target);
-    const hasId = entry.id !== undefined && entry.id !== null;
-    state.history.entries = state.history.entries.filter((item) => {
-      if (hasId && item.id !== undefined && item.id !== null) return !sameId(item.id, entry.id);
-      return item.url !== entry.url;
-    });
     state.newtabLoaded = false;
-    updateHistoryResults();
+    await loadHistory();
     showToast('已删除该条历史记录');
   }
 
@@ -4072,6 +4140,8 @@
       onConfirm: async () => {
         await callBridge('history', 'clear');
         state.history.entries = [];
+        state.history.total = 0;
+        state.history.page = 0;
         state.newtabLoaded = false;
         updateHistoryResults();
         showToast('历史记录已清空');
@@ -4115,6 +4185,7 @@
     });
     input.addEventListener('input', () => {
       state.passwords.query = input.value;
+      state.passwords.page = 0;
       if (state.searchTimers.passwords) {
         clearTimeout(state.searchTimers.passwords);
         state.timers.delete(state.searchTimers.passwords);
@@ -4284,7 +4355,9 @@
       ),
     );
     const tbody = el('tbody');
-    for (const entry of p.entries) {
+    const passwordPage = paginateList(p.entries, p.page);
+    state.passwords.page = passwordPage.page;
+    for (const entry of passwordPage.items) {
       if (!entry || typeof entry !== 'object') continue;
       const idKey = String(entry.id);
       const revealed = p.revealed.has(idKey);
@@ -4327,7 +4400,14 @@
       tbody.append(row);
     }
     table.append(tbody);
-    container.replaceChildren(el('div', { class: 'table-wrap' }, table));
+    const pager = buildPager(passwordPage, (next) => {
+      state.passwords.page = Math.max(0, next);
+      updatePasswordResults();
+    });
+    const fragment = document.createDocumentFragment();
+    fragment.append(el('div', { class: 'table-wrap' }, table));
+    if (pager) fragment.append(pager);
+    container.replaceChildren(fragment);
   }
 
   function openPasswordForm(editEntry) {
@@ -4571,9 +4651,16 @@
       if (!caps.error) root.append(emptyText(STRINGS.emptyCapabilities));
       return root;
     }
+    const capsPage = paginateList(caps.items, caps.page);
+    state.capabilities.page = capsPage.page;
     const grid = el('div', { class: 'capability-grid' });
-    for (const cap of caps.items) grid.append(buildCapabilityCard(cap));
+    for (const cap of capsPage.items) grid.append(buildCapabilityCard(cap));
     root.append(grid);
+    const pager = buildPager(capsPage, (next) => {
+      state.capabilities.page = Math.max(0, next);
+      renderInternalPanel();
+    });
+    if (pager) root.append(pager);
     return root;
   }
 
@@ -5259,8 +5346,10 @@
       card.append(siteSection);
       return card;
     }
+    const sitePage = paginateList(cookies.sites, cookies.page);
+    state.cookies.page = sitePage.page;
     const list = el('div', { class: 'cookie-site-list' });
-    for (const rawSite of cookies.sites) {
+    for (const rawSite of sitePage.items) {
       const site = rawSite && typeof rawSite === 'object' ? rawSite : {};
       const domain = typeof site.domain === 'string' ? site.domain : '';
       const count = typeof site.count === 'number' ? site.count : 0;
@@ -5277,6 +5366,11 @@
       list.append(row);
     }
     siteSection.append(list);
+    const sitePager = buildPager(sitePage, (next) => {
+      state.cookies.page = Math.max(0, next);
+      renderInternalPanel();
+    });
+    if (sitePager) siteSection.append(sitePager);
     card.append(siteSection);
     return card;
   }

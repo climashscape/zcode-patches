@@ -124,7 +124,10 @@ def main():
                     cursor = connection.execute(
                         "SELECT p.url, p.title, p.visit_count, p.last_visit_date "
                         "FROM moz_places p "
-                        "WHERE p.url LIKE 'http%' OR p.url LIKE 'file%' "
+                        "WHERE (p.url LIKE 'http%' OR p.url LIKE 'file%') "
+                        "AND p.visit_count > 0 "
+                        "AND p.last_visit_date IS NOT NULL "
+                        "AND p.last_visit_date > 0 "
                         "ORDER BY p.last_visit_date DESC"
                     )
                     for url, title, visit_count, last_visit_date in cursor:
@@ -136,17 +139,18 @@ def main():
                             or url.startswith("file:")
                         ):
                             continue
-                        count = visit_count if isinstance(visit_count, int) and visit_count >= 1 else 1
-                        if isinstance(last_visit_date, int) and last_visit_date >= 0:
-                            last_ms = last_visit_date // 1000
-                        else:
-                            last_ms = 0
+                        # moz_places also lists bookmark targets that were never visited; those
+                        # rows carry no visit date and must not become history entries.
+                        if not isinstance(visit_count, int) or visit_count < 1:
+                            continue
+                        if not isinstance(last_visit_date, int) or last_visit_date <= 0:
+                            continue
                         records.append(
                             {
                                 "url": url,
                                 "title": title if isinstance(title, str) else "",
-                                "visitCount": count,
-                                "lastVisitAt": last_ms,
+                                "visitCount": visit_count,
+                                "lastVisitAt": last_visit_date // 1000,
                             }
                         )
                 finally:
@@ -1072,10 +1076,12 @@ export function readFirefoxHistory(
       typeof entry.visitCount === 'number' && Number.isFinite(entry.visitCount) && entry.visitCount >= 1
         ? Math.floor(entry.visitCount)
         : 1;
-    const lastVisitAt =
-      typeof entry.lastVisitAt === 'number' && Number.isFinite(entry.lastVisitAt) && entry.lastVisitAt >= 0
-        ? Math.trunc(entry.lastVisitAt)
-        : 0;
+    const rawLastVisitAt = entry.lastVisitAt;
+    if (typeof rawLastVisitAt !== 'number' || !Number.isFinite(rawLastVisitAt) || rawLastVisitAt <= 0) {
+      // A place without a positive visit timestamp was never visited.
+      continue;
+    }
+    const lastVisitAt = Math.trunc(rawLastVisitAt);
     records.push({ url: entry.url.trim(), title, visitCount, lastVisitAt });
   }
   return { ok: true, records: applyLimit(records, options) };

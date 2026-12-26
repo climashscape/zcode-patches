@@ -295,6 +295,61 @@ describe('history', () => {
     const c = merged.find((entry) => entry.url === 'https://c.example/');
     expect(c).toMatchObject({ title: 'C2', visitCount: 4, firstVisitAt: 2500, lastVisitAt: 3500 });
 
+    // Import rows without a positive visit timestamp are not visited pages and are skipped.
+    const withInvalid = mergeImported(
+      entries,
+      [
+        { url: 'https://zero.example/', title: 'Zero', visitCount: 1, lastVisitAt: 0 },
+        { url: 'https://missing.example/', title: 'Missing' },
+      ],
+      { now: 9999 },
+    );
+    expect(withInvalid.map((entry) => entry.url)).toEqual(entries.map((entry) => entry.url));
+
+    // Legacy zero-timestamp rows in an old history file are dropped on load.
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      entries: [
+        {
+          id: 'h-legacy',
+          url: 'https://old.example/',
+          title: 'Old',
+          visitCount: 1,
+          firstVisitAt: 0,
+          lastVisitAt: 0,
+        },
+        {
+          id: 'h-real',
+          url: 'https://real.example/',
+          title: 'Real',
+          visitCount: 1,
+          firstVisitAt: 1000,
+          lastVisitAt: 1000,
+        },
+        {
+          id: 'h-first-zero',
+          url: 'https://first-zero.example/',
+          title: 'First Zero',
+          visitCount: 2,
+          firstVisitAt: 0,
+          lastVisitAt: 2000,
+        },
+      ],
+    });
+    const parsedLegacy = parseHistory(legacy);
+    expect(parsedLegacy.map((entry) => entry.url)).toEqual([
+      'https://real.example/',
+      'https://first-zero.example/',
+    ]);
+    expect(parsedLegacy[1]).toMatchObject({ firstVisitAt: 2000, lastVisitAt: 2000 });
+    expectCode(
+      () =>
+        serializeHistory([
+          { id: 'z', url: 'https://z.example/', title: '', visitCount: 1, firstVisitAt: 0, lastVisitAt: 0 },
+        ]),
+      'invalid-entry',
+    );
+
     const json = serializeHistory(entries);
     expect(parseHistory(json)).toEqual(entries);
     expectCode(() => parseHistory('{bad'), 'invalid-json');
@@ -557,6 +612,8 @@ describe('firefox import', () => {
       { url: 'https://b.example/', title: 'B', visitCount: 1, lastVisitAt: 2000 },
       { url: '', title: 'bad', visitCount: 1, lastVisitAt: 1 },
       { url: 'https://bad.example/', title: 'bad', visitCount: 1, lastVisitAt: -1 },
+      { url: 'https://zero.example/', title: 'zero', visitCount: 1, lastVisitAt: 0 },
+      { url: 'https://none.example/', title: 'none', visitCount: 1 } as unknown as FirefoxHistoryRecord,
     ];
     const imported = importFirefoxHistory(records);
     expect(imported).toHaveLength(2);

@@ -109,6 +109,12 @@ function ensureEntry(value: unknown, label: string, code: HistoryErrorKind): His
   }
   const firstVisitAt = ensureTimestamp(value.firstVisitAt, `${label}.firstVisitAt`, code);
   const lastVisitAt = ensureTimestamp(value.lastVisitAt, `${label}.lastVisitAt`, code);
+  if (firstVisitAt <= 0) {
+    throw new HistoryError(code, `${label}.firstVisitAt must be a positive timestamp`);
+  }
+  if (lastVisitAt <= 0) {
+    throw new HistoryError(code, `${label}.lastVisitAt must be a positive timestamp`);
+  }
   if (firstVisitAt > lastVisitAt) {
     throw new HistoryError(code, `${label}.firstVisitAt cannot be later than lastVisitAt`);
   }
@@ -200,21 +206,28 @@ export function recordVisit(
   return sortEntries(next);
 }
 
+function matchesHistoryQuery(entry: HistoryEntry, wanted: string): boolean {
+  return !wanted || entry.title.toLowerCase().includes(wanted) || entry.url.toLowerCase().includes(wanted);
+}
+
 export function searchHistory(
   entries: readonly HistoryEntry[],
   query: string,
   limit?: number,
+  offset = 0,
 ): HistoryEntry[] {
   const wanted = typeof query === 'string' ? query.trim().toLowerCase() : '';
-  const sorted = sortEntries(entries);
-  const matched = wanted
-    ? sorted.filter(
-        (entry) => entry.title.toLowerCase().includes(wanted) || entry.url.toLowerCase().includes(wanted),
-      )
-    : sorted;
-  if (limit === undefined) return matched;
+  const start = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
+  const matched = sortEntries(entries).filter((entry) => matchesHistoryQuery(entry, wanted));
+  if (limit === undefined) return start > 0 ? matched.slice(start) : matched;
   const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
-  return matched.slice(0, max);
+  return matched.slice(start, start + max);
+}
+
+export function countSearchHistory(entries: readonly HistoryEntry[], query: string): number {
+  const wanted = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  if (!wanted) return entries.length;
+  return entries.filter((entry) => matchesHistoryQuery(entry, wanted)).length;
 }
 
 export function removeHistory(entries: readonly HistoryEntry[], urlOrId: string): HistoryEntry[] {
@@ -238,7 +251,7 @@ interface NormalizedImport {
   lastVisitAt: number;
 }
 
-function normalizeImportRecord(record: unknown, now: number): NormalizedImport | null {
+function normalizeImportRecord(record: unknown, _now: number): NormalizedImport | null {
   if (!isRecord(record)) return null;
   if (typeof record.url !== 'string' || !record.url.trim()) return null;
   const url = record.url.trim();
@@ -246,10 +259,12 @@ function normalizeImportRecord(record: unknown, now: number): NormalizedImport |
   const firstRaw = record.firstVisitAt;
   const lastRaw = record.lastVisitAt;
   const validFirst =
-    typeof firstRaw === 'number' && Number.isFinite(firstRaw) && firstRaw >= 0 ? firstRaw : undefined;
+    typeof firstRaw === 'number' && Number.isFinite(firstRaw) && firstRaw > 0 ? firstRaw : undefined;
   const validLast =
-    typeof lastRaw === 'number' && Number.isFinite(lastRaw) && lastRaw >= 0 ? lastRaw : undefined;
-  const lastVisitAt = validLast ?? validFirst ?? now;
+    typeof lastRaw === 'number' && Number.isFinite(lastRaw) && lastRaw > 0 ? lastRaw : undefined;
+  // An imported row without a positive visit timestamp is not a visited page.
+  const lastVisitAt = validLast ?? validFirst;
+  if (lastVisitAt === undefined) return null;
   let firstVisitAt = validFirst ?? lastVisitAt;
   if (firstVisitAt > lastVisitAt) firstVisitAt = lastVisitAt;
   const countRaw = record.visitCount;
@@ -320,6 +335,30 @@ export function serializeHistory(entries: readonly HistoryEntry[]): string {
   return JSON.stringify({ schemaVersion: HISTORY_SCHEMA_VERSION, entries: validated });
 }
 
+function normalizeLegacyHistoryEntries(entries: readonly unknown[]): unknown[] {
+  const normalized: unknown[] = [];
+  for (const item of entries) {
+    if (!isRecord(item)) {
+      normalized.push(item);
+      continue;
+    }
+    const lastVisitAt = item.lastVisitAt;
+    if (typeof lastVisitAt === 'number' && (!Number.isFinite(lastVisitAt) || lastVisitAt <= 0)) {
+      // Rows from the old unvisited-bookmark import carry no usable visit time at all.
+      continue;
+    }
+    if (typeof lastVisitAt === 'number' && lastVisitAt > 0) {
+      const firstVisitAt = item.firstVisitAt;
+      if (typeof firstVisitAt === 'number' && (!Number.isFinite(firstVisitAt) || firstVisitAt <= 0)) {
+        normalized.push({ ...item, firstVisitAt: lastVisitAt });
+        continue;
+      }
+    }
+    normalized.push(item);
+  }
+  return normalized;
+}
+
 export function parseHistory(json: string): HistoryEntry[] {
   let parsed: unknown;
   try {
@@ -332,7 +371,13 @@ export function parseHistory(json: string): HistoryEntry[] {
     throw new HistoryError('invalid-json', 'unsupported history schema version');
   }
   try {
-    return validateHistoryEntries(parsed.entries);
+    // Legacy files can carry zero visit timestamps from an old Firefox import. Drop rows
+    // without a usable visit time and repair a zero first-visit time on visited rows so
+    // one legacy field never makes the whole history file unreadable.
+    const rawEntries = Array.isArray(parsed.entries)
+      ? normalizeLegacyHistoryEntries(parsed.entries)
+      : parsed.entries;
+    return validateHistoryEntries(rawEntries);
   } catch (error) {
     if (error instanceof HistoryError) {
       throw new HistoryError('invalid-json', error.message, { cause: error });
@@ -364,8 +409,12 @@ export class HistoryStore {
     return { ...entry };
   }
 
-  searchHistory(query: string, limit?: number): HistoryEntry[] {
-    return searchHistory(this.entries, query, limit);
+  searchHistory(query: string, limit?: number, offset = 0): HistoryEntry[] {
+    return searchHistory(this.entries, query, limit, offset);
+  }
+
+  countSearchHistory(query: string): number {
+    return countSearchHistory(this.entries, query);
   }
 
   removeHistory(urlOrId: string): boolean {

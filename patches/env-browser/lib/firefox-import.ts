@@ -90,7 +90,7 @@ export function importFirefoxHistory(records: readonly FirefoxHistoryRecord[]): 
   for (const raw of records) {
     if (!isRecord(raw)) continue;
     if (typeof raw.url !== 'string' || !raw.url.trim()) continue;
-    if (typeof raw.lastVisitAt !== 'number' || !Number.isFinite(raw.lastVisitAt) || raw.lastVisitAt < 0) {
+    if (typeof raw.lastVisitAt !== 'number' || !Number.isFinite(raw.lastVisitAt) || raw.lastVisitAt <= 0) {
       continue;
     }
     const url = raw.url.trim();

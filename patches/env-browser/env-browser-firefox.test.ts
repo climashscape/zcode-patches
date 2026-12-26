@@ -329,7 +329,10 @@ describe('readFirefoxHistory', () => {
         "  ('file:///home/user/doc.html', 'Local', 1, 1700000000000000),",
         "  ('ftp://example.com/file', 'FTP', 9, 1700000003000000),",
         "  ('moz-extension://abc/page.html', 'Extension', 1, 1700000004000000),",
-        "  ('httpfoo://example.com/odd', 'Odd', 1, 1700000005000000);",
+        "  ('httpfoo://example.com/odd', 'Odd', 1, 1700000005000000),",
+        "  ('https://unvisited.example/', 'Bookmark only', 0, NULL),",
+        "  ('https://nodate.example/', 'No date', 2, NULL),",
+        "  ('https://zerodate.example/', 'Zero date', 1, 0);",
       ].join('\n'),
     );
 
@@ -563,6 +566,7 @@ describe('readFirefoxLogins', () => {
 
   it('keeps every exported Python script syntactically valid', () => {
     expect(FIREFOX_HISTORY_SCRIPT).toContain('moz_places');
+    expect(FIREFOX_HISTORY_SCRIPT).toContain('p.last_visit_date > 0');
     expect(FIREFOX_BOOKMARKS_SCRIPT).toContain('moz_bookmarks');
     expect(FIREFOX_LOGINS_SCRIPT).toContain('PK11SDR_Decrypt');
     expect(FIREFOX_LOGINS_SCRIPT).toContain('encryptedUsername');

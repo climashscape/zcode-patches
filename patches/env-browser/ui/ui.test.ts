@@ -139,7 +139,8 @@ interface MockBridge {
     apply(): Promise<unknown>;
   };
   history: {
-    search(query: string, limit?: number): Promise<MockHistoryItem[]>;
+    count(query: string): Promise<number>;
+    search(query: string, limit?: number, offset?: number): Promise<MockHistoryItem[]>;
     remove(urlOrId: string): Promise<void>;
     clear(): Promise<void>;
     importFirefoxProfile(profileDir?: string): Promise<{ ok: boolean; imported: number }>;
@@ -519,8 +520,20 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
     history: {
-      search: (query, limit) => {
-        record('history', 'search', query, limit);
+      count: (query) => {
+        record('history', 'count', query);
+        const wanted = query.trim().toLowerCase();
+        return Promise.resolve(
+          state.history.filter(
+            (entry) =>
+              !wanted ||
+              entry.title.toLowerCase().includes(wanted) ||
+              entry.url.toLowerCase().includes(wanted),
+          ).length,
+        );
+      },
+      search: (query, limit, offset) => {
+        record('history', 'search', query, limit, ...(offset === undefined ? [] : [offset]));
         const wanted = query.trim().toLowerCase();
         const matched = state.history
           .filter(
@@ -531,9 +544,13 @@ function createMockBridge(options: MockOptions = {}) {
           )
           .slice()
           .sort((left, right) => right.lastVisitAt - left.lastVisitAt);
-        return Promise.resolve(
-          (limit === undefined ? matched : matched.slice(0, limit)).map((entry) => ({ ...entry })),
-        );
+        const start =
+          typeof offset === 'number' && Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
+        const sliced =
+          limit === undefined
+            ? matched.slice(start)
+            : matched.slice(start, start + Math.max(0, Math.floor(limit)));
+        return Promise.resolve(sliced.map((entry) => ({ ...entry })));
       },
       remove: (urlOrId) => {
         record('history', 'remove', urlOrId);
@@ -1753,7 +1770,7 @@ describe('独立浏览器界面', () => {
     click(q('#menu-popover [data-panel="history"]'));
     await settle();
     expect(qa('.history-results tbody tr').length).toBe(2);
-    expect(lastCall(state, 'history', 'search')?.args).toEqual(['', 200]);
+    expect(lastCall(state, 'history', 'search')?.args).toEqual(['', 50, 0]);
 
     const search = q<HTMLInputElement>('.password-search input');
     setInput(search, 'beta');
@@ -1777,6 +1794,77 @@ describe('独立浏览器界面', () => {
     await settle();
     expect(called(state, 'history', 'clear')).toBe(true);
     expect(q('.history-results').textContent).toContain('暂无历史记录');
+  });
+
+  it('历史记录按分页显示，上一页下一页切换', async () => {
+    const entries = Array.from({ length: 120 }, (_, index) => ({
+      url: `https://p${index}.example/`,
+      title: `Page ${index}`,
+      visitCount: 1,
+      lastVisitAt: 1767225600000 - index * 1000,
+    }));
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      history: entries,
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="history"]'));
+    await settle();
+    expect(qa('.history-results tbody tr').length).toBe(50);
+    expect(q('.pager-status').textContent).toBe('第 1 / 3 页 · 共 120 条');
+    expect(lastCall(state, 'history', 'search')?.args).toEqual(['', 50, 0]);
+    click(q('.pager-next'));
+    await settle();
+    expect(lastCall(state, 'history', 'search')?.args).toEqual(['', 50, 50]);
+    expect(q('.pager-status').textContent).toBe('第 2 / 3 页 · 共 120 条');
+    click(q('.pager-next'));
+    await settle();
+    expect(qa('.history-results tbody tr').length).toBe(20);
+    expect(q('.pager-status').textContent).toBe('第 3 / 3 页 · 共 120 条');
+    expect(q<HTMLButtonElement>('.pager-next').disabled).toBe(true);
+    click(q('.pager-prev'));
+    await settle();
+    expect(q('.pager-status').textContent).toBe('第 2 / 3 页 · 共 120 条');
+  });
+
+  it('书签管理只对文件夹内容分页，文件夹树完整显示', async () => {
+    const children = Array.from({ length: 60 }, (_, index) => ({
+      id: `b${index}`,
+      title: `Item ${index}`,
+      url: `https://i${index}.example/`,
+    }));
+    const extraFolders = Array.from({ length: 60 }, (_, index) => ({
+      id: `f-extra-${index}`,
+      title: `Folder ${index}`,
+      children: [],
+    }));
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'f1', title: 'Big', children }, ...extraFolders],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="bookmarks"]'));
+    await settle();
+    expect(qa('.folder-tree-item').length).toBe(62);
+    expect(document.querySelector('.folder-tree .pager')).toBeNull();
+    click(q('.folder-tree-item[data-folder-id="f1"]'));
+    await settle();
+    expect(qa('.folder-list .list-row').length).toBe(50);
+    expect(q('.folder-list .pager-status').textContent).toBe('第 1 / 2 页 · 共 60 条');
+    click(q('.folder-list .pager-next'));
+    await settle();
+    expect(qa('.folder-list .list-row').length).toBe(10);
+    expect(q('.folder-list .pager-status').textContent).toBe('第 2 / 2 页 · 共 60 条');
   });
 
   it('密码库解锁、掩码切换、新增与锁定', async () => {

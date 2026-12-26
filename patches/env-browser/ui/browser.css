@@ -1303,6 +1303,20 @@ button:disabled {
   line-height: 1.6;
 }
 
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 0 2px;
+}
+
+.pager-status {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
 /* 就此开会话选择器 */
 .session-picker {
   display: flex;

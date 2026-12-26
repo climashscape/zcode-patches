@@ -169,9 +169,11 @@ export interface EnvBrowserBridge {
     apply(): Promise<unknown>;
   };
   history: {
-    search(query: string, limit?: number): Promise<unknown>;
+    count(query: string): Promise<unknown>;
+    search(query: string, limit?: number, offset?: number): Promise<unknown>;
     remove(urlOrId: string): Promise<unknown>;
     clear(): Promise<unknown>;
+    importFirefoxProfile(profileDir?: string): Promise<unknown>;
   };
   passwords: {
     status(): Promise<unknown>;
