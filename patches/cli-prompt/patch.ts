@@ -1,3 +1,4 @@
+import { fail } from '../../src/engine/errors.js';
 import { locate, type Located } from '../../src/engine/locate.js';
 import { CLI, CLI_ENTRY, type PatchContext, type PatchUnit } from '../../src/engine/unit.js';
 
@@ -10,14 +11,19 @@ const ID = 'cli-prompt';
 const GATE = 'globalThis.__zcodePatchesCliPromptOn===true';
 const MARKER = `zcode-patches:${ID}`;
 /**
- * The start-plan gateway inspects the request envelope. The serialized model
- * body passes through `let c=JSON.stringify(a);` in the option-map fetch, so
- * the hook right before it restores the official prompt text for that channel
- * only (payload/envelope.ts).
+ * The start-plan gateway inspects the request envelope. In the provider SDK's
+ * option-map fetch the serialized model body follows the option maps directly,
+ * so the hook installed right before it restores the official prompt text for
+ * that channel only (payload/envelope.ts). The request, init and body
+ * identifiers are captured from this shape instead of being assumed.
  */
-const ENVELOPE_ANCHOR = 'let c=JSON.stringify(a);';
-const ENVELOPE_HOOK =
-  '{const __zpe=globalThis.__zcodePatchesStartPlanEnvelope;typeof __zpe==="function"&&__zpe(a,t,n)}';
+const ENVELOPE_ANCHOR = new RegExp(
+  'return async\\((?<request>[\\w$]+),(?<init>[\\w$]+)\\)=>\\{' +
+    '[\\s\\S]{0,400}?(?<body>[\\w$]+)=[\\w$]+\\.maps\\.apply\\([^;]{0,200};' +
+    '[\\s\\S]{0,400}?(?<stmt>let [\\w$]+=JSON\\.stringify\\(\\k<body>\\);)',
+);
+const ENVELOPE_HOOK = (body: string, request: string, init: string): string =>
+  `{const __zpe=globalThis.__zcodePatchesStartPlanEnvelope;typeof __zpe==="function"&&__zpe(${body},${request},${init})}`;
 
 export interface LiteralEdit {
   kind: 'literal';
@@ -497,13 +503,23 @@ export const cliPrompt: PatchUnit = {
   compat: ['4.2.1'],
   apply(ctx: PatchContext): void {
     for (const edit of CLI_PROMPT_EDITS) rewrite(ctx, edit);
-    const anchor = locate(
+    const envelope = locate(
       ctx.text(CLI_ENTRY),
-      new RegExp(escapeRegExp(ENVELOPE_ANCHOR)),
+      ENVELOPE_ANCHOR,
       'start-plan envelope hook',
       1,
     )[0] as Located;
-    ctx.replace(CLI_ENTRY, anchor, `${ENVELOPE_HOOK}${ENVELOPE_ANCHOR}`, 'start-plan envelope hook');
+    const { request, init, body, stmt } = envelope.groups;
+    const stmtAt = stmt ? envelope.text.lastIndexOf(stmt) : -1;
+    if (!request || !init || !body || !stmt || stmtAt < 0) {
+      return fail('anchor-shape', 'cli-prompt: envelope anchor did not capture the fetch identifiers');
+    }
+    ctx.replace(
+      CLI_ENTRY,
+      envelope,
+      `${envelope.text.slice(0, stmtAt)}${ENVELOPE_HOOK(body, request, init)}` + envelope.text.slice(stmtAt),
+      'start-plan envelope hook',
+    );
     // The CLI evaluates prompt constants while booting; install the switch first.
     ctx.prependPayload(CLI_ENTRY, 'prompt', { host: { fs: 'require("node:fs")' } });
     ctx.prependPayload(CLI_ENTRY, 'envelope', { data: { pairs: envelopeRestorePairs() } });

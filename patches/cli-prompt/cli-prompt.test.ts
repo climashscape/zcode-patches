@@ -38,7 +38,18 @@ function cliFixture(edits: readonly CliPromptEdit[] = CLI_PROMPT_EDITS, suffix =
     if (edit.kind === 'literal') lines.push(`  void (${edit.old});`);
     else lines.push('  void `' + edit.old + '`;');
   }
-  lines.push('  let a = {}, t = "", n = {};', '  let c=JSON.stringify(a);', '  return ready;', '}', suffix);
+  lines.push(
+    '  void (function (e) {',
+    '    return async(t,n)=>{',
+    '      let a=e.maps.apply(o,e.values);',
+    '      let c=JSON.stringify(a);',
+    '      return e.fetch(t, { ...n, body: c });',
+    '    };',
+    '  });',
+    '  return ready;',
+    '}',
+    suffix,
+  );
   return lines.join('\n');
 }
 
