@@ -18,6 +18,7 @@ import {
   type EnvFs,
 } from './store.js';
 import {
+  CAPABILITY_PERMISSIONS,
   ENV_SCHEMA_VERSION,
   EnvError,
   isJsonValue,
@@ -25,14 +26,22 @@ import {
   toEnvError,
   type CapabilityActiveState,
   type CapabilityAction,
+  type CapabilityContextMenu,
+  type CapabilityContextMenuContext,
   type CapabilityFailure,
   type CapabilityListingResult,
   type CapabilityManifest,
   type CapabilityPageEntry,
+  type CapabilityPermission,
   type CapabilityRecord,
   type CapabilityRemovalResult,
   type CapabilityResult,
   type CapabilityRunAt,
+  type CapabilitySecret,
+  type CapabilitySetting,
+  type CapabilitySettingOption,
+  type CapabilitySettingType,
+  type CapabilityToolbarButton,
   type CapabilityUi,
   type CapabilityWorld,
   type ManifestValidationResult,
@@ -49,9 +58,29 @@ const TOP_LEVEL_FIELDS = new Set([
   'actions',
   'ui',
   'permissions',
+  'hosts',
+  'settings',
+  'secrets',
+  'toolbar',
+  'contextMenus',
 ]);
-const PAGE_FIELDS = new Set(['matches', 'runAt', 'world', 'js', 'css']);
+const PAGE_FIELDS = new Set(['matches', 'runAt', 'world', 'js', 'css', 'allFrames']);
 const ACTION_FIELDS = new Set(['id', 'label', 'description', 'js']);
+const SETTING_FIELDS = new Set([
+  'key',
+  'type',
+  'label',
+  'description',
+  'default',
+  'options',
+  'min',
+  'max',
+  'step',
+]);
+const SETTING_OPTION_FIELDS = new Set(['value', 'label']);
+const SECRET_FIELDS = new Set(['key', 'label', 'description']);
+const TOOLBAR_FIELDS = new Set(['id', 'label', 'action', 'icon', 'defaultVisible', 'documentUrlPatterns']);
+const CONTEXT_MENU_FIELDS = new Set(['id', 'label', 'contexts', 'action', 'documentUrlPatterns']);
 const UI_ARRAY_FIELDS = new Set(['toolbarButtons', 'sidePanels', 'menus', 'newTabWidgets']);
 const UI_FIELDS = new Set([...UI_ARRAY_FIELDS, 'settings']);
 const RUN_AT_VALUES: ReadonlySet<string> = new Set<CapabilityRunAt>([
@@ -60,9 +89,67 @@ const RUN_AT_VALUES: ReadonlySet<string> = new Set<CapabilityRunAt>([
   'document-idle',
 ]);
 const WORLD_VALUES: ReadonlySet<string> = new Set<CapabilityWorld>(['isolated', 'main']);
+const PERMISSION_VALUES: ReadonlySet<string> = new Set<string>(CAPABILITY_PERMISSIONS);
+const SETTING_TYPES: ReadonlySet<string> = new Set<CapabilitySettingType>([
+  'boolean',
+  'string',
+  'number',
+  'select',
+  'ai-channel',
+]);
+const CONTEXT_MENU_CONTEXTS: readonly CapabilityContextMenuContext[] = [
+  'page',
+  'link',
+  'image',
+  'video',
+  'audio',
+  'selection',
+  'frame',
+];
+const CONTEXT_MENU_CONTEXT_VALUES: ReadonlySet<string> = new Set<string>(CONTEXT_MENU_CONTEXTS);
+const SETTING_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+// file: patterns may leave the host empty (file:///*), matching the runtime matcher.
+const DOCUMENT_URL_PATTERN = /^(?:(?:\*|https?|wss?|ftp):\/\/[^\s/]+\/\S*|file:\/\/[^\s/]*\/\S*)$/;
+const ALL_URLS_PATTERN = '<all_urls>';
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+}
+
+function isSettingKey(value: unknown): value is string {
+  return typeof value === 'string' && SETTING_KEY_PATTERN.test(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isLabel(value: unknown): value is string {
+  return isNonEmptyString(value) && value.length <= 120;
+}
+
+function isDescription(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 2048;
+}
+
+function isSettingType(value: unknown): value is CapabilitySettingType {
+  return typeof value === 'string' && SETTING_TYPES.has(value);
+}
+
+function reportUnknownFields(
+  raw: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  path: string,
+  issues: string[],
+): void {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) issues.push(`${path}: unknown field "${key}"`);
+  }
 }
 
 function validateStringArray(
@@ -89,6 +176,413 @@ function validateStringArray(
     result.push(item);
   }
   return result;
+}
+
+function validateEnumItems<T extends string>(
+  items: readonly unknown[],
+  path: string,
+  allowed: ReadonlySet<string>,
+  allowedText: string,
+  noun: string,
+  issues: string[],
+): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item: unknown = items[index];
+    if (typeof item !== 'string' || !allowed.has(item)) {
+      issues.push(`${path}[${index}]: must be one of ${allowedText}`);
+    } else if (seen.has(item)) {
+      issues.push(`${path}[${index}]: duplicate ${noun} "${item}"`);
+    } else {
+      seen.add(item);
+      result.push(item as T);
+    }
+  }
+  return result;
+}
+
+function validatePermissions(value: unknown, issues: string[]): CapabilityPermission[] | undefined {
+  if (!Array.isArray(value)) {
+    issues.push('permissions: must be an array of strings');
+    return undefined;
+  }
+  return validateEnumItems<CapabilityPermission>(
+    value,
+    'permissions',
+    PERMISSION_VALUES,
+    CAPABILITY_PERMISSIONS.join(', '),
+    'permission',
+    issues,
+  );
+}
+
+function validateHosts(value: unknown, issues: string[]): string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push('hosts: must be a non-empty array');
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const hosts: string[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const host: unknown = value[index];
+    if (typeof host !== 'string' || !HOST_PATTERN.test(host)) {
+      issues.push(`hosts[${index}]: must be a lowercase hostname or a "*." wildcard suffix`);
+    } else if (seen.has(host)) {
+      issues.push(`hosts[${index}]: duplicate host "${host}"`);
+    } else {
+      seen.add(host);
+      hosts.push(host);
+    }
+  }
+  return hosts;
+}
+
+function validateDocumentUrlPatterns(value: unknown, path: string, issues: string[]): string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push(`${path}: must be a non-empty array`);
+    return undefined;
+  }
+  const patterns: string[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item: unknown = value[index];
+    if (
+      typeof item !== 'string' ||
+      item.length > 2048 ||
+      (item !== ALL_URLS_PATTERN && !DOCUMENT_URL_PATTERN.test(item))
+    ) {
+      issues.push(`${path}[${index}]: must be "<all_urls>" or a match pattern like scheme://host/path`);
+      continue;
+    }
+    patterns.push(item);
+  }
+  return patterns;
+}
+
+function validateEntryList<T>(
+  value: unknown,
+  path: string,
+  issues: string[],
+  validateEntry: (raw: unknown, path: string) => T | undefined,
+): T[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push(`${path}: must be a non-empty array`);
+    return undefined;
+  }
+  const entries: T[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = validateEntry(value[index], `${path}[${index}]`);
+    if (entry !== undefined) entries.push(entry);
+  }
+  return entries;
+}
+
+/** An entry is kept only when validating it raised no issue. */
+function completeEntry<T>(fields: Partial<T>, issueCount: number, issues: string[]): T | undefined {
+  return issues.length === issueCount ? (fields as T) : undefined;
+}
+
+function applyKey(
+  raw: unknown,
+  target: { key?: string },
+  seenKeys: Set<string>,
+  path: string,
+  issues: string[],
+): void {
+  if (!isSettingKey(raw)) {
+    issues.push(
+      `${path}.key: must be 1 to 64 characters of letters, digits, ".", "_" or "-", starting with a letter or digit`,
+    );
+  } else if (seenKeys.has(raw)) {
+    issues.push(`${path}.key: duplicate key "${raw}"`);
+  } else {
+    seenKeys.add(raw);
+    target.key = raw;
+  }
+}
+
+function applyLabel(raw: unknown, target: { label?: string }, path: string, issues: string[]): void {
+  if (isLabel(raw)) target.label = raw;
+  else issues.push(`${path}.label: must be a non-empty string of at most 120 characters`);
+}
+
+function applyDescription(
+  raw: unknown,
+  target: { description?: string },
+  path: string,
+  issues: string[],
+): void {
+  if (raw === undefined) return;
+  if (isDescription(raw)) target.description = raw;
+  else issues.push(`${path}.description: must be a string of at most 2048 characters`);
+}
+
+function applyEntryId(
+  raw: unknown,
+  target: { id?: string },
+  kind: string,
+  seenIds: Set<string>,
+  path: string,
+  issues: string[],
+): void {
+  if (!isIdentifier(raw)) issues.push(`${path}.id: must be a non-empty path-safe identifier`);
+  else if (seenIds.has(raw)) issues.push(`${path}.id: duplicate ${kind} id "${raw}"`);
+  else {
+    seenIds.add(raw);
+    target.id = raw;
+  }
+}
+
+function applyActionRef(
+  raw: unknown,
+  target: { action?: string },
+  actionIds: ReadonlySet<string>,
+  path: string,
+  issues: string[],
+): void {
+  if (typeof raw === 'string' && actionIds.has(raw)) target.action = raw;
+  else issues.push(`${path}.action: must be the id of an action declared in "actions"`);
+}
+
+function applySettingOptions(
+  raw: Record<string, unknown>,
+  type: CapabilitySettingType | undefined,
+  setting: Partial<CapabilitySetting>,
+  path: string,
+  issues: string[],
+): ReadonlySet<string> | undefined {
+  if (type === undefined) return undefined;
+  if (type !== 'select') {
+    if (raw.options !== undefined) issues.push(`${path}.options: only select settings may declare options`);
+    return undefined;
+  }
+  if (!Array.isArray(raw.options) || raw.options.length === 0 || raw.options.length > 50) {
+    issues.push(`${path}.options: must be an array of 1 to 50 options`);
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const options: CapabilitySettingOption[] = [];
+  for (let index = 0; index < raw.options.length; index += 1) {
+    const itemPath = `${path}.options[${index}]`;
+    const item: unknown = raw.options[index];
+    if (!isPlainObject(item)) {
+      issues.push(`${itemPath}: must be an object`);
+      continue;
+    }
+    reportUnknownFields(item, SETTING_OPTION_FIELDS, itemPath, issues);
+    if (!isNonEmptyString(item.value)) issues.push(`${itemPath}.value: must be a non-empty string`);
+    else if (seen.has(item.value)) issues.push(`${itemPath}.value: duplicate option value "${item.value}"`);
+    if (!isNonEmptyString(item.label)) issues.push(`${itemPath}.label: must be a non-empty string`);
+    if (isNonEmptyString(item.value) && !seen.has(item.value) && isNonEmptyString(item.label)) {
+      seen.add(item.value);
+      options.push({ value: item.value, label: item.label });
+    }
+  }
+  setting.options = options;
+  return new Set(options.map((option) => option.value));
+}
+
+interface SettingRange {
+  min?: number;
+  max?: number;
+}
+
+const RANGE_FIELDS = ['min', 'max', 'step'] as const;
+
+function applySettingRange(
+  raw: Record<string, unknown>,
+  type: CapabilitySettingType | undefined,
+  setting: Partial<CapabilitySetting>,
+  path: string,
+  issues: string[],
+): SettingRange {
+  if (type === undefined) return {};
+  if (type !== 'number') {
+    for (const field of RANGE_FIELDS) {
+      if (raw[field] !== undefined) {
+        issues.push(`${path}.${field}: only number settings may declare ${field}`);
+      }
+    }
+    return {};
+  }
+  for (const field of RANGE_FIELDS) {
+    const value = raw[field];
+    if (value === undefined) continue;
+    if (isFiniteNumber(value)) setting[field] = value;
+    else issues.push(`${path}.${field}: must be a finite number`);
+  }
+  if (setting.min !== undefined && setting.max !== undefined && setting.min > setting.max) {
+    issues.push(`${path}.min: must not be greater than max`);
+  }
+  if (setting.step !== undefined && setting.step <= 0) {
+    issues.push(`${path}.step: must be greater than 0`);
+  }
+  return { min: setting.min, max: setting.max };
+}
+
+function applySettingDefault(
+  raw: Record<string, unknown>,
+  type: CapabilitySettingType | undefined,
+  setting: Partial<CapabilitySetting>,
+  optionValues: ReadonlySet<string> | undefined,
+  range: SettingRange,
+  path: string,
+  issues: string[],
+): void {
+  const fallback = raw.default;
+  if (type === undefined || fallback === undefined) return;
+  if (type === 'boolean') {
+    if (typeof fallback === 'boolean') setting.default = fallback;
+    else issues.push(`${path}.default: must be a boolean`);
+  } else if (type === 'number') {
+    if (!isFiniteNumber(fallback)) issues.push(`${path}.default: must be a finite number`);
+    else if (
+      (range.min !== undefined && fallback < range.min) ||
+      (range.max !== undefined && fallback > range.max)
+    ) {
+      issues.push(`${path}.default: must lie between min and max`);
+    } else {
+      setting.default = fallback;
+    }
+  } else if (type === 'select') {
+    // A missing or broken options list is already reported; nothing to match against.
+    if (optionValues === undefined) return;
+    if (typeof fallback === 'string' && optionValues.has(fallback)) setting.default = fallback;
+    else issues.push(`${path}.default: must be the value of an option`);
+  } else if (typeof fallback === 'string') {
+    setting.default = fallback;
+  } else {
+    issues.push(`${path}.default: must be a string`);
+  }
+}
+
+function validateSetting(
+  raw: unknown,
+  path: string,
+  seenKeys: Set<string>,
+  issues: string[],
+): CapabilitySetting | undefined {
+  if (!isPlainObject(raw)) {
+    issues.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const issueCount = issues.length;
+  reportUnknownFields(raw, SETTING_FIELDS, path, issues);
+  const setting: Partial<CapabilitySetting> = {};
+  applyKey(raw.key, setting, seenKeys, path, issues);
+  if (isSettingType(raw.type)) setting.type = raw.type;
+  else issues.push(`${path}.type: must be boolean, string, number, select or ai-channel`);
+  applyLabel(raw.label, setting, path, issues);
+  applyDescription(raw.description, setting, path, issues);
+  const optionValues = applySettingOptions(raw, setting.type, setting, path, issues);
+  const range = applySettingRange(raw, setting.type, setting, path, issues);
+  applySettingDefault(raw, setting.type, setting, optionValues, range, path, issues);
+  return completeEntry(setting, issueCount, issues);
+}
+
+function validateSecret(
+  raw: unknown,
+  path: string,
+  seenKeys: Set<string>,
+  issues: string[],
+): CapabilitySecret | undefined {
+  if (!isPlainObject(raw)) {
+    issues.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const issueCount = issues.length;
+  reportUnknownFields(raw, SECRET_FIELDS, path, issues);
+  const secret: Partial<CapabilitySecret> = {};
+  applyKey(raw.key, secret, seenKeys, path, issues);
+  applyLabel(raw.label, secret, path, issues);
+  applyDescription(raw.description, secret, path, issues);
+  return completeEntry(secret, issueCount, issues);
+}
+
+function validateToolbarButton(
+  raw: unknown,
+  path: string,
+  seenIds: Set<string>,
+  actionIds: ReadonlySet<string>,
+  issues: string[],
+): CapabilityToolbarButton | undefined {
+  if (!isPlainObject(raw)) {
+    issues.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const issueCount = issues.length;
+  reportUnknownFields(raw, TOOLBAR_FIELDS, path, issues);
+  const button: Partial<CapabilityToolbarButton> = {};
+  applyEntryId(raw.id, button, 'toolbar button', seenIds, path, issues);
+  applyLabel(raw.label, button, path, issues);
+  applyActionRef(raw.action, button, actionIds, path, issues);
+  if (raw.icon !== undefined) {
+    const icon = normalizeSafeRelativePath(raw.icon);
+    if (icon === null) issues.push(`${path}.icon: must be a safe relative package path`);
+    else button.icon = icon;
+  }
+  if (raw.defaultVisible !== undefined) {
+    if (typeof raw.defaultVisible !== 'boolean') issues.push(`${path}.defaultVisible: must be a boolean`);
+    else button.defaultVisible = raw.defaultVisible;
+  }
+  if (raw.documentUrlPatterns !== undefined) {
+    const patterns = validateDocumentUrlPatterns(
+      raw.documentUrlPatterns,
+      `${path}.documentUrlPatterns`,
+      issues,
+    );
+    if (patterns !== undefined) button.documentUrlPatterns = patterns;
+  }
+  return completeEntry(button, issueCount, issues);
+}
+
+function validateContextMenuContexts(
+  value: unknown,
+  path: string,
+  issues: string[],
+): CapabilityContextMenuContext[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push(`${path}: must be a non-empty array`);
+    return undefined;
+  }
+  return validateEnumItems<CapabilityContextMenuContext>(
+    value,
+    path,
+    CONTEXT_MENU_CONTEXT_VALUES,
+    CONTEXT_MENU_CONTEXTS.join(', '),
+    'context',
+    issues,
+  );
+}
+
+function validateContextMenu(
+  raw: unknown,
+  path: string,
+  seenIds: Set<string>,
+  actionIds: ReadonlySet<string>,
+  issues: string[],
+): CapabilityContextMenu | undefined {
+  if (!isPlainObject(raw)) {
+    issues.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const issueCount = issues.length;
+  reportUnknownFields(raw, CONTEXT_MENU_FIELDS, path, issues);
+  const menu: Partial<CapabilityContextMenu> = {};
+  applyEntryId(raw.id, menu, 'context menu', seenIds, path, issues);
+  applyLabel(raw.label, menu, path, issues);
+  const contexts = validateContextMenuContexts(raw.contexts, `${path}.contexts`, issues);
+  if (contexts !== undefined) menu.contexts = contexts;
+  applyActionRef(raw.action, menu, actionIds, path, issues);
+  if (raw.documentUrlPatterns !== undefined) {
+    const patterns = validateDocumentUrlPatterns(
+      raw.documentUrlPatterns,
+      `${path}.documentUrlPatterns`,
+      issues,
+    );
+    if (patterns !== undefined) menu.documentUrlPatterns = patterns;
+  }
+  return completeEntry(menu, issueCount, issues);
 }
 
 export function validateCapabilityManifest(raw: unknown): ManifestValidationResult {
@@ -175,6 +669,13 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
           if (normalizedCss === null) issues.push(`${prefix}.css: must be a safe relative package path`);
           else normalized.css = normalizedCss;
         }
+        if (entry.allFrames !== undefined) {
+          if (typeof entry.allFrames !== 'boolean') {
+            issues.push(`${prefix}.allFrames: must be a boolean`);
+          } else {
+            normalized.allFrames = entry.allFrames;
+          }
+        }
         page.push(normalized);
       }
     }
@@ -190,13 +691,13 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
     }
   }
 
+  const actionIds = new Set<string>();
   let actions: CapabilityAction[] | undefined;
   if (raw.actions !== undefined) {
     if (!Array.isArray(raw.actions) || raw.actions.length === 0) {
       issues.push('actions: must be a non-empty array');
     } else {
       actions = [];
-      const seenActions = new Set<string>();
       for (let index = 0; index < raw.actions.length; index += 1) {
         const entry: unknown = raw.actions[index];
         const prefix = `actions[${index}]`;
@@ -211,10 +712,10 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
         let validId = false;
         if (typeof actionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(actionId)) {
           issues.push(`${prefix}.id: must be a non-empty path-safe identifier`);
-        } else if (seenActions.has(actionId)) {
+        } else if (actionIds.has(actionId)) {
           issues.push(`${prefix}.id: duplicate action id "${actionId}"`);
         } else {
-          seenActions.add(actionId);
+          actionIds.add(actionId);
           validId = true;
         }
         const label = entry.label;
@@ -268,9 +769,47 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
     }
   }
 
-  let permissions: string[] | undefined;
+  let permissions: CapabilityPermission[] | undefined;
   if (raw.permissions !== undefined) {
-    permissions = validateStringArray(raw.permissions, 'permissions', { allowEmpty: true }, issues);
+    permissions = validatePermissions(raw.permissions, issues);
+  }
+
+  let hosts: string[] | undefined;
+  if (raw.hosts !== undefined) {
+    hosts = validateHosts(raw.hosts, issues);
+    if (hosts !== undefined && permissions?.includes('net') !== true) {
+      issues.push('hosts: requires the "net" permission');
+    }
+  }
+
+  let settings: CapabilitySetting[] | undefined;
+  let secrets: CapabilitySecret[] | undefined;
+  const seenKeys = new Set<string>();
+  if (raw.settings !== undefined) {
+    settings = validateEntryList(raw.settings, 'settings', issues, (item, path) =>
+      validateSetting(item, path, seenKeys, issues),
+    );
+  }
+  if (raw.secrets !== undefined) {
+    secrets = validateEntryList(raw.secrets, 'secrets', issues, (item, path) =>
+      validateSecret(item, path, seenKeys, issues),
+    );
+  }
+
+  let toolbar: CapabilityToolbarButton[] | undefined;
+  if (raw.toolbar !== undefined) {
+    const seenButtonIds = new Set<string>();
+    toolbar = validateEntryList(raw.toolbar, 'toolbar', issues, (item, path) =>
+      validateToolbarButton(item, path, seenButtonIds, actionIds, issues),
+    );
+  }
+
+  let contextMenus: CapabilityContextMenu[] | undefined;
+  if (raw.contextMenus !== undefined) {
+    const seenMenuIds = new Set<string>();
+    contextMenus = validateEntryList(raw.contextMenus, 'contextMenus', issues, (item, path) =>
+      validateContextMenu(item, path, seenMenuIds, actionIds, issues),
+    );
   }
 
   if (issues.length > 0) return { ok: false, issues };
@@ -283,6 +822,11 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
   if (actions !== undefined) manifest.actions = actions;
   if (ui !== undefined) manifest.ui = ui;
   if (permissions !== undefined) manifest.permissions = permissions;
+  if (hosts !== undefined) manifest.hosts = hosts;
+  if (settings !== undefined) manifest.settings = settings;
+  if (secrets !== undefined) manifest.secrets = secrets;
+  if (toolbar !== undefined) manifest.toolbar = toolbar;
+  if (contextMenus !== undefined) manifest.contextMenus = contextMenus;
   return { ok: true, manifest };
 }
 
@@ -472,6 +1016,10 @@ function validateManifestAssets(
   for (let index = 0; index < (manifest.actions ?? []).length; index += 1) {
     const action = manifest.actions?.[index];
     if (action) refs.push({ label: `actions[${index}].js`, path: action.js });
+  }
+  for (let index = 0; index < (manifest.toolbar ?? []).length; index += 1) {
+    const button = manifest.toolbar?.[index];
+    if (button?.icon !== undefined) refs.push({ label: `toolbar[${index}].icon`, path: button.icon });
   }
   const lstat = requireLstat(fs);
   const issues: string[] = [];

@@ -170,6 +170,39 @@ export interface CapabilityPageEntry {
   world?: CapabilityWorld;
   js?: string;
   css?: string;
+  /** Inject into every frame instead of only the top-level one. Defaults to false. */
+  allFrames?: boolean;
+}
+
+/**
+ * Manifest permissions and the capability API each one unlocks:
+ * storage → cap.storage.*, notify → cap.notify, messages → cap.sendMessage,
+ * page-fetch → cap.page.fetch, page-capture → cap.page.capture,
+ * downloads → cap.downloads.save, downloads-handoff → cap.downloads.handoff,
+ * net → cap.net.request (limited to the manifest `hosts`), ai → cap.ai.complete,
+ * assets → cap.assets.url, main-world → page[].world = "main",
+ * bookmarks → cap.bookmarks.*, history → cap.history.*.
+ */
+export const CAPABILITY_PERMISSIONS = [
+  'storage',
+  'notify',
+  'messages',
+  'page-fetch',
+  'page-capture',
+  'downloads',
+  'downloads-handoff',
+  'net',
+  'ai',
+  'assets',
+  'main-world',
+  'bookmarks',
+  'history',
+] as const;
+
+export type CapabilityPermission = (typeof CAPABILITY_PERMISSIONS)[number];
+
+export function isCapabilityPermission(value: unknown): value is CapabilityPermission {
+  return typeof value === 'string' && (CAPABILITY_PERMISSIONS as readonly string[]).includes(value);
 }
 
 export interface CapabilityUi {
@@ -187,6 +220,61 @@ export interface CapabilityAction {
   js: string;
 }
 
+export type CapabilitySettingType = 'boolean' | 'string' | 'number' | 'select' | 'ai-channel';
+
+export interface CapabilitySettingOption {
+  value: string;
+  label: string;
+}
+
+export interface CapabilitySetting {
+  key: string;
+  type: CapabilitySettingType;
+  label: string;
+  description?: string;
+  /** Matches `type`; for `select` it is the value of one of the options. */
+  default?: string | number | boolean;
+  /** Only for `select`, where it is required. */
+  options?: CapabilitySettingOption[];
+  /** Only for `number`. */
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface CapabilitySecret {
+  /** Unique across `settings` and `secrets`. */
+  key: string;
+  label: string;
+  description?: string;
+}
+
+export interface CapabilityToolbarButton {
+  id: string;
+  /** Tooltip and accessible name. */
+  label: string;
+  /** The id of an action declared in `actions`. */
+  action: string;
+  /** Package-relative path of an SVG file. */
+  icon?: string;
+  /** Defaults to true. */
+  defaultVisible?: boolean;
+  /** When present, the button only shows on pages matching one of the patterns. */
+  documentUrlPatterns?: string[];
+}
+
+export type CapabilityContextMenuContext =
+  'page' | 'link' | 'image' | 'video' | 'audio' | 'selection' | 'frame';
+
+export interface CapabilityContextMenu {
+  id: string;
+  label: string;
+  contexts: CapabilityContextMenuContext[];
+  /** The id of an action declared in `actions`. */
+  action: string;
+  documentUrlPatterns?: string[];
+}
+
 export interface CapabilityManifest {
   id: string;
   version: string;
@@ -197,7 +285,14 @@ export interface CapabilityManifest {
   background?: string;
   actions?: CapabilityAction[];
   ui?: CapabilityUi;
+  /** Every entry passes `isCapabilityPermission`; kept as strings for existing callers. */
   permissions?: string[];
+  /** Host allow list for the `net` permission. */
+  hosts?: string[];
+  settings?: CapabilitySetting[];
+  secrets?: CapabilitySecret[];
+  toolbar?: CapabilityToolbarButton[];
+  contextMenus?: CapabilityContextMenu[];
 }
 
 export type ManifestValidationResult =

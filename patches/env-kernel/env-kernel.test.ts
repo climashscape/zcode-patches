@@ -27,7 +27,13 @@ import {
   type PingResult,
 } from './lib/protocol.js';
 import { createEnvClient, createNodeEnvFs, readToken, startEnvServer, writeToken } from './lib/server.js';
-import { ENV_EVENTS, EnvError, type EnvEvent } from './lib/types.js';
+import {
+  CAPABILITY_PERMISSIONS,
+  ENV_EVENTS,
+  EnvError,
+  isCapabilityPermission,
+  type EnvEvent,
+} from './lib/types.js';
 
 const FIXED_NOW = new Date('2026-12-25T10:00:00.000Z');
 const fixedNow = (): Date => new Date(FIXED_NOW.getTime());
@@ -68,7 +74,7 @@ function sampleManifest(overrides: Record<string, unknown> = {}): Record<string,
       newTabWidgets: [],
       settings: { enabled: true },
     },
-    permissions: ['storage', 'net:example.com', 'bookmarks:read', 'history', 'passwords'],
+    permissions: ['storage', 'net', 'bookmarks', 'history'],
     ...overrides,
   };
 }
@@ -103,12 +109,128 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<vo
 }
 
 describe('capability manifest validation', () => {
-  it('accepts a complete manifest with arbitrary permission declarations', () => {
+  const actionEntry = { id: 'ping', label: 'Ping', js: 'action.js' };
+
+  function fullManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return sampleManifest({
+      page: [
+        {
+          matches: ['https://example.com/*'],
+          runAt: 'document-idle',
+          world: 'isolated',
+          js: 'content.js',
+          css: 'style.css',
+          allFrames: true,
+        },
+      ],
+      permissions: ['net', 'ai', 'main-world'],
+      hosts: ['api.example.com', '*.example.com'],
+      actions: [actionEntry],
+      settings: [
+        { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+        { key: 'endpoint', type: 'string', label: 'Endpoint', description: 'Where to send requests' },
+        { key: 'retries', type: 'number', label: 'Retries', min: 0, max: 5, step: 1, default: 2 },
+        {
+          key: 'mode',
+          type: 'select',
+          label: 'Mode',
+          options: [
+            { value: 'fast', label: 'Fast' },
+            { value: 'slow', label: 'Slow' },
+          ],
+          default: 'slow',
+        },
+        { key: 'channel', type: 'ai-channel', label: 'AI channel', default: 'default' },
+      ],
+      secrets: [{ key: 'api.token', label: 'API token', description: 'Bearer token' }],
+      toolbar: [
+        {
+          id: 'ping-button',
+          label: 'Ping',
+          action: 'ping',
+          icon: './icons/ping.svg',
+          documentUrlPatterns: ['https://example.com/*', '<all_urls>', 'file:///*'],
+        },
+      ],
+      contextMenus: [
+        {
+          id: 'ping-menu',
+          label: 'Ping from here',
+          contexts: ['page', 'selection'],
+          action: 'ping',
+          documentUrlPatterns: ['*://*/*'],
+        },
+      ],
+      ...overrides,
+    });
+  }
+
+  it('accepts a complete manifest and preserves every v2 field in the normalized output', () => {
+    const result = validateCapabilityManifest(fullManifest());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const manifest = result.manifest;
+    expect(manifest.id).toBe('demo.cap');
+    expect(manifest.version).toBe('1.0.0');
+    expect(manifest.permissions).toEqual(['net', 'ai', 'main-world']);
+    expect(manifest.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(manifest.page?.[0]?.allFrames).toBe(true);
+    expect(manifest.settings).toEqual([
+      { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+      { key: 'endpoint', type: 'string', label: 'Endpoint', description: 'Where to send requests' },
+      { key: 'retries', type: 'number', label: 'Retries', min: 0, max: 5, step: 1, default: 2 },
+      {
+        key: 'mode',
+        type: 'select',
+        label: 'Mode',
+        options: [
+          { value: 'fast', label: 'Fast' },
+          { value: 'slow', label: 'Slow' },
+        ],
+        default: 'slow',
+      },
+      { key: 'channel', type: 'ai-channel', label: 'AI channel', default: 'default' },
+    ]);
+    expect(manifest.secrets).toEqual([{ key: 'api.token', label: 'API token', description: 'Bearer token' }]);
+    expect(manifest.toolbar).toEqual([
+      {
+        id: 'ping-button',
+        label: 'Ping',
+        action: 'ping',
+        icon: 'icons/ping.svg',
+        documentUrlPatterns: ['https://example.com/*', '<all_urls>', 'file:///*'],
+      },
+    ]);
+    expect(manifest.contextMenus).toEqual([
+      {
+        id: 'ping-menu',
+        label: 'Ping from here',
+        contexts: ['page', 'selection'],
+        action: 'ping',
+        documentUrlPatterns: ['*://*/*'],
+      },
+    ]);
+  });
+
+  it('accepts every permission in the enum', () => {
+    const all = [...CAPABILITY_PERMISSIONS];
+    const result = validateCapabilityManifest(sampleManifest({ permissions: all }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.permissions).toEqual(all);
+    expect(all.every((permission) => isCapabilityPermission(permission))).toBe(true);
+    expect(isCapabilityPermission('passwords')).toBe(false);
+    expect(isCapabilityPermission(undefined)).toBe(false);
+    expect(isCapabilityPermission(42)).toBe(false);
+    expect(validateManifest(sampleManifest()).ok).toBe(true);
+    expect(validateCapabilityManifest({ ...sampleManifest(), version: '2.1.0-beta.1' }).ok).toBe(true);
+  });
+
+  it('keeps accepting a manifest without any v2 field', () => {
     const result = validateCapabilityManifest(sampleManifest());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.manifest.id).toBe('demo.cap');
-    expect(result.manifest.version).toBe('1.0.0');
+    expect(result.manifest.permissions).toEqual(['storage', 'net', 'bookmarks', 'history']);
     expect(result.manifest.page?.[0]).toEqual({
       matches: ['https://example.com/*'],
       runAt: 'document-idle',
@@ -116,15 +238,276 @@ describe('capability manifest validation', () => {
       js: 'content.js',
       css: 'style.css',
     });
-    expect(result.manifest.permissions).toEqual([
-      'storage',
-      'net:example.com',
-      'bookmarks:read',
-      'history',
-      'passwords',
-    ]);
-    expect(validateManifest(sampleManifest()).ok).toBe(true);
-    expect(validateCapabilityManifest({ ...sampleManifest(), version: '2.1.0-beta.1' }).ok).toBe(true);
+    for (const field of ['hosts', 'settings', 'secrets', 'toolbar', 'contextMenus']) {
+      expect(Object.keys(result.manifest)).not.toContain(field);
+    }
+  });
+
+  it('rejects invalid v2 fields, enums and cross references', () => {
+    const setting = (overrides: Record<string, unknown>): Record<string, unknown> => ({
+      key: 'theme',
+      type: 'string',
+      label: 'Theme',
+      ...overrides,
+    });
+    const toolbarButton = (overrides: Record<string, unknown>): Record<string, unknown> => ({
+      id: 'open',
+      label: 'Open',
+      action: 'ping',
+      ...overrides,
+    });
+    const contextMenu = (overrides: Record<string, unknown>): Record<string, unknown> => ({
+      id: 'open',
+      label: 'Open',
+      contexts: ['page'],
+      action: 'ping',
+      ...overrides,
+    });
+    const option = { value: 'fast', label: 'Fast' };
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ ...sampleManifest(), permissions: ['storage', 'passwords'] }, /permissions\[1\]: must be one of/],
+      [{ ...sampleManifest(), permissions: ['net', 'net'] }, /permissions\[1\]: duplicate permission "net"/],
+      [{ ...sampleManifest(), page: [{ matches: ['x'], allFrames: 'yes' }] }, /allFrames: must be a boolean/],
+      [{ ...sampleManifest(), page: [{ matches: ['x'], frames: true }] }, /unknown field "frames"/],
+      [
+        sampleManifest({ permissions: ['storage'], hosts: ['api.example.com'] }),
+        /hosts: requires the "net" permission/,
+      ],
+      [{ ...sampleManifest(), hosts: ['Api.Example.com'] }, /hosts\[0\]: must be a lowercase hostname/],
+      [{ ...sampleManifest(), hosts: ['https://api.example.com'] }, /hosts\[0\]: must be a lowercase/],
+      [{ ...sampleManifest(), hosts: [] }, /hosts: must be a non-empty array/],
+      [
+        sampleManifest({ hosts: ['*.example.com', '*.example.com'] }),
+        /hosts\[1\]: duplicate host "\*\.example\.com"/,
+      ],
+      [sampleManifest({ settings: [] }), /settings: must be a non-empty array/],
+      [sampleManifest({ settings: ['theme'] }), /settings\[0\]: must be an object/],
+      [sampleManifest({ settings: [setting({}), setting({})] }), /settings\[1\]\.key: duplicate key "theme"/],
+      [
+        sampleManifest({ settings: [setting({})], secrets: [{ key: 'theme', label: 'Theme' }] }),
+        /secrets\[0\]\.key: duplicate key "theme"/,
+      ],
+      [sampleManifest({ settings: [setting({ key: 'bad key' })] }), /settings\[0\]\.key: must be 1 to 64/],
+      [
+        sampleManifest({ settings: [setting({ type: 'color' })] }),
+        /settings\[0\]\.type: must be boolean, string, number, select or ai-channel/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ label: '' })] }),
+        /settings\[0\]\.label: must be a non-empty string/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ placeholder: 'x' })] }),
+        /settings\[0\]: unknown field "placeholder"/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'boolean', default: 'yes' })] }),
+        /settings\[0\]\.default: must be a boolean/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'number', default: '3' })] }),
+        /settings\[0\]\.default: must be a finite number/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'number', min: 0, max: 5, default: 9 })] }),
+        /settings\[0\]\.default: must lie between min and max/,
+      ],
+      [
+        sampleManifest({
+          settings: [setting({ type: 'select', options: [option], default: 'slow' })],
+        }),
+        /settings\[0\]\.default: must be the value of an option/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'select' })] }),
+        /settings\[0\]\.options: must be an array of 1 to 50 options/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'select', options: [] })] }),
+        /settings\[0\]\.options: must be an array of 1 to 50 options/,
+      ],
+      [
+        sampleManifest({
+          settings: [
+            setting({
+              type: 'select',
+              options: [
+                { value: 'a', label: 'A' },
+                { value: 'a', label: 'B' },
+              ],
+            }),
+          ],
+        }),
+        /settings\[0\]\.options\[1\]\.value: duplicate option value "a"/,
+      ],
+      [
+        sampleManifest({
+          settings: [
+            setting({
+              type: 'select',
+              options: Array.from({ length: 51 }, (_, index) => ({
+                value: `v${index}`,
+                label: `V${index}`,
+              })),
+            }),
+          ],
+        }),
+        /settings\[0\]\.options: must be an array of 1 to 50 options/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ options: [option] })] }),
+        /settings\[0\]\.options: only select settings may declare options/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'number', min: 5, max: 1 })] }),
+        /settings\[0\]\.min: must not be greater than max/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'number', step: 0 })] }),
+        /settings\[0\]\.step: must be greater than 0/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ type: 'number', min: Number.POSITIVE_INFINITY })] }),
+        /settings\[0\]\.min: must be a finite number/,
+      ],
+      [
+        sampleManifest({ settings: [setting({ min: 1 })] }),
+        /settings\[0\]\.min: only number settings may declare min/,
+      ],
+      [
+        sampleManifest({
+          settings: [
+            setting({
+              type: 'select',
+              options: [{ value: 'a', label: 'A', extra: true }],
+            }),
+          ],
+        }),
+        /settings\[0\]\.options\[0\]: unknown field "extra"/,
+      ],
+      [sampleManifest({ secrets: [] }), /secrets: must be a non-empty array/],
+      [
+        sampleManifest({
+          secrets: [
+            { key: 'token', label: 'Token' },
+            { key: 'token', label: 'Other token' },
+          ],
+        }),
+        /secrets\[1\]\.key: duplicate key "token"/,
+      ],
+      [
+        sampleManifest({ secrets: [{ key: 'token', label: 'Token', value: 'x' }] }),
+        /secrets\[0\]: unknown field "value"/,
+      ],
+      [sampleManifest({ toolbar: [] }), /toolbar: must be a non-empty array/],
+      [
+        sampleManifest({ actions: [actionEntry], toolbar: [toolbarButton({ action: 'missing' })] }),
+        /toolbar\[0\]\.action: must be the id of an action declared in "actions"/,
+      ],
+      [
+        sampleManifest({ toolbar: [toolbarButton({})] }),
+        /toolbar\[0\]\.action: must be the id of an action declared in "actions"/,
+      ],
+      [
+        sampleManifest({ actions: [actionEntry], toolbar: [toolbarButton({}), toolbarButton({})] }),
+        /toolbar\[1\]\.id: duplicate toolbar button id "open"/,
+      ],
+      [
+        sampleManifest({ actions: [actionEntry], toolbar: [toolbarButton({ id: '../open' })] }),
+        /toolbar\[0\]\.id: must be a non-empty path-safe identifier/,
+      ],
+      [
+        sampleManifest({ actions: [actionEntry], toolbar: [toolbarButton({ label: ' ' })] }),
+        /toolbar\[0\]\.label: must be a non-empty string/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          toolbar: [toolbarButton({ icon: '../escape.svg' })],
+        }),
+        /toolbar\[0\]\.icon: must be a safe relative package path/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          toolbar: [toolbarButton({ defaultVisible: 'yes' })],
+        }),
+        /toolbar\[0\]\.defaultVisible: must be a boolean/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          toolbar: [toolbarButton({ documentUrlPatterns: [] })],
+        }),
+        /toolbar\[0\]\.documentUrlPatterns: must be a non-empty array/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          toolbar: [toolbarButton({ documentUrlPatterns: ['example.com'] })],
+        }),
+        /toolbar\[0\]\.documentUrlPatterns\[0\]: must be "<all_urls>" or a match pattern/,
+      ],
+      [
+        sampleManifest({ actions: [actionEntry], toolbar: [toolbarButton({ tooltip: 'x' })] }),
+        /toolbar\[0\]: unknown field "tooltip"/,
+      ],
+      [sampleManifest({ contextMenus: [] }), /contextMenus: must be a non-empty array/],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ contexts: [] })],
+        }),
+        /contextMenus\[0\]\.contexts: must be a non-empty array/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ contexts: ['page', 'toolbar'] })],
+        }),
+        /contextMenus\[0\]\.contexts\[1\]: must be one of page, link, image, video, audio, selection, frame/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ contexts: ['page', 'page'] })],
+        }),
+        /contextMenus\[0\]\.contexts\[1\]: duplicate context "page"/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ action: 'missing' })],
+        }),
+        /contextMenus\[0\]\.action: must be the id of an action declared in "actions"/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({}), contextMenu({ label: 'Open again' })],
+        }),
+        /contextMenus\[1\]\.id: duplicate context menu id "open"/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ documentUrlPatterns: ['not a pattern'] })],
+        }),
+        /contextMenus\[0\]\.documentUrlPatterns\[0\]: must be "<all_urls>" or a match pattern/,
+      ],
+      [
+        sampleManifest({
+          actions: [actionEntry],
+          contextMenus: [contextMenu({ icon: 'x.svg' })],
+        }),
+        /contextMenus\[0\]: unknown field "icon"/,
+      ],
+    ];
+    for (const [index, [candidate, pattern]] of cases.entries()) {
+      const result = validateCapabilityManifest(candidate);
+      expect(result.ok, `case ${index} should be rejected`).toBe(false);
+      if (!result.ok) expect(result.issues.join('; '), `case ${index} issues`).toMatch(pattern);
+    }
   });
 
   it('rejects missing fields, bad enums, unsafe paths and unknown top-level fields', () => {
@@ -157,6 +540,71 @@ describe('capability manifest validation', () => {
       if (!result.ok) expect(result.issues.join('; ')).toMatch(pattern);
     }
     expect(validateCapabilityManifest('not-json').ok).toBe(false);
+  });
+
+  it('reports every problem in one pass instead of stopping at the first', () => {
+    const result = validateCapabilityManifest(
+      sampleManifest({
+        permissions: ['storage', 'passwords'],
+        page: [{ matches: ['x'], allFrames: 'yes' }],
+        settings: [{ key: 'theme', type: 'select', label: 'Theme' }],
+        actions: [actionEntry],
+        toolbar: [{ id: 'open', label: 'Open', action: 'missing' }],
+        hosts: ['bad host'],
+      }),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    const joined = result.issues.join('\n');
+    expect(joined).toMatch(/permissions\[1\]: must be one of/);
+    expect(joined).toMatch(/page\[0\]\.allFrames: must be a boolean/);
+    expect(joined).toMatch(/hosts\[0\]: must be a lowercase hostname/);
+    expect(joined).toMatch(/hosts: requires the "net" permission/);
+    expect(joined).toMatch(/settings\[0\]\.options: must be an array of 1 to 50 options/);
+    expect(joined).toMatch(/toolbar\[0\]\.action: must be the id of an action declared in "actions"/);
+  });
+
+  it('installs a v2 manifest, persists the normalized fields and requires the icon asset', () => {
+    const temp = makeTemp();
+    const paths = envPaths(join(temp, 'env'));
+    const manager = createCapabilityManager({ fs: createNodeEnvFs(), paths, now: fixedNow });
+    const sources = join(temp, 'sources');
+    const scripts = {
+      'content.js': 'console.log("content");',
+      'style.css': 'body {}',
+      'background.js': 'console.log("background");',
+      'action.js': 'console.log("action");',
+    };
+
+    const noIcon = writeSourcePackage(sources, 'v2-no-icon', fullManifest(), scripts);
+    const missing = manager.installCapability('browser', noIcon);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.code).toBe('invalid-manifest');
+      expect(missing.issues?.join('; ')).toMatch(/toolbar\[0\]\.icon: asset is missing from the package/);
+    }
+
+    const withIcon = writeSourcePackage(sources, 'v2', fullManifest(), {
+      ...scripts,
+      'icons/ping.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
+    const installed = manager.installCapability('browser', withIcon);
+    expect(installed.ok).toBe(true);
+    if (!installed.ok) return;
+    const manifest = installed.capability.manifest;
+    expect(manifest.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(manifest.settings).toHaveLength(5);
+    expect(manifest.secrets).toHaveLength(1);
+    expect(manifest.toolbar?.[0]?.icon).toBe('icons/ping.svg');
+    expect(manifest.contextMenus?.[0]?.contexts).toEqual(['page', 'selection']);
+    expect(manifest.page?.[0]?.allFrames).toBe(true);
+    const persisted = JSON.parse(
+      readFileSync(paths.capabilityManifestFile('browser', 'demo.cap', '1.0.0'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(persisted.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(persisted.toolbar).toEqual(manifest.toolbar);
+    expect(persisted.contextMenus).toEqual(manifest.contextMenus);
+    expect(persisted.settings).toEqual(manifest.settings);
   });
 });
 
