@@ -6631,7 +6631,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       return null;
     }
     try {
-      const response = await doFetch(candidate);
+      const response = await withTimeout(Promise.resolve(doFetch(candidate)), 8000, 'favicon fetch timeout');
       const info = response as ExportFetchResponseLike | null;
       const status = typeof info?.status === 'number' ? info.status : 0;
       if (info?.ok === false || status >= 400 || typeof info?.arrayBuffer !== 'function') return null;
@@ -6668,7 +6668,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     let dataUrl: string | null = null;
     if (doFetch) {
       try {
-        const response = await doFetch(page.href);
+        const response = await withTimeout(
+          Promise.resolve(doFetch(page.href)),
+          10000,
+          'favicon page timeout',
+        );
         const info = response as ExportFetchResponseLike | null;
         const status = typeof info?.status === 'number' ? info.status : 0;
         if (info && info.ok !== false && status < 400 && typeof info.arrayBuffer === 'function') {
@@ -6701,10 +6705,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
     }
     if (faviconCache.size >= 256) faviconCache.clear();
-    faviconCache.set(key, {
-      dataUrl,
-      expiresAt: Date.now() + (dataUrl ? 24 * 60 * 60 * 1000 : 10 * 60 * 1000),
-    });
+    if (dataUrl) {
+      // Only successful discoveries are cached: a miss must be retryable immediately after a
+      // startup or proxy hiccup instead of sticking to the bookmark for minutes.
+      faviconCache.set(key, { dataUrl, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+    } else {
+      faviconCache.delete(key);
+    }
     return dataUrl;
   }
 

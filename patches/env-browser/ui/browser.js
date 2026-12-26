@@ -242,16 +242,26 @@
     return svg;
   }
 
+  const FAVICON_RETRY_DELAYS = [1500, 4000];
+
   function requestFaviconData(url, originKey) {
     const existing = state.faviconRequests.get(originKey);
     if (existing) return existing;
     const bridge = getBridge();
     const ui = bridge && bridge.ui ? bridge.ui : null;
     if (!ui || typeof ui.favicon !== 'function') return Promise.resolve(null);
-    const pending = Promise.resolve()
+    let pending = null;
+    pending = Promise.resolve()
       .then(() => ui.favicon(url))
       .then((value) => (typeof value === 'string' && /^data:image\//i.test(value) ? value : null))
-      .catch(() => null);
+      .catch(() => null)
+      .then((value) => {
+        // A miss (offline at startup, flaky proxy) must not poison the session cache.
+        if (!value && state.faviconRequests.get(originKey) === pending) {
+          state.faviconRequests.delete(originKey);
+        }
+        return value;
+      });
     state.faviconRequests.set(originKey, pending);
     return pending;
   }
@@ -276,20 +286,36 @@
       loading: 'lazy',
       attrs: { alt: '', referrerpolicy: 'no-referrer' },
     });
-    let fallbackTried = false;
-    img.addEventListener('error', () => {
-      if (fallbackTried) {
-        wrap.replaceChildren(makeIcon('bookmark', size));
-        return;
-      }
-      fallbackTried = true;
+    let discovered = false;
+    let retries = 0;
+    const showFallback = () => {
+      if (wrap.querySelector('img')) wrap.replaceChildren(makeIcon('bookmark', size));
+    };
+    const showImage = (dataUrl) => {
+      img.src = dataUrl;
+      if (!img.parentNode) wrap.replaceChildren(img);
+    };
+    const discover = () => {
       void requestFaviconData(url, parsed.origin).then((dataUrl) => {
-        if (!dataUrl) {
-          wrap.replaceChildren(makeIcon('bookmark', size));
+        if (dataUrl) {
+          retries = FAVICON_RETRY_DELAYS.length;
+          showImage(dataUrl);
           return;
         }
-        img.src = dataUrl;
+        showFallback();
+        if (retries >= FAVICON_RETRY_DELAYS.length) return;
+        const delay = FAVICON_RETRY_DELAYS[retries];
+        retries += 1;
+        setManagedTimeout(discover, delay);
       });
+    };
+    img.addEventListener('error', () => {
+      if (discovered) {
+        showFallback();
+        return;
+      }
+      discovered = true;
+      discover();
     });
     wrap.append(img);
     return wrap;

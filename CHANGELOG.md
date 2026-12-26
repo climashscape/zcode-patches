@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- `env-browser` bookmark favicons retry after transient failures instead of sticking to the generic icon: failed discoveries are no longer cached in the main process or the window, discovery fetches time out instead of hanging, and a bookmark re-runs discovery shortly after a miss.
 - New experimental `steer-rewind-cut` CLI unit: editing a guide steer message inside a running turn now cuts the live conversation projection at the edited message row instead of the turn header, keeping the turn's earlier prompts, answers and tool work visible; persisted branch and cold resume behavior stay unchanged.
 - The `file-nav-workbench` directory tree keeps its pixel width when the side pane width changes; only the preview pane absorbs the difference instead of the tree scaling proportionally.
 - The `env-browser` standalone browser opens from a dedicated Independent Apps workspace view in the sidebar (replacing the top-bar and new-tab launcher entries), reopens after its window is closed, loads pages without the sync-bootstrap white screen, and stops rewriting webview `src` on SPA navigation.

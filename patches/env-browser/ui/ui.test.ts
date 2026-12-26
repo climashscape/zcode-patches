@@ -213,6 +213,7 @@ interface MockOptions {
   capabilities?: MockCapability[];
   theme?: 'light' | 'dark';
   faviconData?: string | null;
+  faviconResults?: Array<string | null>;
   sessionHereResult?: { ok: boolean; canceled?: boolean; workspacePath?: string; error?: string };
 }
 
@@ -292,6 +293,7 @@ function createMockBridge(options: MockOptions = {}) {
   const emitCapabilityUi = (event: unknown): void => {
     for (const listener of [...capabilityUiListeners]) listener(event);
   };
+  let faviconCalls = 0;
   let cookieTotal = 0;
   let cookieSites: Array<{ domain: string; count: number }> = [];
   let cookieBackups: Array<{ path: string; count: number }> = [];
@@ -722,6 +724,11 @@ function createMockBridge(options: MockOptions = {}) {
       },
       favicon: (url) => {
         record('ui', 'favicon', url);
+        if (Array.isArray(options.faviconResults) && options.faviconResults.length > 0) {
+          const index = Math.min(faviconCalls, options.faviconResults.length - 1);
+          faviconCalls += 1;
+          return Promise.resolve(options.faviconResults[index] ?? null);
+        }
         return Promise.resolve(options.faviconData ?? null);
       },
     },
@@ -1543,6 +1550,33 @@ describe('独立浏览器界面', () => {
     img.dispatchEvent(new Event('error'));
     await settle();
     expect(wrap.querySelector('img')?.getAttribute('src')).toBe(faviconData);
+  });
+
+  it('书签图标发现失败后自动重试，成功时替换回图标', async () => {
+    const faviconData = 'data:image/png;base64,iVBORw0KGgo=';
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'b1', title: 'Example Mail', url: 'https://mail.example.com/' }],
+      },
+      faviconResults: [null, faviconData],
+    });
+    startBrowser(bridge);
+    await settle();
+    const wrap = q<HTMLElement>('#bookmarks-bar .bookmark-favicon');
+    const img = wrap.querySelector('img')!;
+    img.dispatchEvent(new Event('error'));
+    await settle();
+    // 第一次发现落空（例如启动时网络抖动）：先显示通用图标，并保留一次稍后的自动重试。
+    expect(wrap.querySelector('svg')).toBeTruthy();
+    expect(state.calls.filter((call) => call.module === 'ui' && call.method === 'favicon')).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+    await settle();
+    expect(wrap.querySelector('img')?.getAttribute('src')).toBe(faviconData);
+    expect(state.calls.filter((call) => call.module === 'ui' && call.method === 'favicon')).toHaveLength(2);
   });
 
   it('多选书签拖拽到同文件夹内时按原位置落点排序', async () => {
