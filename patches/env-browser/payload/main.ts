@@ -5,6 +5,7 @@ import {
   envPaths,
   isPathWithin,
   isSafeAbsolutePath,
+  normalizeSafeRelativePath,
   resolvePackagePath,
   type EnvPaths,
 } from '../../env-kernel/lib/paths.js';
@@ -13,6 +14,7 @@ import {
   isJsonValue,
   isPlainObject,
   type CapabilityRecord,
+  type CapabilitySetting,
   type JsonValue,
 } from '../../env-kernel/lib/types.js';
 import {
@@ -69,6 +71,7 @@ import {
   matchUrl,
   normalizeRunAt,
   normalizeWorld,
+  type CapabilityActionTrigger,
   type CapabilityManifest as RuntimeCapabilityManifest,
   type CapabilityRunAt,
   type CapabilityWorld,
@@ -112,15 +115,21 @@ import {
   type VaultFs,
 } from '../lib/password-vault.js';
 import {
+  CAPABILITY_SCHEME,
+  CAPABILITY_SCHEME_HOST,
+  CAPABILITY_WORLD_ID,
   ENV_BROWSER_HANDOFF_ARG,
   ENV_BROWSER_IPC,
   ENV_BROWSER_UNIT,
+  PAGE_EDIT_COMMANDS,
   type EnvBrowserCapabilityFailure,
   type EnvBrowserCapabilityRequest,
   type EnvBrowserCapabilityResponse,
   type EnvBrowserOpenSessionHandoff,
+  type EnvBrowserPageContextMenu,
   type EnvBrowserTabInfo,
   type EnvBrowserTabsPayload,
+  type PageMenuContextType,
 } from './protocol.js';
 import {
   createBackgroundManager,
@@ -179,7 +188,16 @@ interface WebContentsLike {
   goBack?(): unknown;
   goForward?(): unknown;
   stop?(): unknown;
+  cut?(): unknown;
+  copy?(): unknown;
+  paste?(): unknown;
+  selectAll?(): unknown;
   executeJavaScript?(code: string, userGesture?: boolean): unknown;
+  executeJavaScriptInIsolatedWorld?(
+    worldId: number,
+    scripts: Array<{ code: string }>,
+    userGesture?: boolean,
+  ): unknown;
   insertCSS?(css: string): unknown;
   setWindowOpenHandler?(handler: (details: unknown) => unknown): void;
   destroy?(): void;
@@ -263,7 +281,7 @@ interface ElectronWebRequestLike {
 interface ElectronBrowserSessionLike {
   cookies?: ElectronCookiesLike;
   clearStorageData?(options?: unknown): Promise<unknown>;
-  fetch?(url: string): Promise<unknown>;
+  fetch?(url: string, init?: unknown): Promise<unknown>;
   webRequest?: ElectronWebRequestLike;
 }
 
@@ -284,6 +302,7 @@ interface ElectronLike {
     decryptString?(encrypted: Uint8Array): string;
   };
   session?: { fromPartition?(partition: string): ElectronBrowserSessionLike };
+  protocol?: { handle?(scheme: string, handler: (request: unknown) => unknown): unknown };
   webContents?: { fromId?(id: number): WebContentsLike | undefined };
 }
 
@@ -302,6 +321,8 @@ export interface MainPayloadData {
   browserIpcPollIntervalMs?: unknown;
   argv?: unknown;
   stateDir?: unknown;
+  aiConfigDir?: unknown;
+  builtinProviderConfig?: unknown;
   launcher?: unknown;
   browserMainCode?: unknown;
   runtimeSourceDir?: unknown;
@@ -343,6 +364,9 @@ const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_CAPABILITY_FILES = 100;
 const MAX_CAPABILITY_TOTAL_BYTES = 1024 * 1024;
 const MAX_CAPABILITY_FILE_BYTES = 256 * 1024;
+const MAX_CAPABILITY_ICON_BYTES = 64 * 1024;
+const MAX_SETTING_TEXT_LENGTH = 4096;
+const MAX_SECRET_LENGTH = 8192;
 const TAB_ALLOWED_FIELDS = ['title', 'url', 'faviconUrl', 'loading'] as const;
 const DEFAULT_CAPABILITY_RELOAD_POLL_MS = 1000;
 const DEFAULT_BROWSER_IPC_POLL_MS = 450;
@@ -370,6 +394,10 @@ const CAPABILITY_CHANNEL_PERMISSIONS: Readonly<Record<string, string>> = Object.
   'page.fetch': 'page-fetch',
   'page.capture': 'page-capture',
   'downloads.save': 'downloads',
+  'net.request': 'net',
+  'ai.complete': 'ai',
+  'assets.url': 'assets',
+  'assets.source': 'assets',
 });
 const SCREENSHOT_METRICS_SCRIPT = String.raw`(function () {
   var docEl = document.documentElement;
@@ -723,6 +751,370 @@ function nonEmptyString(value: unknown, label: string): string {
   return value;
 }
 
+const ACTION_CONTEXT_STRING_KEYS = [
+  'pageUrl',
+  'frameUrl',
+  'linkUrl',
+  'linkText',
+  'srcUrl',
+  'mediaType',
+  'selectionText',
+] as const;
+const ACTION_CONTEXT_TYPES = ['page', 'link', 'image', 'video', 'audio', 'selection', 'frame'];
+const MAX_ACTION_CONTEXT_TEXT = 4096;
+
+/** Keep only bounded plain values from a context-menu hit before it reaches an action script. */
+function sanitizeActionContext(raw: unknown): Record<string, unknown> {
+  const record = readObject(raw);
+  const context: Record<string, unknown> = {};
+  if (!record) return context;
+  for (const key of ACTION_CONTEXT_STRING_KEYS) {
+    const value = record[key];
+    if (typeof value === 'string') context[key] = value.slice(0, MAX_ACTION_CONTEXT_TEXT);
+  }
+  if (typeof record.contextType === 'string' && ACTION_CONTEXT_TYPES.includes(record.contextType)) {
+    context.contextType = record.contextType;
+  }
+  for (const key of ['x', 'y'] as const) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value)) context[key] = Math.round(value);
+  }
+  return context;
+}
+
+/**
+ * Validate the UI slot that started an action. Only context-menu triggers carry
+ * a page context; a trigger is always host supplied, never page supplied.
+ */
+function normalizeActionTrigger(raw: unknown): CapabilityActionTrigger | null {
+  if (raw === undefined || raw === null) return null;
+  const record = readObject(raw);
+  const source = record ? record.source : undefined;
+  if (source !== 'menu' && source !== 'toolbar' && source !== 'context-menu') {
+    throw codedError('invalid-params', '能力动作来源无效');
+  }
+  let id: string | null = null;
+  if (source !== 'menu') {
+    const rawId = record ? record.id : undefined;
+    if (typeof rawId !== 'string' || !SAFE_SEGMENT.test(rawId)) {
+      throw codedError('invalid-params', '能力动作来源缺少有效标识');
+    }
+    id = rawId;
+  }
+  return {
+    source,
+    id,
+    context: source === 'context-menu' ? sanitizeActionContext(record ? record.context : null) : null,
+  };
+}
+
+const CONTEXT_MEDIA_TYPES: ReadonlySet<string> = new Set<PageMenuContextType>(['image', 'video', 'audio']);
+
+function boundedText(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === 'string' ? value.slice(0, MAX_ACTION_CONTEXT_TEXT) : '';
+}
+
+/**
+ * Collapse Electron's context-menu params into the plain shape the window
+ * renders. The click target decides the context type; an image wins over a
+ * link because a linked image is both.
+ */
+function summarizeContextMenuParams(
+  raw: unknown,
+): Omit<EnvBrowserPageContextMenu, 'tabId' | 'webContentsId'> {
+  const record = readObject(raw) ?? {};
+  const mediaType = boundedText(record, 'mediaType');
+  const linkUrl = boundedText(record, 'linkURL');
+  const selectionText = boundedText(record, 'selectionText');
+  let contextType: PageMenuContextType = 'page';
+  if (CONTEXT_MEDIA_TYPES.has(mediaType)) contextType = mediaType as PageMenuContextType;
+  else if (linkUrl) contextType = 'link';
+  else if (selectionText) contextType = 'selection';
+  const point = (key: string): number => {
+    const value = record[key];
+    return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 0;
+  };
+  return {
+    x: point('x'),
+    y: point('y'),
+    contextType,
+    pageUrl: boundedText(record, 'pageURL'),
+    frameUrl: boundedText(record, 'frameURL'),
+    linkUrl,
+    linkText: boundedText(record, 'linkText'),
+    srcUrl: boundedText(record, 'srcURL'),
+    mediaType,
+    selectionText,
+    isEditable: record.isEditable === true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// AI channels: read from the ZCode config files; keys stay in this process
+// ---------------------------------------------------------------------------
+
+interface AiChannel {
+  id: string;
+  label: string;
+  models: string[];
+  apiType: 'openai' | 'anthropic';
+  baseUrl: string;
+  apiKey: string;
+  headers: Record<string, string>;
+  /** Command GOAT only accepts explicit effort levels; `off` skips reasoning. */
+  reasoningOff: boolean;
+}
+
+function objRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function normalizeAiApiType(raw: string): 'openai' | 'anthropic' | null {
+  const value = raw.trim().toLowerCase();
+  if (value === 'openai-chat-completions' || value === 'openai' || value === 'openai-completions') {
+    return 'openai';
+  }
+  if (value === 'anthropic-messages' || value === 'anthropic') return 'anthropic';
+  return null;
+}
+
+/** Start Plan and other plan endpoints are excluded from capability AI calls. */
+function isPlanAiChannel(id: string, baseUrl: string): boolean {
+  const lower = `${id} ${baseUrl}`.toLowerCase();
+  return id.toLowerCase().includes('-plan') || lower.includes('zcode-plan');
+}
+
+function aiChannelHost(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function aiChannelHeaders(baseUrl: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  // OpenCode Go rejects chat requests without a session header on its canonical base URL.
+  if (baseUrl.replace(/\/+$/, '') === 'https://opencode.ai/zen/go/v1') {
+    aiSessionCounter += 1;
+    headers['x-opencode-session'] =
+      `zcode-browser-${Date.now().toString(36)}-${aiSessionCounter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return headers;
+}
+
+let aiSessionCounter = 0;
+
+/** Template-based provider rules get their API type and base URL from the official catalog. */
+function builtinApiCatalog(raw: unknown): {
+  byTemplate: Map<string, { type: string; baseUrl: string }>;
+  byProvider: Map<string, { type: string; baseUrl: string }>;
+} {
+  const byTemplate = new Map<string, { type: string; baseUrl: string }>();
+  const byProvider = new Map<string, { type: string; baseUrl: string }>();
+  const rules = objRecord(objRecord(objRecord(raw)?.config)?.providerConfigRules);
+  const collect = (list: unknown, key: 'templateId' | 'providerId'): void => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const record = objRecord(item);
+      if (!record) continue;
+      const id = textOf(record[key]);
+      const api = objRecord(objRecord(record.config)?.api);
+      if (!id || !api) continue;
+      const entry = { type: textOf(api.type), baseUrl: textOf(api.baseUrl) };
+      if (key === 'templateId') byTemplate.set(id, entry);
+      else byProvider.set(id, entry);
+    }
+  };
+  collect(rules?.templateRules, 'templateId');
+  collect(rules?.providerRules, 'providerId');
+  return { byTemplate, byProvider };
+}
+
+function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknown): AiChannel[] {
+  const channels: AiChannel[] = [];
+  const catalog = builtinApiCatalog(builtinRaw);
+  const config = objRecord(objRecord(providerConfigRaw)?.config);
+  if (!config) return channels;
+  const modelsByProvider = new Map<string, string[]>();
+  const modelRules = objRecord(config.modelConfigRules);
+  for (const bucket of ['providerModelRules', 'manualProviderModelRules']) {
+    const list = modelRules?.[bucket];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const record = objRecord(item);
+      if (!record) continue;
+      const providerId = textOf(record.providerId);
+      const modelId = textOf(record.modelId);
+      if (!providerId || !modelId) continue;
+      const modelConfig = objRecord(record.config);
+      if (modelConfig && modelConfig.enabled === false) continue;
+      const models = modelsByProvider.get(providerId) ?? [];
+      if (!models.includes(modelId)) models.push(modelId);
+      modelsByProvider.set(providerId, models);
+    }
+  }
+  const providerRules = objRecord(config.providerConfigRules)?.providerRules;
+  if (!Array.isArray(providerRules)) return channels;
+  for (const item of providerRules) {
+    const record = objRecord(item);
+    if (!record || record.enabled === false) continue;
+    const providerId = textOf(record.providerId);
+    if (!providerId) continue;
+    const ruleConfig = objRecord(record.config) ?? {};
+    const templateId = textOf(record.templateId);
+    const api =
+      objRecord(ruleConfig.api) ??
+      (templateId ? catalog.byTemplate.get(templateId) : undefined) ??
+      catalog.byProvider.get(providerId);
+    if (!api) continue;
+    const apiType = normalizeAiApiType(textOf(api.type));
+    const baseUrl = textOf(api.baseUrl).trim();
+    const apiKey = textOf(objRecord(ruleConfig.access)?.apiKey).trim();
+    if (!apiType || !baseUrl || !apiKey || apiKey.startsWith('enc:')) continue;
+    if (isPlanAiChannel(providerId, baseUrl)) continue;
+    const models = modelsByProvider.get(providerId) ?? [];
+    if (models.length === 0) continue;
+    channels.push({
+      id: providerId,
+      label: textOf(record.providerName) || providerId,
+      models,
+      apiType,
+      baseUrl,
+      apiKey,
+      headers: aiChannelHeaders(baseUrl),
+      reasoningOff: aiChannelHost(baseUrl) === 'api.commandcode.ai',
+    });
+  }
+  return channels;
+}
+
+function builtinConfigAiChannels(configRaw: unknown): AiChannel[] {
+  const channels: AiChannel[] = [];
+  const providers = objRecord(objRecord(configRaw)?.provider);
+  if (!providers) return channels;
+  for (const [key, value] of Object.entries(providers)) {
+    const record = objRecord(value);
+    if (!record || record.enabled === false) continue;
+    if (record.systemDisabledReason !== undefined && record.systemDisabledReason !== null) continue;
+    const options = objRecord(record.options) ?? {};
+    const baseUrl = (textOf(options.baseURL) || textOf(options.baseUrl)).trim();
+    const apiKey = textOf(options.apiKey).trim();
+    if (!baseUrl || !apiKey || apiKey.startsWith('enc:')) continue;
+    if (isPlanAiChannel(key, baseUrl)) continue;
+    const apiType: 'openai' | 'anthropic' =
+      textOf(record.kind).toLowerCase() === 'anthropic' ? 'anthropic' : 'openai';
+    const modelMap = objRecord(record.models);
+    const models = modelMap
+      ? Object.entries(modelMap)
+          .filter(([, model]) => objRecord(model)?.enabled !== false)
+          .map(([id]) => id)
+      : [];
+    if (models.length === 0) continue;
+    channels.push({
+      id: key,
+      label: textOf(record.name) || key,
+      models,
+      apiType,
+      baseUrl,
+      apiKey,
+      headers: aiChannelHeaders(baseUrl),
+      reasoningOff: aiChannelHost(baseUrl) === 'api.commandcode.ai',
+    });
+  }
+  return channels;
+}
+
+interface AiMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+function buildAiRequest(
+  channel: AiChannel,
+  model: string,
+  messages: AiMessage[],
+  maxTokens: number,
+  temperature: number | undefined,
+): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  const base = channel.baseUrl.replace(/\/+$/, '');
+  if (channel.apiType === 'anthropic') {
+    const system = messages
+      .filter((message) => message.role === 'system')
+      .map((message) => message.content)
+      .join('\n\n');
+    const body: Record<string, unknown> = {
+      model,
+      max_tokens: maxTokens,
+      messages: messages
+        .filter((message) => message.role !== 'system')
+        .map((message) => ({
+          role: message.role === 'assistant' ? 'assistant' : 'user',
+          content: message.content,
+        })),
+    };
+    if (system) body.system = system;
+    if (temperature !== undefined) body.temperature = temperature;
+    return {
+      url: `${base}/messages`,
+      headers: {
+        ...channel.headers,
+        'content-type': 'application/json',
+        'x-api-key': channel.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body,
+    };
+  }
+  const body: Record<string, unknown> = { model, messages, max_tokens: maxTokens, stream: false };
+  if (temperature !== undefined) body.temperature = temperature;
+  if (channel.reasoningOff) body.reasoning_effort = 'off';
+  return {
+    url: `${base}/chat/completions`,
+    headers: {
+      ...channel.headers,
+      'content-type': 'application/json',
+      authorization: `Bearer ${channel.apiKey}`,
+    },
+    body,
+  };
+}
+
+function extractAiText(apiType: 'openai' | 'anthropic', raw: unknown): string | null {
+  const json = objRecord(raw);
+  if (!json) return null;
+  if (apiType === 'anthropic') {
+    const content = Array.isArray(json.content) ? json.content : [];
+    const parts = content
+      .map((item) => objRecord(item))
+      .filter(
+        (item): item is Record<string, unknown> =>
+          !!item && item.type === 'text' && typeof item.text === 'string',
+      )
+      .map((item) => item.text as string);
+    return parts.length > 0 ? parts.join('') : null;
+  }
+  const choices = Array.isArray(json.choices) ? json.choices : [];
+  const message = objRecord(objRecord(choices[0])?.message);
+  if (!message) return null;
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content)) {
+    const parts = message.content
+      .map((item) => objRecord(item))
+      .filter((item): item is Record<string, unknown> => !!item && typeof item.text === 'string')
+      .map((item) => item.text as string);
+    return parts.length > 0 ? parts.join('') : null;
+  }
+  return null;
+}
+
 function safeLogValue(value: unknown): string {
   try {
     const text = JSON.stringify(value);
@@ -873,6 +1265,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const bookmarksFile = join(stateDir, 'bookmarks.json');
   const historyFile = join(stateDir, 'history.json');
   const vaultFile = join(stateDir, 'passwords.vault');
+  const capabilitySecretsFile = join(stateDir, 'capability-secrets.json');
   const rememberedUnlockFile = join(stateDir, 'passwords-unlock.json');
   const capabilityReloadFile = join(stateDir, 'capability-reload.json');
   const reloadPollIntervalMs = resolveReloadPollInterval(data.pollIntervalMs);
@@ -1035,6 +1428,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     themeWatcherInstalled = true;
     try {
       nativeTheme.on('updated', () => {
+        if (themePreference === 'system') applyEmulatedThemeToAllGuests();
+        broadcastCapabilityEvent('theme', { theme: currentEffectiveTheme() });
         if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
         try {
           win.webContents?.send?.(ENV_BROWSER_IPC.themeChanged, { theme: currentThemeName() });
@@ -1439,6 +1834,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       } else if (nextUrl) {
         recordHistoryVisit(nextUrl);
       }
+      if (nextUrl) insertDocumentStartStyles(guest, wcId, nextUrl);
     });
     on('did-navigate-in-page', (event, url, isMainFrame) => {
       if (isMainFrame === false) return;
@@ -1505,10 +1901,38 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     on('dom-ready', () => {
       guestReady.add(wcId);
       injectCapabilitiesForGuest(guest, wcId, tabIdFor());
+      applyEmulatedThemeToGuest(guest);
+    });
+    on('context-menu', (event, params) => {
+      forwardPageContextMenu(event, wcId, tabIdFor(), params);
     });
     on('destroyed', () => {
       cleanupGuest(wcId);
     });
+  }
+
+  /**
+   * Replace the guest's native context menu with the browser's own: the window
+   * draws built-in entries plus capability contributions at the click point.
+   * Without a live window the native menu is left alone.
+   */
+  function forwardPageContextMenu(
+    event: unknown,
+    wcId: number,
+    tabId: string | undefined,
+    params: unknown,
+  ): void {
+    const contents =
+      win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) ? win.webContents : null;
+    if (!contents || typeof contents.send !== 'function') return;
+    const record = readObject(event);
+    if (record && typeof record.preventDefault === 'function') record.preventDefault();
+    const payload: EnvBrowserPageContextMenu = {
+      tabId: tabId ?? '',
+      webContentsId: wcId,
+      ...summarizeContextMenuParams(params),
+    };
+    contents.send(ENV_BROWSER_IPC.pageContextMenu, payload);
   }
 
   function registerAttachedGuest(rawGuest: unknown): void {
@@ -1552,8 +1976,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     cap: CapabilityRecord,
     url: string,
     context: string,
-    runAtFilter?: CapabilityRunAt,
+    runAtFilter?: CapabilityRunAt | CapabilityRunAt[],
     guestId?: number,
+    options: { topFrame?: boolean } = {},
   ): PreparedPageInjection[] {
     const pages = cap.manifest.page;
     if (!Array.isArray(pages) || pages.length === 0) return [];
@@ -1583,7 +2008,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         );
         continue;
       }
-      if (runAtFilter && runAt !== runAtFilter) continue;
+      if (
+        runAtFilter !== undefined &&
+        (Array.isArray(runAtFilter) ? !runAtFilter.includes(runAt) : runAt !== runAtFilter)
+      ) {
+        continue;
+      }
+      // Sub-frames (bootstrap request with top: false) only get allFrames entries.
+      if (options.topFrame === false && page.allFrames !== true) continue;
       if (world === 'main' && !capabilityHasPermission(cap, 'main-world')) {
         logCapability(
           `inject skipped capability=${cap.id} version=${cap.version} page=${index} (${context}): main world requires permission main-world`,
@@ -1618,7 +2050,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       try {
         const token =
           guestId === undefined ? null : issueCapabilityGrant(guestId, cap.id, entryIdForPage(index));
-        injection = buildPageInjection(runtimeManifest, entry, jsText ?? '', cssText ?? '', { token });
+        injection = buildPageInjection(runtimeManifest, entry, jsText ?? '', cssText ?? '', {
+          token,
+          assetBase: capabilitySchemeBase(cap),
+        });
       } catch (error) {
         logCapability(`inject build failed capability=${cap.id} page=${index}: ${errorMessage(error)}`);
         continue;
@@ -1660,26 +2095,17 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       if (!cap.enabled) continue;
       const pages = cap.manifest.page;
       if (!Array.isArray(pages) || pages.length === 0) continue;
-      const prepared = preparePageInjections(cap, guestUrl, `wc=${wcId}`, undefined, wcId);
+      // document-start entries ran through the preload bootstrap; only later runAt values remain.
+      const prepared = preparePageInjections(
+        cap,
+        guestUrl,
+        `wc=${wcId}`,
+        ['document_end', 'document_idle'],
+        wcId,
+      );
       for (const item of prepared) {
         const label = `inject capability=${cap.id} version=${cap.version} page=${item.pageIndex} url=${guestUrl || '(unknown)'} wc=${wcId}`;
-        if (item.runAt !== 'document_start') {
-          if (typeof guest.executeJavaScript === 'function') {
-            try {
-              const result = guest.executeJavaScript(item.javascript, true);
-              if (result && typeof (result as Promise<unknown>).catch === 'function') {
-                void (result as Promise<unknown>).catch((error: unknown) => {
-                  logCapability(`inject execute failed ${label}: ${errorMessage(error)}`);
-                });
-              }
-              logCapability(label);
-            } catch (error) {
-              logCapability(`inject execute failed ${label}: ${errorMessage(error)}`);
-            }
-          } else {
-            logCapability(`inject skipped (no executeJavaScript) ${label}`);
-          }
-        }
+        executePreparedInjection(guest, item, label);
         if (item.css && typeof guest.insertCSS === 'function') {
           try {
             const result = guest.insertCSS(item.css);
@@ -1696,27 +2122,101 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
-  function handleGuestBootstrap(event: unknown, rawPayload: unknown): { scripts: string[] } {
+  /** Run one prepared script in its own world: isolated world when the guest supports it. */
+  function executePreparedInjection(
+    guest: WebContentsLike,
+    item: PreparedPageInjection,
+    label: string,
+  ): void {
+    try {
+      let result: unknown;
+      if (item.world === 'isolated' && typeof guest.executeJavaScriptInIsolatedWorld === 'function') {
+        result = guest.executeJavaScriptInIsolatedWorld(
+          CAPABILITY_WORLD_ID,
+          [{ code: item.javascript }],
+          true,
+        );
+      } else if (typeof guest.executeJavaScript === 'function') {
+        result = guest.executeJavaScript(item.javascript, true);
+      } else {
+        logCapability(`inject skipped (no executeJavaScript) ${label}`);
+        return;
+      }
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch((error: unknown) => {
+          logCapability(`inject execute failed ${label}: ${errorMessage(error)}`);
+        });
+      }
+      logCapability(label);
+    } catch (error) {
+      logCapability(`inject execute failed ${label}: ${errorMessage(error)}`);
+    }
+  }
+
+  /**
+   * Apply document-start styles as soon as a navigation commits. insertCSS is
+   * privileged so it still applies on pages whose CSP would block <style>.
+   */
+  function insertDocumentStartStyles(guest: WebContentsLike, wcId: number, url: string): void {
+    if (typeof guest.insertCSS !== 'function') return;
+    let listResult;
+    try {
+      listResult = manager.listCapabilities('browser');
+    } catch (error) {
+      logCapability(`inject list failed: ${errorMessage(error)}`);
+      return;
+    }
+    if (!listResult.ok) return;
+    for (const cap of listResult.capabilities) {
+      if (!cap.enabled) continue;
+      const pages = cap.manifest.page;
+      if (!Array.isArray(pages) || pages.length === 0) continue;
+      const prepared = preparePageInjections(cap, url, `wc=${wcId} document-start`, 'document_start');
+      for (const item of prepared) {
+        if (!item.css) continue;
+        const label = `inject css capability=${cap.id} version=${cap.version} page=${item.pageIndex} url=${url || '(unknown)'} wc=${wcId}`;
+        try {
+          const result = guest.insertCSS(item.css);
+          if (result && typeof (result as Promise<unknown>).catch === 'function') {
+            void (result as Promise<unknown>).catch((error: unknown) => {
+              logCapability(`inject css failed ${label}: ${errorMessage(error)}`);
+            });
+          }
+          logCapability(label);
+        } catch (error) {
+          logCapability(`inject css failed ${label}: ${errorMessage(error)}`);
+        }
+      }
+    }
+  }
+
+  function handleGuestBootstrap(
+    event: unknown,
+    rawPayload: unknown,
+  ): { scripts: string[]; mainScripts: string[] } {
+    const empty = { scripts: [], mainScripts: [] };
     const senderId = senderIdOf(event);
     if (senderId === undefined || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
-      return { scripts: [] };
+      return empty;
     }
     const record = readObject(rawPayload);
     const rawUrl = record && typeof record.url === 'string' ? record.url.trim() : '';
-    if (!rawUrl || rawUrl.toLowerCase() === 'about:blank') return { scripts: [] };
-    if (!isAllowedTabProtocol(rawUrl)) return { scripts: [] };
+    const topFrame = !record || record.top !== false;
+    if (!rawUrl || rawUrl.toLowerCase() === 'about:blank') return empty;
+    if (!isAllowedTabProtocol(rawUrl)) return empty;
     let listResult;
     try {
       listResult = manager.listCapabilities('browser');
     } catch (error) {
       logCapability(`bootstrap list failed: ${errorMessage(error)}`);
-      return { scripts: [] };
+      return empty;
     }
     if (!listResult.ok) {
       logCapability(`bootstrap list failed: ${listResult.message}`);
-      return { scripts: [] };
+      return empty;
     }
     const scripts: string[] = [];
+    const mainScripts: string[] = [];
     let totalChars = 0;
     for (const cap of listResult.capabilities) {
       if (!cap.enabled) continue;
@@ -1726,6 +2226,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         `wc=${senderId} bootstrap`,
         'document_start',
         senderId,
+        { topFrame },
       );
       for (const item of prepared) {
         const length = item.javascript.length;
@@ -1739,13 +2240,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           logCapability(
             `bootstrap truncated capability=${cap.id} version=${cap.version} page=${item.pageIndex}: total size limit reached`,
           );
-          return { scripts };
+          return { scripts, mainScripts };
         }
         totalChars += length;
-        scripts.push(item.javascript);
+        if (item.world === 'main') mainScripts.push(item.javascript);
+        else scripts.push(item.javascript);
       }
     }
-    return { scripts };
+    return { scripts, mainScripts };
   }
 
   function isGuestAlive(guest: WebContentsLike): boolean {
@@ -2962,6 +3464,73 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return item;
       });
     }
+    const declaredSettings = Array.isArray(cap.manifest.settings) ? cap.manifest.settings : [];
+    const declaredSecrets = Array.isArray(cap.manifest.secrets) ? cap.manifest.secrets : [];
+    if (declaredSettings.length > 0 || declaredSecrets.length > 0) {
+      let stored: Record<string, unknown> = {};
+      try {
+        stored = readCapabilityStorage(cap.id);
+      } catch (error) {
+        logCapability(`settings read failed capability=${cap.id}: ${errorMessage(error)}`);
+      }
+      const secretValues = readCapabilitySecrets()[cap.id] ?? {};
+      if (declaredSettings.length > 0) {
+        view.settings = declaredSettings.map((setting) => {
+          const hasStored = Object.hasOwn(stored, setting.key);
+          const item: AnyRecord = { key: setting.key, type: setting.type, label: setting.label };
+          if (setting.description !== undefined) item.description = setting.description;
+          if (setting.default !== undefined) item.default = setting.default;
+          if (setting.options !== undefined) item.options = setting.options.map((option) => ({ ...option }));
+          if (setting.min !== undefined) item.min = setting.min;
+          if (setting.max !== undefined) item.max = setting.max;
+          if (setting.step !== undefined) item.step = setting.step;
+          item.value = hasStored ? stored[setting.key] : (setting.default ?? null);
+          item.stored = hasStored;
+          return item;
+        });
+      }
+      if (declaredSecrets.length > 0) {
+        view.secrets = declaredSecrets.map((secret) => {
+          const item: AnyRecord = { key: secret.key, label: secret.label };
+          if (secret.description !== undefined) item.description = secret.description;
+          item.set = typeof secretValues[secret.key] === 'string';
+          return item;
+        });
+      }
+    }
+    const toolbar = Array.isArray(cap.manifest.toolbar) ? cap.manifest.toolbar : [];
+    if (toolbar.length > 0) {
+      view.toolbar = toolbar.map((button) => {
+        const item: AnyRecord = { id: button.id, label: button.label, action: button.action };
+        if (button.defaultVisible === false) item.defaultVisible = false;
+        if (button.documentUrlPatterns !== undefined) {
+          item.documentUrlPatterns = [...button.documentUrlPatterns];
+        }
+        if (button.icon !== undefined) {
+          const icon = capabilityIconDataUrl(cap, button.icon);
+          if (icon) item.icon = icon;
+        }
+        return item;
+      });
+    }
+    const contextMenus = Array.isArray(cap.manifest.contextMenus) ? cap.manifest.contextMenus : [];
+    if (contextMenus.length > 0) {
+      view.contextMenus = contextMenus.map((entry) => {
+        const item: AnyRecord = {
+          id: entry.id,
+          label: entry.label,
+          contexts: [...entry.contexts],
+          action: entry.action,
+        };
+        if (entry.documentUrlPatterns !== undefined) {
+          item.documentUrlPatterns = [...entry.documentUrlPatterns];
+        }
+        return item;
+      });
+    }
+    if (Array.isArray(cap.manifest.hosts) && cap.manifest.hosts.length > 0) {
+      view.hosts = [...cap.manifest.hosts];
+    }
     return view;
   }
 
@@ -2987,6 +3556,65 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true };
   }
 
+  function requireCapability(id: string): CapabilityRecord {
+    const found = manager.readCapability('browser', id);
+    if (!found.ok) throw new Error(found.message);
+    return found.capability;
+  }
+
+  /** Store or clear one declared setting; `null` goes back to the declared default. */
+  function capabilitiesSetSetting(id: string, key: string, rawValue: unknown): unknown {
+    const cap = requireCapability(id);
+    const setting = declaredSetting(cap, key);
+    if (!setting) throw codedError('invalid-params', `能力未声明该设置：${key}`);
+    const coerced = coerceSettingValue(setting, rawValue);
+    if (!coerced.ok) throw codedError('invalid-params', coerced.message);
+    const values = readCapabilityStorage(cap.id);
+    const oldValue = Object.hasOwn(values, key) ? (values[key] ?? null) : null;
+    if (coerced.value === null) delete values[key];
+    else values[key] = coerced.value;
+    writeCapabilityStorage(cap.id, values);
+    const newValue = coerced.value === null ? null : coerced.value;
+    pushCapabilityEvent(cap.id, 'storage', { key, oldValue: oldValue as JsonValue, newValue });
+    logCapability(`setting capability=${cap.id} key=${key} cleared=${coerced.value === null}`);
+    return {
+      ok: true,
+      key,
+      value: coerced.value === null ? (setting.default ?? null) : coerced.value,
+      isDefault: coerced.value === null,
+    };
+  }
+
+  /** Secrets are write-only from the window: set or cleared, never echoed back. */
+  function capabilitiesSetSecret(id: string, key: string, rawValue: unknown): unknown {
+    const cap = requireCapability(id);
+    if (!declaredSecret(cap, key)) throw codedError('invalid-params', `能力未声明该密钥：${key}`);
+    if (typeof rawValue !== 'string' || rawValue.length === 0 || rawValue.length > MAX_SECRET_LENGTH) {
+      throw codedError('invalid-params', '密钥必须是不超过 8192 字符的非空字符串');
+    }
+    const secrets = readCapabilitySecrets();
+    const entry = secrets[cap.id] ?? {};
+    entry[key] = rawValue;
+    secrets[cap.id] = entry;
+    writeCapabilitySecrets(secrets);
+    logCapability(`secret capability=${cap.id} key=${key} action=set`);
+    return { ok: true, key, set: true };
+  }
+
+  function capabilitiesClearSecret(id: string, key: string): unknown {
+    const cap = requireCapability(id);
+    if (!declaredSecret(cap, key)) throw codedError('invalid-params', `能力未声明该密钥：${key}`);
+    const secrets = readCapabilitySecrets();
+    const entry = secrets[cap.id];
+    if (entry && Object.hasOwn(entry, key)) {
+      delete entry[key];
+      if (Object.keys(entry).length === 0) delete secrets[cap.id];
+      writeCapabilitySecrets(secrets);
+    }
+    logCapability(`secret capability=${cap.id} key=${key} action=clear`);
+    return { ok: true, key, set: false };
+  }
+
   function capabilitiesRemove(id: string): unknown {
     const result = manager.removeCapability('browser', id);
     if (!result.ok) throw new Error(result.message);
@@ -3002,7 +3630,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true };
   }
 
-  async function capabilitiesExecuteAction(id: string, actionId: string): Promise<unknown> {
+  async function capabilitiesExecuteAction(
+    id: string,
+    actionId: string,
+    rawTrigger?: unknown,
+  ): Promise<unknown> {
+    const trigger = normalizeActionTrigger(rawTrigger);
     const found = manager.readCapability('browser', id);
     if (!found.ok) throw new Error(found.message);
     const cap = found.capability;
@@ -3022,17 +3655,25 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const guestId = typeof target.guest.id === 'number' ? target.guest.id : tabToWc.get(target.tab.id);
     if (guestId === undefined) throw codedError('page-not-ready', '当前页面尚未就绪');
     const token = issueCapabilityGrant(guestId, cap.id, `action:${actionId}`);
+    const sourceLabel = trigger ? ` source=${trigger.source}` : '';
     try {
       let script = '';
       try {
-        script = buildCapabilityActionScript(cap.manifest, action, source, token);
+        script = buildCapabilityActionScript(
+          cap.manifest,
+          action,
+          source,
+          token,
+          trigger,
+          capabilitySchemeBase(cap),
+        );
       } catch (error) {
         throw codedError('action-build', `构建能力动作失败：${errorMessage(error)}`);
       }
       try {
         const result = await executeGuestScript<unknown>(target.guest, script);
         logCapability(
-          `action capability=${cap.id} version=${cap.version} action=${actionId} url=${target.pageUrl}`,
+          `action capability=${cap.id} version=${cap.version} action=${actionId} url=${target.pageUrl}${sourceLabel}`,
         );
         return { ok: true, result: result === undefined ? null : result };
       } catch (error) {
@@ -3641,6 +4282,691 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     writeJsonAtomic(envFs, file, payload);
   }
 
+  /**
+   * Capability secrets live in one 0600 file keyed by capability id, never in
+   * the capability storage the page bridge can read back. Only main touches it.
+   */
+  function readCapabilitySecrets(): Record<string, Record<string, string>> {
+    if (!fs.existsSync(capabilitySecretsFile)) return {};
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(capabilitySecretsFile, 'utf8'));
+      const record = readObject(parsed);
+      const secrets = record ? readObject(record.secrets) : null;
+      const result: Record<string, Record<string, string>> = {};
+      if (!secrets) return result;
+      for (const [capabilityId, value] of Object.entries(secrets)) {
+        const entry = readObject(value);
+        if (!entry || !SAFE_SEGMENT.test(capabilityId)) continue;
+        const strings: Record<string, string> = {};
+        for (const [key, text] of Object.entries(entry)) {
+          if (typeof text === 'string' && text.length > 0) strings[key] = text;
+        }
+        result[capabilityId] = strings;
+      }
+      return result;
+    } catch (error) {
+      logCapability(`secrets read failed: ${errorMessage(error)}`);
+      return {};
+    }
+  }
+
+  function writeCapabilitySecrets(secrets: Record<string, Record<string, string>>): void {
+    ensurePrivateDir(fs, stateDir);
+    writeJsonAtomic(envFs, capabilitySecretsFile, { schemaVersion: 1, secrets });
+  }
+
+  function declaredSetting(cap: CapabilityRecord, key: string): CapabilitySetting | undefined {
+    const declared = Array.isArray(cap.manifest.settings) ? cap.manifest.settings : [];
+    return declared.find((setting) => setting.key === key);
+  }
+
+  function declaredSecret(cap: CapabilityRecord, key: string): boolean {
+    const declared = Array.isArray(cap.manifest.secrets) ? cap.manifest.secrets : [];
+    return declared.some((secret) => secret.key === key);
+  }
+
+  /** Validate one setting value against its declaration; `null` clears back to the default. */
+  function coerceSettingValue(
+    setting: CapabilitySetting,
+    raw: unknown,
+  ): { ok: true; value: JsonValue | null } | { ok: false; message: string } {
+    if (raw === null || raw === undefined) return { ok: true, value: null };
+    if (setting.type === 'boolean') {
+      return typeof raw === 'boolean'
+        ? { ok: true, value: raw }
+        : { ok: false, message: '设置值必须是布尔值' };
+    }
+    if (setting.type === 'number') {
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        return { ok: false, message: '设置值必须是数字' };
+      }
+      if (setting.min !== undefined && raw < setting.min) {
+        return { ok: false, message: `设置值不能小于 ${setting.min}` };
+      }
+      if (setting.max !== undefined && raw > setting.max) {
+        return { ok: false, message: `设置值不能大于 ${setting.max}` };
+      }
+      return { ok: true, value: raw };
+    }
+    if (setting.type === 'string' || setting.type === 'ai-channel') {
+      if (typeof raw !== 'string' || raw.length > MAX_SETTING_TEXT_LENGTH) {
+        return { ok: false, message: '设置值必须是字符串' };
+      }
+      return { ok: true, value: raw };
+    }
+    if (setting.type === 'select') {
+      const allowed = (setting.options ?? []).map((option) => option.value);
+      return typeof raw === 'string' && allowed.includes(raw)
+        ? { ok: true, value: raw }
+        : { ok: false, message: '设置值不在可选项内' };
+    }
+    return { ok: false, message: '未知的设置类型' };
+  }
+
+  /** Toolbar icons reach the window as data URLs; other file types and oversize icons are dropped. */
+  function capabilityIconDataUrl(cap: CapabilityRecord, relativePath: string): string | undefined {
+    const lower = relativePath.toLowerCase();
+    const mime = lower.endsWith('.svg') ? 'image/svg+xml' : lower.endsWith('.png') ? 'image/png' : '';
+    if (!mime) return undefined;
+    try {
+      const versionDir = paths.capabilityVersionDir('browser', cap.id, cap.version);
+      const target = resolvePackagePath(versionDir, relativePath, join);
+      const stat = fs.statSync(target);
+      if (!stat.isFile()) return undefined;
+      const bytes = fs.readFileSync(target);
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_CAPABILITY_ICON_BYTES) return undefined;
+      return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const CAPABILITY_ASSET_MIME: Record<string, string> = {
+    js: 'text/javascript; charset=utf-8',
+    mjs: 'text/javascript; charset=utf-8',
+    css: 'text/css; charset=utf-8',
+    txt: 'text/plain; charset=utf-8',
+    xml: 'text/xml; charset=utf-8',
+    json: 'application/json; charset=utf-8',
+    html: 'text/html; charset=utf-8',
+    svg: 'image/svg+xml',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    woff: 'font/woff',
+    woff2: 'font/woff2',
+    ttf: 'font/ttf',
+    otf: 'font/otf',
+  };
+
+  function capabilityAssetMime(relativePath: string): string {
+    const dot = relativePath.lastIndexOf('.');
+    const ext = dot >= 0 ? relativePath.slice(dot + 1).toLowerCase() : '';
+    return CAPABILITY_ASSET_MIME[ext] ?? 'application/octet-stream';
+  }
+
+  /** Base URL of a capability's assets when the standalone runtime serves them by scheme. */
+  function capabilitySchemeBase(cap: CapabilityRecord): string | null {
+    if (data.standalone !== true) return null;
+    return `${CAPABILITY_SCHEME}://${CAPABILITY_SCHEME_HOST}/${encodeURIComponent(cap.id)}/${encodeURIComponent(cap.version)}/`;
+  }
+
+  function readCapabilityAsset(
+    cap: CapabilityRecord,
+    relativePath: string,
+  ): { bytes: Uint8Array; mime: string } | null {
+    try {
+      const versionDir = paths.capabilityVersionDir('browser', cap.id, cap.version);
+      const target = resolvePackagePath(versionDir, relativePath, join);
+      const stat = fs.statSync(target);
+      if (!stat.isFile()) return null;
+      const bytes = fs.readFileSync(target);
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_CAPABILITY_RESOURCE_BYTES) return null;
+      return { bytes, mime: capabilityAssetMime(relativePath) };
+    } catch {
+      return null;
+    }
+  }
+
+  function capabilityAssetResponse(
+    status: number,
+    body?: Uint8Array | string,
+    headers?: Record<string, string>,
+  ): unknown {
+    if (typeof Response !== 'function') return { status };
+    return new Response((body ?? null) as BodyInit | null, { status, headers: headers ?? {} });
+  }
+
+  /** `zcode-cap://cap/<capabilityId>/<version>/<relative path>` serves enabled capability packages. */
+  function handleCapabilityAssetRequest(rawRequest: unknown): unknown {
+    const request = readObject(rawRequest);
+    const rawUrl = request && typeof request.url === 'string' ? request.url : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return capabilityAssetResponse(404, 'not found');
+    }
+    if (parsed.protocol !== `${CAPABILITY_SCHEME}:` || parsed.hostname !== CAPABILITY_SCHEME_HOST) {
+      return capabilityAssetResponse(404, 'not found');
+    }
+    const segments: string[] = [];
+    for (const part of parsed.pathname.split('/')) {
+      if (!part) continue;
+      try {
+        segments.push(decodeURIComponent(part));
+      } catch {
+        return capabilityAssetResponse(404, 'not found');
+      }
+    }
+    if (segments.length < 3) return capabilityAssetResponse(404, 'not found');
+    const capabilityId = segments[0]!;
+    const version = segments[1]!;
+    const found = manager.readCapability('browser', capabilityId);
+    if (!found.ok || !found.capability.enabled || found.capability.version !== version) {
+      return capabilityAssetResponse(404, 'not found');
+    }
+    const asset = readCapabilityAsset(found.capability, segments.slice(2).join('/'));
+    if (!asset) return capabilityAssetResponse(404, 'not found');
+    return capabilityAssetResponse(200, asset.bytes, {
+      'content-type': asset.mime,
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+    });
+  }
+
+  function registerCapabilitySchemeHandler(): void {
+    if (data.standalone !== true) return;
+    const protocolApi = electron?.protocol;
+    if (!protocolApi || typeof protocolApi.handle !== 'function') {
+      logCapability('scheme handler unavailable: protocol.handle missing');
+      return;
+    }
+    try {
+      protocolApi.handle(CAPABILITY_SCHEME, (request: unknown) => handleCapabilityAssetRequest(request));
+    } catch (error) {
+      logCapability(`scheme handler failed: ${errorMessage(error)}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Capability channels: assets, net, AI, theme, events
+  // -------------------------------------------------------------------------
+
+  function resolveFetchWithInit():
+    ((url: string, init?: Record<string, unknown>) => Promise<unknown>) | null {
+    try {
+      const session = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+      if (session && typeof session.fetch === 'function') {
+        const sessionFetch = session.fetch.bind(session);
+        return (url, init) => Promise.resolve(sessionFetch(url, init));
+      }
+    } catch {
+      // Fall back to the main-process fetch below.
+    }
+    if (typeof fetch === 'function') {
+      return (url, init) => Promise.resolve(fetch(url, (init ?? {}) as RequestInit));
+    }
+    return null;
+  }
+
+  function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(codedError('timeout', `${label}（${ms} ms）`)), ms);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+  }
+
+  async function readResponseJson(response: unknown): Promise<unknown> {
+    const reader = readObject(response)?.json;
+    if (typeof reader !== 'function') return null;
+    try {
+      return await (reader as () => Promise<unknown>).call(response);
+    } catch {
+      return null;
+    }
+  }
+
+  function aiConfigDir(): string {
+    if (typeof data.aiConfigDir === 'string' && isSafeAbsolutePath(data.aiConfigDir)) {
+      return data.aiConfigDir;
+    }
+    try {
+      const os = host.require('node:os') as { homedir?(): string };
+      const home = typeof os.homedir === 'function' ? os.homedir() : '';
+      if (home && isSafeAbsolutePath(home)) return join(home, '.zcode', 'v2');
+    } catch {
+      // Missing os module leaves no config directory.
+    }
+    return '';
+  }
+
+  function builtinProviderConfigPath(): string {
+    if (typeof data.builtinProviderConfig === 'string' && isSafeAbsolutePath(data.builtinProviderConfig)) {
+      return data.builtinProviderConfig;
+    }
+    return '/opt/ZCode/resources/config/provider/zcode-builtin.json';
+  }
+
+  function readConfigJson(file: string): unknown {
+    if (!file) return undefined;
+    try {
+      if (!fs.existsSync(file)) return undefined;
+      return JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Local OpenAI-compatible runtimes that answer `/models`; unreachable ones are skipped. */
+  async function localAiChannels(
+    doFetch: ((url: string, init?: Record<string, unknown>) => Promise<unknown>) | null,
+  ): Promise<AiChannel[]> {
+    if (!doFetch) return [];
+    const presets = [
+      { id: 'local:ollama', label: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
+      { id: 'local:llamacpp', label: '本地 llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1' },
+    ];
+    const results = await Promise.all(
+      presets.map(async (preset): Promise<AiChannel | null> => {
+        try {
+          const response = await withTimeout(
+            doFetch(`${preset.baseUrl}/models`, { credentials: 'omit' }),
+            700,
+            '本地模型探测超时',
+          );
+          const info = response as { ok?: boolean; status?: number } | null;
+          if (!info || info.ok === false || typeof info.status !== 'number' || info.status >= 400) {
+            return null;
+          }
+          const json = await readResponseJson(response);
+          const list = Array.isArray(objRecord(json)?.data) ? (objRecord(json)!.data as unknown[]) : [];
+          const models = list.map((item) => textOf(objRecord(item)?.id)).filter(Boolean);
+          if (models.length === 0) return null;
+          return {
+            id: preset.id,
+            label: preset.label,
+            models,
+            apiType: 'openai',
+            baseUrl: preset.baseUrl,
+            apiKey: '',
+            headers: {},
+            reasoningOff: false,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return results.filter((item): item is AiChannel => item !== null);
+  }
+
+  let aiChannelCache: { at: number; channels: AiChannel[] } | null = null;
+  let aiChannelPending: Promise<AiChannel[]> | null = null;
+
+  async function discoverAiChannels(): Promise<AiChannel[]> {
+    if (aiChannelCache && Date.now() - aiChannelCache.at < 15000) return aiChannelCache.channels;
+    if (aiChannelPending) return aiChannelPending;
+    aiChannelPending = (async () => {
+      const dir = aiConfigDir();
+      const providerConfig = readConfigJson(dir ? join(dir, 'provider_config.json') : '');
+      const builtinConfig = readConfigJson(dir ? join(dir, 'config.json') : '');
+      const builtinCatalog = readConfigJson(builtinProviderConfigPath());
+      const remote = [
+        ...providerConfigAiChannels(providerConfig, builtinCatalog),
+        ...builtinConfigAiChannels(builtinConfig),
+      ];
+      const local = await localAiChannels(resolveFetchWithInit());
+      const channels = [...remote, ...local];
+      aiChannelCache = { at: Date.now(), channels };
+      return channels;
+    })();
+    try {
+      return await aiChannelPending;
+    } finally {
+      aiChannelPending = null;
+    }
+  }
+
+  async function capabilitiesAiChannels(): Promise<unknown> {
+    const channels = await discoverAiChannels();
+    return channels.map((channel) => ({
+      id: channel.id,
+      label: channel.label,
+      models: [...channel.models],
+    }));
+  }
+
+  function hostAllowedForCapability(cap: CapabilityRecord, hostname: string): boolean {
+    const hosts = Array.isArray(cap.manifest.hosts) ? cap.manifest.hosts : [];
+    const host = hostname.toLowerCase();
+    return hosts.some((pattern) => {
+      const lower = pattern.toLowerCase();
+      if (lower.startsWith('*.')) {
+        const suffix = lower.slice(2);
+        return host === suffix || host.endsWith(`.${suffix}`);
+      }
+      return host === lower;
+    });
+  }
+
+  const NET_REQUEST_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+  const NET_REQUEST_DEFAULT_TIMEOUT_MS = 15000;
+  const NET_REQUEST_MAX_TIMEOUT_MS = 60000;
+  const NET_REQUEST_MAX_BODY_BYTES = 1024 * 1024;
+  const NET_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+  const AI_REQUEST_TIMEOUT_MS = 60000;
+  const FORBIDDEN_REQUEST_HEADERS = new Set([
+    'host',
+    'cookie',
+    'connection',
+    'content-length',
+    'transfer-encoding',
+  ]);
+
+  async function handleCapabilityNetRequest(
+    cap: CapabilityRecord,
+    payload: AnyRecord,
+  ): Promise<EnvBrowserCapabilityResponse> {
+    try {
+      const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '';
+      let target: URL;
+      try {
+        target = new URL(rawUrl);
+      } catch {
+        return capabilityFailure('invalid-params', 'net.request 需要合法的 URL');
+      }
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        return capabilityFailure('not-permitted', 'net.request 只允许 http 与 https');
+      }
+      if (!hostAllowedForCapability(cap, target.hostname)) {
+        return capabilityFailure(
+          'not-permitted',
+          `net.request 目标主机未在 hosts 中声明：${target.hostname}`,
+        );
+      }
+      const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : 'GET';
+      if (!NET_REQUEST_METHODS.has(method)) {
+        return capabilityFailure('invalid-params', `不支持的请求方法：${method}`);
+      }
+      const headers: Record<string, string> = {};
+      const rawHeaders = readObject(payload.headers);
+      if (rawHeaders) {
+        let count = 0;
+        for (const [name, value] of Object.entries(rawHeaders)) {
+          if (count >= 50) break;
+          if (typeof value !== 'string' || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) continue;
+          if (FORBIDDEN_REQUEST_HEADERS.has(name.toLowerCase())) continue;
+          headers[name] = value.slice(0, 4096);
+          count += 1;
+        }
+      }
+      const body =
+        method === 'GET' || method === 'HEAD'
+          ? undefined
+          : typeof payload.body === 'string'
+            ? payload.body
+            : undefined;
+      if (body !== undefined && Buffer.byteLength(body) > NET_REQUEST_MAX_BODY_BYTES) {
+        return capabilityFailure('invalid-params', 'net.request 请求体超过 1 MiB');
+      }
+      const timeoutMs =
+        typeof payload.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+          ? Math.min(Math.max(Math.round(payload.timeoutMs), 100), NET_REQUEST_MAX_TIMEOUT_MS)
+          : NET_REQUEST_DEFAULT_TIMEOUT_MS;
+      const doFetch = resolveFetchWithInit();
+      if (!doFetch) return capabilityFailure('network-unavailable', '网络请求不可用');
+      const response = await withTimeout(
+        doFetch(target.toString(), { method, headers, body, credentials: 'omit' }),
+        timeoutMs,
+        'net.request 超时',
+      );
+      const info = response as ExportFetchResponseLike | null;
+      const status = typeof info?.status === 'number' ? info.status : 0;
+      const ok = info?.ok !== false && status < 400;
+      const contentType =
+        typeof info?.headers?.get === 'function' ? (info.headers.get('content-type') ?? '') : '';
+      const bytes =
+        typeof info?.arrayBuffer === 'function' ? new Uint8Array(await info.arrayBuffer()) : new Uint8Array();
+      if (bytes.byteLength > NET_RESPONSE_MAX_BYTES) {
+        return capabilityFailure('too-large', `net.request 响应超过 ${NET_RESPONSE_MAX_BYTES} 字节`);
+      }
+      const value: AnyRecord = { status, ok, contentType };
+      if (/^(text\/|application\/(json|xml|javascript))/i.test(contentType)) {
+        value.text = Buffer.from(bytes).toString('utf8');
+      } else {
+        value.base64 = Buffer.from(bytes).toString('base64');
+      }
+      return { ok: true, value };
+    } catch (error) {
+      return capabilityFailure(errorCode(error), errorMessage(error));
+    }
+  }
+
+  /** Channel chosen for an AI capability: explicit request value, else its ai-channel setting. */
+  function storedAiChannelChoice(cap: CapabilityRecord): string {
+    const declared = Array.isArray(cap.manifest.settings) ? cap.manifest.settings : [];
+    const setting = declared.find((item) => item.type === 'ai-channel');
+    if (!setting) return '';
+    try {
+      const stored = readCapabilityStorage(cap.id)[setting.key];
+      return typeof stored === 'string' ? stored.trim() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function handleCapabilityAiComplete(
+    cap: CapabilityRecord,
+    payload: AnyRecord,
+  ): Promise<EnvBrowserCapabilityResponse> {
+    try {
+      const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+      const messages: AiMessage[] = [];
+      for (const item of rawMessages.slice(0, 200)) {
+        const record = readObject(item);
+        if (!record) continue;
+        const role: AiMessage['role'] =
+          record.role === 'system' ? 'system' : record.role === 'assistant' ? 'assistant' : 'user';
+        const content = typeof record.content === 'string' ? record.content : '';
+        if (!content) continue;
+        if (content.length > 200000) {
+          return capabilityFailure('invalid-params', 'ai.complete 单条消息过长');
+        }
+        messages.push({ role, content });
+      }
+      if (messages.length === 0) {
+        return capabilityFailure('invalid-params', 'ai.complete 需要至少一条消息');
+      }
+      const requested = typeof payload.channel === 'string' ? payload.channel.trim() : '';
+      const channelId = requested || storedAiChannelChoice(cap);
+      if (!channelId) return capabilityFailure('not-configured', '尚未为能力选择 AI 渠道');
+      const channels = await discoverAiChannels();
+      const channel = channels.find((item) => item.id === channelId);
+      if (!channel) return capabilityFailure('channel-unavailable', `AI 渠道不可用：${channelId}`);
+      const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
+      const model =
+        requestedModel && channel.models.includes(requestedModel)
+          ? requestedModel
+          : (channel.models[0] ?? '');
+      if (!model) return capabilityFailure('channel-unavailable', 'AI 渠道没有可用模型');
+      const maxTokens =
+        typeof payload.maxTokens === 'number' && Number.isFinite(payload.maxTokens)
+          ? Math.min(Math.max(Math.round(payload.maxTokens), 1), 8192)
+          : 1024;
+      const temperature =
+        typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)
+          ? payload.temperature
+          : undefined;
+      const request = buildAiRequest(channel, model, messages, maxTokens, temperature);
+      const doFetch = resolveFetchWithInit();
+      if (!doFetch) return capabilityFailure('network-unavailable', '网络请求不可用');
+      const response = await withTimeout(
+        doFetch(request.url, {
+          method: 'POST',
+          headers: request.headers,
+          body: JSON.stringify(request.body),
+          credentials: 'omit',
+        }),
+        AI_REQUEST_TIMEOUT_MS,
+        'ai.complete 超时',
+      );
+      const info = response as { ok?: boolean; status?: number } | null;
+      const status = typeof info?.status === 'number' ? info.status : 0;
+      if (!info || info.ok === false || status >= 400) {
+        logCapability(
+          `ai.complete upstream error capability=${cap.id} channel=${channelId} status=${status}`,
+        );
+        return capabilityFailure('upstream-error', `AI 渠道返回 HTTP ${status}`);
+      }
+      const text = extractAiText(channel.apiType, await readResponseJson(response));
+      if (text === null) return capabilityFailure('upstream-error', 'AI 渠道响应无法解析');
+      return { ok: true, value: { text, model, channel: channel.id } };
+    } catch (error) {
+      return capabilityFailure(errorCode(error), errorMessage(error));
+    }
+  }
+
+  function handleCapabilityAssetUrl(cap: CapabilityRecord, payload: AnyRecord): EnvBrowserCapabilityResponse {
+    const relative = normalizeSafeRelativePath(payload.path);
+    if (relative === null) return capabilityFailure('invalid-params', 'assets.url 需要安全的相对路径');
+    const base = capabilitySchemeBase(cap);
+    if (base) return { ok: true, value: `${base}${relative}` };
+    const asset = readCapabilityAsset(cap, relative);
+    if (!asset) return capabilityFailure('not-found', `资源不存在：${relative}`);
+    return {
+      ok: true,
+      value: `data:${asset.mime.split(';')[0]};base64,${Buffer.from(asset.bytes).toString('base64')}`,
+    };
+  }
+
+  function handleCapabilityAssetSource(
+    cap: CapabilityRecord,
+    payload: AnyRecord,
+  ): EnvBrowserCapabilityResponse {
+    const relative = normalizeSafeRelativePath(payload.path);
+    if (relative === null || !/\.m?js$/i.test(relative)) {
+      return capabilityFailure('invalid-params', 'assets.source 需要包内的 JS 相对路径');
+    }
+    const asset = readCapabilityAsset(cap, relative);
+    if (!asset) return capabilityFailure('not-found', `资源不存在：${relative}`);
+    return { ok: true, value: { path: relative, source: Buffer.from(asset.bytes).toString('utf8') } };
+  }
+
+  let themePreference: 'system' | 'light' | 'dark' = 'system';
+
+  function currentEffectiveTheme(): 'light' | 'dark' {
+    if (themePreference === 'light' || themePreference === 'dark') return themePreference;
+    return currentThemeName();
+  }
+
+  /** Send one event to every grant of a capability (storage changes go to all its guests). */
+  function pushCapabilityEvent(capabilityId: string, event: string, payload: JsonValue): void {
+    for (const [token, grant] of capabilityGrants) {
+      if (grant.capabilityId !== capabilityId) continue;
+      const guest = guests.get(grant.guestId);
+      if (!guest || typeof guest.send !== 'function') continue;
+      try {
+        guest.send(ENV_BROWSER_IPC.capEvent, { token, event, payload });
+      } catch {
+        // A closed guest drops its grants on cleanup.
+      }
+    }
+  }
+
+  function broadcastCapabilityEvent(event: string, payload: JsonValue): void {
+    for (const [token, grant] of capabilityGrants) {
+      const guest = guests.get(grant.guestId);
+      if (!guest || typeof guest.send !== 'function') continue;
+      try {
+        guest.send(ENV_BROWSER_IPC.capEvent, { token, event, payload });
+      } catch {
+        // A closed guest drops its grants on cleanup.
+      }
+    }
+  }
+
+  /** Attach the guest debugger once; the connection is shared by screenshots and theme emulation. */
+  function ensureGuestDebugger(guest: WebContentsLike): boolean {
+    const debuggerApi = guest.debugger;
+    if (
+      !debuggerApi ||
+      typeof debuggerApi.attach !== 'function' ||
+      typeof debuggerApi.sendCommand !== 'function'
+    ) {
+      return false;
+    }
+    let attached = false;
+    try {
+      attached = typeof debuggerApi.isAttached === 'function' ? debuggerApi.isAttached() : false;
+    } catch {
+      attached = false;
+    }
+    if (attached) return true;
+    try {
+      debuggerApi.attach('1.3');
+      return true;
+    } catch (error) {
+      logBrowser(`guest debugger attach failed: ${errorMessage(error)}`);
+      return false;
+    }
+  }
+
+  function applyEmulatedThemeToGuest(guest: WebContentsLike): void {
+    if (!ensureGuestDebugger(guest)) return;
+    const value = themePreference === 'system' ? '' : themePreference;
+    try {
+      const result = guest.debugger?.sendCommand?.('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value }],
+      });
+      if (result && typeof result.catch === 'function') {
+        void result.catch((error: unknown) => {
+          logBrowser(`emulated theme failed: ${errorMessage(error)}`);
+        });
+      }
+    } catch (error) {
+      logBrowser(`emulated theme failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function applyEmulatedThemeToAllGuests(): void {
+    for (const guest of guests.values()) {
+      if (isGuestAlive(guest)) applyEmulatedThemeToGuest(guest);
+    }
+  }
+
+  function setThemePreference(raw: unknown): unknown {
+    themePreference = raw === 'light' || raw === 'dark' ? raw : 'system';
+    applyEmulatedThemeToAllGuests();
+    broadcastCapabilityEvent('theme', { theme: currentEffectiveTheme() });
+    return { ok: true, preference: themePreference, theme: currentEffectiveTheme() };
+  }
+
+  function notifyCapabilityUi(capabilityId: string, buttonId: string, state: unknown): void {
+    const contents =
+      win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) ? win.webContents : null;
+    if (!contents || typeof contents.send !== 'function') return;
+    contents.send(ENV_BROWSER_IPC.capabilityUi, { capabilityId, buttonId, state });
+  }
+
+  function notifyCapabilityToast(capabilityId: string, message: string, kind: 'info' | 'error'): void {
+    const contents =
+      win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) ? win.webContents : null;
+    if (!contents || typeof contents.send !== 'function') return;
+    contents.send(ENV_BROWSER_IPC.capabilityNotify, { capabilityId, message, kind });
+  }
+
   function autofillOriginUrl(event: unknown, guest: WebContentsLike): string {
     const eventRecord = readObject(event);
     const frame = eventRecord ? readObject(eventRecord.senderFrame) : null;
@@ -3756,8 +5082,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
             return capabilityFailure('invalid-params', 'storage.set value must be JSON-serializable');
           }
           const values = readCapabilityStorage(capability.id);
+          const oldValue = Object.hasOwn(values, key) ? (values[key] ?? null) : null;
           values[key] = payload.value;
           writeCapabilityStorage(capability.id, values);
+          pushCapabilityEvent(capability.id, 'storage', {
+            key,
+            oldValue: oldValue as JsonValue,
+            newValue: payload.value,
+          });
           return { ok: true };
         }
         case 'storage.remove': {
@@ -3766,8 +5098,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           const values = readCapabilityStorage(capability.id);
           const removed = Object.hasOwn(values, key);
           if (removed) {
+            const oldValue = (values[key] ?? null) as JsonValue;
             delete values[key];
             writeCapabilityStorage(capability.id, values);
+            pushCapabilityEvent(capability.id, 'storage', { key, oldValue, newValue: null });
           }
           return { ok: true, removed };
         }
@@ -3777,10 +5111,61 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         }
         case 'storage.clear': {
           writeCapabilityStorage(capability.id, {});
+          pushCapabilityEvent(capability.id, 'storage', { key: null, oldValue: null, newValue: null });
           return { ok: true };
         }
+        case 'settings.get': {
+          const key = typeof payload.key === 'string' ? payload.key : '';
+          const setting = declaredSetting(capability, key);
+          if (!setting) return capabilityFailure('invalid-params', `能力未声明该设置：${key}`);
+          const values = readCapabilityStorage(capability.id);
+          const value = Object.hasOwn(values, key) ? values[key] : (setting.default ?? null);
+          return { ok: true, value };
+        }
+        case 'secrets.isSet': {
+          const key = typeof payload.key === 'string' ? payload.key : '';
+          if (!declaredSecret(capability, key)) {
+            return capabilityFailure('invalid-params', `能力未声明该密钥：${key}`);
+          }
+          const secrets = readCapabilitySecrets()[capability.id] ?? {};
+          const stored = secrets[key];
+          return { ok: true, value: typeof stored === 'string' && stored.length > 0 };
+        }
+        case 'theme.get':
+          return { ok: true, value: currentEffectiveTheme() };
+        case 'ui.setState': {
+          const buttonId = typeof payload.buttonId === 'string' ? payload.buttonId : '';
+          const declaredButtons = Array.isArray(capability.manifest.toolbar)
+            ? capability.manifest.toolbar
+            : [];
+          if (!buttonId || !declaredButtons.some((button) => button.id === buttonId)) {
+            return capabilityFailure('invalid-params', 'ui.setState 需要已声明的工具栏按钮 id');
+          }
+          const rawState = readObject(payload.state) ?? {};
+          const state: AnyRecord = {};
+          if (typeof rawState.title === 'string') state.title = rawState.title.trim().slice(0, 120);
+          if (typeof rawState.badge === 'string' || typeof rawState.badge === 'number') {
+            state.badge = String(rawState.badge).trim().slice(0, 4);
+          }
+          if (typeof rawState.active === 'boolean') state.active = rawState.active;
+          if (typeof rawState.disabled === 'boolean') state.disabled = rawState.disabled;
+          notifyCapabilityUi(capability.id, buttonId, state);
+          return { ok: true };
+        }
+        case 'net.request':
+          return handleCapabilityNetRequest(capability, payload);
+        case 'ai.complete':
+          return handleCapabilityAiComplete(capability, payload);
+        case 'assets.url':
+          return handleCapabilityAssetUrl(capability, payload);
+        case 'assets.source':
+          return handleCapabilityAssetSource(capability, payload);
         case 'notify': {
+          const message = typeof payload.message === 'string' ? payload.message.trim().slice(0, 400) : '';
+          const options = readObject(payload.options) ?? {};
+          const kind = options.kind === 'error' ? 'error' : 'info';
           logCapability(`notify capability=${capability.id} message=${safeLogValue(payload.message)}`);
+          if (message) notifyCapabilityToast(capability.id, message, kind);
           return { ok: true };
         }
         case 'sendMessage': {
@@ -4570,9 +5955,40 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         attachGuest(id, args[1]);
         return { ok: true };
       }
+      case 'pageCommand':
+        return pageCommand(nonEmptyString(args[0], 'tab id'), nonEmptyString(args[1], 'page command'));
       default:
         throw new Error(`env-browser: unknown tabs method: ${method}`);
     }
+  }
+
+  /** Run an edit command inside a guest page on behalf of the page menu. */
+  function pageCommand(id: string, rawCommand: string): Promise<{ ok: boolean; reason?: string }> {
+    if (!(PAGE_EDIT_COMMANDS as readonly string[]).includes(rawCommand)) {
+      throw new Error(`env-browser: unknown page command: ${rawCommand}`);
+    }
+    const guest = guestForTab(id);
+    const unavailable = (): Promise<{ ok: boolean; reason?: string }> =>
+      Promise.resolve({ ok: false, reason: 'guest-unavailable' });
+    if (!guest) return unavailable();
+    let pending: unknown;
+    if (rawCommand === 'cut') {
+      if (typeof guest.cut !== 'function') return unavailable();
+      pending = guest.cut();
+    } else if (rawCommand === 'copy') {
+      if (typeof guest.copy !== 'function') return unavailable();
+      pending = guest.copy();
+    } else if (rawCommand === 'paste') {
+      if (typeof guest.paste !== 'function') return unavailable();
+      pending = guest.paste();
+    } else {
+      if (typeof guest.selectAll !== 'function') return unavailable();
+      pending = guest.selectAll();
+    }
+    return Promise.resolve(pending).then(
+      () => ({ ok: true }),
+      () => ({ ok: false, reason: 'guest-rejected' }),
+    );
   }
 
   function bookmarksCall(method: string, args: unknown[]): unknown {
@@ -4753,7 +6169,27 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return capabilitiesExecuteAction(
           safeCapabilityId(args[0]),
           nonEmptyString(args[1], 'capability action id'),
+          args[2],
         );
+      case 'setSetting':
+        return capabilitiesSetSetting(
+          safeCapabilityId(args[0]),
+          nonEmptyString(args[1], 'capability setting key'),
+          args[2],
+        );
+      case 'setSecret':
+        return capabilitiesSetSecret(
+          safeCapabilityId(args[0]),
+          nonEmptyString(args[1], 'capability secret key'),
+          args[2],
+        );
+      case 'clearSecret':
+        return capabilitiesClearSecret(
+          safeCapabilityId(args[0]),
+          nonEmptyString(args[1], 'capability secret key'),
+        );
+      case 'aiChannels':
+        return capabilitiesAiChannels();
       default:
         throw new Error(`env-browser: unknown capabilities method: ${method}`);
     }
@@ -4763,6 +6199,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     switch (method) {
       case 'getTheme':
         return currentThemeName();
+      case 'setThemePreference':
+        return setThemePreference(args[0]);
       case 'favicon':
         return discoverSiteFavicon(typeof args[0] === 'string' ? args[0] : '');
       case 'openExternal': {
@@ -5554,7 +6992,6 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
     const scrollX = Math.max(0, finiteNumber(m.scrollX, 0));
     const scrollY = Math.max(0, finiteNumber(m.scrollY, 0));
-    let attachedHere = false;
     let alreadyAttached = false;
     try {
       alreadyAttached = typeof debuggerApi.isAttached === 'function' ? debuggerApi.isAttached() : false;
@@ -5564,7 +7001,6 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (!alreadyAttached) {
       try {
         debuggerApi.attach('1.3');
-        attachedHere = true;
       } catch (error) {
         throw codedError('capture-busy', `无法附加页面调试通道：${errorMessage(error)}`);
       }
@@ -5674,13 +7110,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           // Cleanup is best-effort; the guest may have navigated away.
         }
       }
-      if (attachedHere && typeof debuggerApi.detach === 'function') {
-        try {
-          debuggerApi.detach();
-        } catch {
-          // The guest may have closed while capturing.
-        }
-      }
+      // The debugger stays attached: screenshots and theme emulation share the connection.
       try {
         await executeGuestScript(
           guest,
@@ -5865,12 +7295,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
   if (ipcMain && typeof ipcMain.on === 'function') {
     ipcMain.on(ENV_BROWSER_BOOTSTRAP_CHANNEL, (event, payload) => {
-      let response: { scripts: string[] };
+      let response: { scripts: string[]; mainScripts: string[] };
       try {
         response = handleGuestBootstrap(event, payload);
       } catch (error) {
         logCapability(`bootstrap failed: ${errorMessage(error)}`);
-        response = { scripts: [] };
+        response = { scripts: [], mainScripts: [] };
       }
       const record = readObject(event);
       if (record) {
@@ -5898,6 +7328,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       appReady = true;
       installRequestDiagnostics();
       installThemeWatcher();
+      registerCapabilitySchemeHandler();
       connectRuntime();
       enabled = flag(ENV_BROWSER_UNIT, false);
       tryAutoUnlockVault();
@@ -5920,6 +7351,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       logBrowser(`app readiness failed: ${errorMessage(error)}`);
       appReady = true;
       installThemeWatcher();
+      registerCapabilitySchemeHandler();
       connectRuntime();
       tryAutoUnlockVault();
       if (enabled) startAllBackgrounds();

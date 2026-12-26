@@ -1,4 +1,10 @@
-import { ENV_BROWSER_IPC } from './protocol.js';
+import {
+  ENV_BROWSER_IPC,
+  type EnvBrowserActionTrigger,
+  type EnvBrowserCapabilityNotification,
+  type EnvBrowserPageContextMenu,
+  type PageEditCommand,
+} from './protocol.js';
 
 export interface PreloadElectronLike {
   contextBridge: { exposeInMainWorld(key: string, api: unknown): void };
@@ -55,21 +61,28 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
     }
   }
 
-  const onTabsChanged = (listener: (payload: unknown) => void): (() => void) => {
-    if (typeof listener !== 'function') return () => {};
+  /** Subscribe to one main → window channel; the returned function removes exactly that listener. */
+  const onChannel = (channel: string, listener: (payload: unknown) => void): (() => void) => {
+    if (typeof listener !== 'function' || typeof ipcRenderer.on !== 'function') return () => {};
     const handler = (...args: unknown[]): void => {
-      const payload = args.length >= 2 ? args[1] : args[0];
-      listener(payload);
+      listener(args.length >= 2 ? args[1] : args[0]);
     };
-    if (typeof ipcRenderer.on === 'function') ipcRenderer.on(ENV_BROWSER_IPC.tabsChanged, handler);
+    try {
+      ipcRenderer.on(channel, handler);
+    } catch {
+      return () => {};
+    }
     return () => {
       if (typeof ipcRenderer.removeListener === 'function') {
-        ipcRenderer.removeListener(ENV_BROWSER_IPC.tabsChanged, handler);
+        ipcRenderer.removeListener(channel, handler);
       } else if (typeof ipcRenderer.off === 'function') {
-        ipcRenderer.off(ENV_BROWSER_IPC.tabsChanged, handler);
+        ipcRenderer.off(channel, handler);
       }
     };
   };
+
+  const onTabsChanged = (listener: (payload: unknown) => void): (() => void) =>
+    onChannel(ENV_BROWSER_IPC.tabsChanged, listener);
 
   const bridge = {
     tabs: {
@@ -85,6 +98,8 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       updateState: (id: string, patch: unknown): Promise<unknown> => call('tabs', 'updateState', id, patch),
       attachGuest: (id: string, webContentsId: number): Promise<unknown> =>
         call('tabs', 'attachGuest', id, webContentsId),
+      pageCommand: (id: string, command: PageEditCommand): Promise<unknown> =>
+        call('tabs', 'pageCommand', id, command),
       onChanged: onTabsChanged,
     },
     bookmarks: {
@@ -143,32 +158,41 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       rollback: (id: string): Promise<unknown> => call('capabilities', 'rollback', id),
       remove: (id: string): Promise<unknown> => call('capabilities', 'remove', id),
       readSource: (id: string): Promise<unknown> => call('capabilities', 'readSource', id),
-      execute: (capabilityId: string, actionId: string): Promise<unknown> =>
-        call('capabilities', 'execute', capabilityId, actionId),
+      execute: (
+        capabilityId: string,
+        actionId: string,
+        trigger?: EnvBrowserActionTrigger,
+      ): Promise<unknown> => call('capabilities', 'execute', capabilityId, actionId, trigger),
+      setSetting: (id: string, key: string, value: unknown): Promise<unknown> =>
+        call('capabilities', 'setSetting', id, key, value),
+      setSecret: (id: string, key: string, value: string): Promise<unknown> =>
+        call('capabilities', 'setSecret', id, key, value),
+      clearSecret: (id: string, key: string): Promise<unknown> =>
+        call('capabilities', 'clearSecret', id, key),
+      aiChannels: (): Promise<unknown> => call('capabilities', 'aiChannels'),
     },
     ui: {
       getTheme: (): Promise<unknown> => call('ui', 'getTheme'),
-      onThemeChanged: (callback: (theme: unknown) => void): (() => void) => {
-        if (typeof callback !== 'function' || typeof ipcRenderer.on !== 'function') return () => {};
-        const handler = (...args: unknown[]): void => {
-          const payload = args.length >= 2 ? args[1] : args[0];
+      setThemePreference: (mode: 'light' | 'dark' | 'system'): Promise<unknown> =>
+        call('ui', 'setThemePreference', mode),
+      onThemeChanged: (callback: (theme: unknown) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.themeChanged, (payload) => {
           const value =
             payload && typeof payload === 'object' ? (payload as { theme?: unknown }).theme : payload;
           if (value === 'light' || value === 'dark') callback(value);
-        };
-        try {
-          ipcRenderer.on(ENV_BROWSER_IPC.themeChanged, handler);
-        } catch {
-          return () => {};
-        }
-        return () => {
-          if (typeof ipcRenderer.removeListener === 'function') {
-            ipcRenderer.removeListener(ENV_BROWSER_IPC.themeChanged, handler);
-          } else if (typeof ipcRenderer.off === 'function') {
-            ipcRenderer.off(ENV_BROWSER_IPC.themeChanged, handler);
-          }
-        };
-      },
+        }),
+      onPageContextMenu: (listener: (menu: EnvBrowserPageContextMenu) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.pageContextMenu, (payload) => {
+          listener(payload as EnvBrowserPageContextMenu);
+        }),
+      onCapabilityUi: (listener: (event: unknown) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.capabilityUi, listener),
+      onCapabilityNotify: (
+        listener: (notification: EnvBrowserCapabilityNotification) => void,
+      ): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.capabilityNotify, (payload) => {
+          listener(payload as EnvBrowserCapabilityNotification);
+        }),
       favicon: (url: string): Promise<unknown> => call('ui', 'favicon', url),
       openExternal: (url: string): Promise<unknown> => call('ui', 'openExternal', url),
     },

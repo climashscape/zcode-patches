@@ -50,6 +50,7 @@ import { parseOpenSessionHandoffArgv } from './payload/launcher.js';
 import preloadPayload from './payload/preload.js';
 import rendererPayload from './payload/renderer.js';
 import {
+  CAPABILITY_SCHEME,
   ENV_BROWSER_IPC,
   type EnvBrowserAppBridge,
   type EnvBrowserBridge,
@@ -146,6 +147,7 @@ interface FakeWebContents {
   listeners: Map<string, Array<(...args: unknown[]) => void>>;
   sent: Array<{ channel: string; payload: unknown }>;
   executed: Array<{ code: string; userGesture?: boolean }>;
+  isolatedExecuted: Array<{ worldId: number; code: string; userGesture?: boolean }>;
   insertedCss: string[];
   loadedUrls: string[];
   reloadCount: number;
@@ -170,6 +172,11 @@ interface FakeWebContents {
   isDestroyed(): boolean;
   loadURL(url: string): Promise<void>;
   executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+  executeJavaScriptInIsolatedWorld(
+    worldId: number,
+    scripts: Array<{ code: string }>,
+    userGesture?: boolean,
+  ): Promise<unknown>;
   insertCSS(css: string): Promise<void>;
   reload(): void;
   goBack(): void;
@@ -187,6 +194,7 @@ function createFakeWebContents(id: number): FakeWebContents {
     listeners,
     sent: [],
     executed: [],
+    isolatedExecuted: [],
     insertedCss: [],
     loadedUrls: [],
     reloadCount: 0,
@@ -239,6 +247,12 @@ function createFakeWebContents(id: number): FakeWebContents {
     },
     executeJavaScript(code, userGesture) {
       webContents.executed.push({ code, userGesture });
+      return Promise.resolve();
+    },
+    executeJavaScriptInIsolatedWorld(worldId, scripts, userGesture) {
+      for (const script of scripts) {
+        webContents.isolatedExecuted.push({ worldId, code: script.code, userGesture });
+      }
       return Promise.resolve();
     },
     insertCSS(css) {
@@ -294,12 +308,13 @@ interface FakeElectronHarness {
   execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }>;
   cookieJar: Map<string, Record<string, unknown>>;
   cookiePartition: { value: string };
-  sessionFetch: { handler: ((url: string) => unknown) | null };
+  sessionFetch: { handler: ((url: string, init?: unknown) => unknown) | null };
+  protocolHandlers: Map<string, (request: unknown) => unknown>;
   execFile: ExecFileLike;
   appEmit(event: string, ...args: unknown[]): void;
   call(moduleName: string, method: string, args?: unknown[], senderId?: number): unknown;
   capRequest(payload: unknown, senderId?: number): EnvBrowserCapabilityResponse;
-  bootstrap(payload: unknown, senderId?: number): { scripts: string[] };
+  bootstrap(payload: unknown, senderId?: number): { scripts: string[]; mainScripts: string[] };
   appEvent(): { sender: Record<string, unknown>; senderFrame: unknown };
   appInvoke(channel: string): unknown;
   setNativeTheme(dark: boolean): void;
@@ -316,7 +331,8 @@ function createFakeElectron(): FakeElectronHarness {
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
   const cookieJar = new Map<string, Record<string, unknown>>();
   const cookiePartition = { value: '' };
-  const sessionFetch: { handler: ((url: string) => unknown) | null } = { handler: null };
+  const sessionFetch: { handler: ((url: string, init?: unknown) => unknown) | null } = { handler: null };
+  const protocolHandlers = new Map<string, (request: unknown) => unknown>();
   const cookieKey = (domain: string, pathValue: string, name: string): string =>
     `${domain}\u0000${pathValue}\u0000${name}`;
   const cookies = {
@@ -475,14 +491,19 @@ function createFakeElectron(): FakeElectronHarness {
             cookieJar.clear();
             return Promise.resolve();
           },
-          fetch: (url: string) => {
+          fetch: (url: string, init?: unknown) => {
             if (!sessionFetch.handler) return Promise.reject(new Error('session fetch unavailable'));
-            return Promise.resolve(sessionFetch.handler(url));
+            return Promise.resolve(sessionFetch.handler(url, init));
           },
         };
       },
     },
     webContents: { fromId: (id: number) => webContentsById.get(id) },
+    protocol: {
+      handle(scheme: string, handler: (request: unknown) => unknown) {
+        protocolHandlers.set(scheme, handler);
+      },
+    },
   };
 
   const mainWindowContents = (): FakeWebContents => {
@@ -519,7 +540,7 @@ function createFakeElectron(): FakeElectronHarness {
     if (event.returnValue === undefined) {
       throw new Error('bootstrap sync handler must set event.returnValue');
     }
-    return event.returnValue as { scripts: string[] };
+    return event.returnValue as { scripts: string[]; mainScripts: string[] };
   };
   const appEvent = (): { sender: Record<string, unknown>; senderFrame: unknown } => {
     const sender: Record<string, unknown> = {
@@ -555,6 +576,7 @@ function createFakeElectron(): FakeElectronHarness {
     cookieJar,
     cookiePartition,
     sessionFetch,
+    protocolHandlers,
     execFile,
     appEmit,
     call,
@@ -602,6 +624,9 @@ function setup(
     cookiesBackupDir?: string;
     reloadSharedNetwork?: () => unknown;
     disableSafeStorage?: boolean;
+    standalone?: boolean;
+    aiConfigDir?: string;
+    builtinProviderConfig?: string;
   } = {},
 ): Setup {
   const temp = tempDir();
@@ -642,6 +667,11 @@ function setup(
     ...(options.showSaveDialog === undefined ? {} : { showSaveDialog: options.showSaveDialog }),
     cookiesBackupDir: options.cookiesBackupDir ?? join(temp, 'cookie-backups'),
     reloadSharedNetwork: options.reloadSharedNetwork ?? (() => ({ ok: true, reloaded: true, pid: 4242 })),
+    ...(options.standalone === true ? { standalone: true } : {}),
+    ...(options.aiConfigDir === undefined ? {} : { aiConfigDir: options.aiConfigDir }),
+    ...(options.builtinProviderConfig === undefined
+      ? {}
+      : { builtinProviderConfig: options.builtinProviderConfig }),
   };
   const controller = mainPayload({ electron: harness.electron, require: hostRequire }, payloadData);
   return {
@@ -1728,8 +1758,13 @@ describe('env-browser preload payloads', () => {
       },
     });
     expect([...exposed.keys()]).toEqual(['__envBrowserHost']);
-    const host = exposed.get('__envBrowserHost') as { request(payload: unknown): Promise<unknown> };
-    expect(Object.keys(host)).toEqual(['request']);
+    const host = exposed.get('__envBrowserHost') as {
+      request(payload: unknown): Promise<unknown>;
+      subscribe(token: unknown, event: unknown, listener: unknown): () => void;
+    };
+    expect(Object.keys(host)).toEqual(['request', 'subscribe']);
+    expect(typeof host.subscribe('token-1', 'theme', () => {})).toBe('function');
+    expect(host.subscribe('', 'theme', () => {})()).toBeUndefined();
     const request = { capabilityId: 'demo', manifestId: 'demo', entryId: 'demo', channel: 'storage.get' };
     await expect(host.request(request)).resolves.toEqual({ ok: true });
     expect(invokes).toEqual([{ channel: ENV_BROWSER_IPC.capRequest, args: [request] }]);
@@ -1766,7 +1801,7 @@ describe('env-browser preload payloads', () => {
         },
       });
       expect(syncCalls).toEqual([
-        { channel: ENV_BROWSER_BOOTSTRAP_CHANNEL, args: [{ url: 'https://example.com/page' }] },
+        { channel: ENV_BROWSER_BOOTSTRAP_CHANNEL, args: [{ url: 'https://example.com/page', top: true }] },
       ]);
       expect(executed).toHaveLength(1);
       expect(executed[0]!.args).toEqual(['globalThis.__bootstrapRan = 41 + 1;']);
@@ -1815,7 +1850,7 @@ describe('env-browser preload payloads', () => {
       scope.location = { href: 'https://example.com/late' };
       await sleep(30);
       expect(syncCalls).toEqual([
-        { channel: ENV_BROWSER_BOOTSTRAP_CHANNEL, args: [{ url: 'https://example.com/late' }] },
+        { channel: ENV_BROWSER_BOOTSTRAP_CHANNEL, args: [{ url: 'https://example.com/late', top: true }] },
       ]);
       expect(executed).toEqual(['globalThis.__lateBootstrap = 1;']);
     } finally {
@@ -2570,13 +2605,15 @@ describe('env-browser tabs, guests and capabilities', () => {
     await harness.call('tabs', 'attachGuest', [created.id, 501]);
 
     guest.emit('dom-ready');
-    expect(guest.executed).toHaveLength(1);
-    const executed = guest.executed[0]!;
+    expect(guest.isolatedExecuted).toHaveLength(1);
+    const executed = guest.isolatedExecuted[0]!;
+    expect(executed.worldId).toBe(4242);
     expect(executed.userGesture).toBe(true);
     expect(executed.code).toContain('env-browser:demo:page-0');
     expect(executed.code).toContain('"capabilityId":"page-0"');
     expect(executed.code).toContain('"manifestId":"demo"');
     expect(executed.code).toContain('window.__demoRan = true;');
+    expect(executed.code).toContain('globalThis.__envCapHost');
     const capabilityToken = capabilityGrantFromSource(executed.code);
     expect(capabilityToken).not.toBe('');
     expect(guest.insertedCss).toHaveLength(1);
@@ -2642,11 +2679,11 @@ describe('env-browser tabs, guests and capabilities', () => {
     expect(source.files.find((file) => file.path === 'page.js')?.text).toContain('__demoRan');
 
     const reloadsBefore = guest.reloadCount;
-    const executedBeforeReload = guest.executed.length;
+    const executedBeforeReload = guest.isolatedExecuted.length;
     expect(await harness.call('capabilities', 'reload', ['demo'])).toEqual({ ok: true });
     expect(guest.reloadCount).toBe(reloadsBefore + 1);
     guest.emit('dom-ready');
-    expect(guest.executed.length).toBeGreaterThan(executedBeforeReload);
+    expect(guest.isolatedExecuted.length).toBeGreaterThan(executedBeforeReload);
 
     expect(await harness.call('capabilities', 'rollback', ['demo'])).toEqual({ ok: true });
     const activeAfterRollback = JSON.parse(
@@ -2990,14 +3027,15 @@ describe('env-browser tabs, guests and capabilities', () => {
     harness.webContentsById.set(621, guest);
     harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
     const bootstrap = harness.bootstrap({ url: 'https://example.com/page' }, 621);
-    expect(bootstrap.scripts).toHaveLength(2);
+    expect(bootstrap.scripts).toHaveLength(1);
     expect(
       bootstrap.scripts.some(
         (script) => script.includes('env-browser:boot-ok:page-0') && script.includes('__bootStart'),
       ),
     ).toBe(true);
+    expect(bootstrap.mainScripts).toHaveLength(1);
     expect(
-      bootstrap.scripts.some(
+      bootstrap.mainScripts.some(
         (script) => script.includes('env-browser:boot-main-ok:page-0') && script.includes('__bootMainOk'),
       ),
     ).toBe(true);
@@ -3005,17 +3043,30 @@ describe('env-browser tabs, guests and capabilities', () => {
     expect(bootText).not.toContain('__bootEnd');
     expect(bootText).not.toContain('__bootMainDeny');
     expect(bootText).not.toContain('__bootDisabled');
-    expect(harness.bootstrap({ url: 'https://example.com/page' }, 999)).toEqual({ scripts: [] });
-    expect(harness.bootstrap({ url: 'javascript:alert(1)' }, 621)).toEqual({ scripts: [] });
-    expect(harness.bootstrap(null, 621)).toEqual({ scripts: [] });
+    const bootMainText = bootstrap.mainScripts.join('\n');
+    expect(bootMainText).not.toContain('__bootEnd');
+    expect(bootMainText).not.toContain('__bootMainDeny');
+    expect(bootMainText).not.toContain('__bootDisabled');
+    expect(harness.bootstrap({ url: 'https://example.com/page' }, 999)).toEqual({
+      scripts: [],
+      mainScripts: [],
+    });
+    expect(harness.bootstrap({ url: 'javascript:alert(1)' }, 621)).toEqual({
+      scripts: [],
+      mainScripts: [],
+    });
+    expect(harness.bootstrap(null, 621)).toEqual({ scripts: [], mainScripts: [] });
 
     guest.emit('dom-ready');
-    expect(guest.executed).toHaveLength(2);
+    expect(guest.executed).toHaveLength(1);
+    expect(guest.isolatedExecuted).toHaveLength(1);
+    expect(guest.isolatedExecuted[0]!.worldId).toBe(4242);
     const executedCodes = guest.executed.map((entry) => entry.code).join('\n');
-    expect(executedCodes).toContain('env-browser:boot-ok:page-1');
+    const isolatedCodes = guest.isolatedExecuted.map((entry) => entry.code).join('\n');
+    expect(isolatedCodes).toContain('env-browser:boot-ok:page-1');
     expect(executedCodes).toContain('env-browser:mw-allow:page-0');
     expect(executedCodes).toContain('__mwAllow');
-    expect(executedCodes).not.toContain('__bootStart');
+    expect(isolatedCodes).not.toContain('__bootStart');
     expect(executedCodes).not.toContain('__mwDeny');
     expect(executedCodes).not.toContain('__bootMainDeny');
     const log = readCapabilityLog(envRoot);
@@ -3053,7 +3104,7 @@ describe('env-browser tabs, guests and capabilities', () => {
     harness.webContentsById.set(701, guest);
     win.webContents.emit('did-attach-webview', {}, guest, {});
     guest.emit('dom-ready');
-    expect(guest.executed).toHaveLength(1);
+    expect(guest.isolatedExecuted).toHaveLength(1);
 
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const reloadFile = join(stateDir, 'capability-reload.json');
@@ -4236,7 +4287,7 @@ describe('env-browser Firefox local import', () => {
     ]);
     expect(guest.executed.filter((entry) => entry.code.includes('.addTile('))).toHaveLength(3);
     expect(guest.debugger.attachCalls).toBe(1);
-    expect(guest.debugger.detachCalls).toBe(1);
+    expect(guest.debugger.detachCalls).toBe(0);
 
     const saved = (await actionRequest('downloads.save', {
       filename: 'My Article.html',
@@ -4307,6 +4358,836 @@ describe('env-browser Firefox local import', () => {
       ),
     )) as { ok: boolean; error?: { code: string } };
     expect(revoked).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+  });
+
+  it('passes the UI slot and a sanitized page context to capability actions as cap.action', async () => {
+    const { harness, envRoot, controller } = setup({ enabled: true });
+    await controller.ready;
+    writeCapability(
+      envRoot,
+      'grabber',
+      '1.0.0',
+      { actions: [{ id: 'take', label: '抓取', js: 'action.js' }] },
+      { 'action.js': 'return cap.action;' },
+    );
+    activateCapability(envRoot, 'grabber', '1.0.0');
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(91);
+    guest.url = 'https://example.com/article';
+    harness.webContentsById.set(91, guest);
+    await harness.call('tabs', 'attachGuest', [tab.id, 91]);
+    guest.executeJavaScript = (code: string) => {
+      guest.executed.push({ code });
+      const match = /__config = Object\.freeze\((\{.*\})\);/.exec(code);
+      return Promise.resolve(match ? (JSON.parse(match[1]!) as { action?: unknown }).action : null);
+    };
+
+    const withoutSlot = (await harness.call('capabilities', 'execute', ['grabber', 'take'])) as {
+      result: unknown;
+    };
+    expect(withoutSlot.result).toBeNull();
+
+    const fromToolbar = (await harness.call('capabilities', 'execute', [
+      'grabber',
+      'take',
+      { source: 'toolbar', id: 'pin' },
+    ])) as { result: unknown };
+    expect(fromToolbar.result).toEqual({ source: 'toolbar', id: 'pin', context: null });
+
+    const fromMenu = (await harness.call('capabilities', 'execute', [
+      'grabber',
+      'take',
+      { source: 'menu', context: { linkUrl: 'https://evil.example/' } },
+    ])) as { result: unknown };
+    expect(fromMenu.result).toEqual({ source: 'menu', id: null, context: null });
+
+    const fromContextMenu = (await harness.call('capabilities', 'execute', [
+      'grabber',
+      'take',
+      {
+        source: 'context-menu',
+        id: 'download-link',
+        context: {
+          contextType: 'link',
+          pageUrl: 'https://example.com/article',
+          linkUrl: 'https://cdn.example/file.zip',
+          linkText: 'x'.repeat(5000),
+          script: 'alert(1)',
+          x: 12.4,
+          y: 30,
+        },
+      },
+    ])) as { result: { source: string; id: string; context: Record<string, unknown> } };
+    expect(fromContextMenu.result).toMatchObject({ source: 'context-menu', id: 'download-link' });
+    expect(fromContextMenu.result.context.contextType).toBe('link');
+    expect(fromContextMenu.result.context.linkUrl).toBe('https://cdn.example/file.zip');
+    expect(fromContextMenu.result.context.linkText).toHaveLength(4096);
+    expect(fromContextMenu.result.context.x).toBe(12);
+    expect(fromContextMenu.result.context.script).toBeUndefined();
+
+    await expect(
+      harness.call('capabilities', 'execute', ['grabber', 'take', { source: 'page' }]),
+    ).rejects.toMatchObject({ code: 'invalid-params' });
+    await expect(
+      harness.call('capabilities', 'execute', ['grabber', 'take', { source: 'toolbar' }]),
+    ).rejects.toMatchObject({ code: 'invalid-params' });
+    expect(readCapabilityLog(envRoot)).toContain(
+      'action=take url=https://example.com/article source=context-menu',
+    );
+  });
+
+  it('replaces the guest context menu with a window event and runs page edit commands in the guest', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(92);
+    guest.url = 'https://example.com/article';
+    let copies = 0;
+    (guest as unknown as Record<string, unknown>).copy = () => {
+      copies += 1;
+      return Promise.resolve();
+    };
+    harness.webContentsById.set(92, guest);
+    await harness.call('tabs', 'attachGuest', [tab.id, 92]);
+    const windowContents = harness.windows[0]!.webContents;
+
+    let prevented = false;
+    guest.emit(
+      'context-menu',
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      {
+        x: 120.4,
+        y: 40.6,
+        linkURL: 'https://cdn.example/file.zip',
+        linkText: 'file.zip',
+        pageURL: 'https://example.com/article',
+        selectionText: 'x'.repeat(6000),
+      },
+    );
+    expect(prevented).toBe(true);
+    const sent = windowContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.pageContextMenu);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.payload).toMatchObject({
+      tabId: tab.id,
+      webContentsId: 92,
+      x: 120,
+      y: 41,
+      contextType: 'link',
+      linkUrl: 'https://cdn.example/file.zip',
+      linkText: 'file.zip',
+      pageUrl: 'https://example.com/article',
+    });
+    expect((sent[0]!.payload as { selectionText: string }).selectionText).toHaveLength(4096);
+
+    guest.emit(
+      'context-menu',
+      {},
+      { x: 5, y: 6, mediaType: 'image', srcURL: 'https://cdn.example/a.png', linkURL: 'https://x.example/' },
+    );
+    guest.emit('context-menu', {}, { x: 5, y: 6, selectionText: 'hello' });
+    guest.emit('context-menu', {}, { x: 5, y: 6, isEditable: true });
+    guest.emit('context-menu', {}, { x: 5, y: 6 });
+    const contextTypes = windowContents.sent
+      .filter((item) => item.channel === ENV_BROWSER_IPC.pageContextMenu)
+      .map((item) => (item.payload as { contextType: string }).contextType);
+    expect(contextTypes).toEqual(['link', 'image', 'selection', 'page', 'page']);
+
+    expect(await harness.call('tabs', 'pageCommand', [tab.id, 'copy'])).toEqual({ ok: true });
+    expect(copies).toBe(1);
+    expect(await harness.call('tabs', 'pageCommand', [tab.id, 'paste'])).toEqual({
+      ok: false,
+      reason: 'guest-unavailable',
+    });
+    expect(() => harness.call('tabs', 'pageCommand', [tab.id, 'inspect'])).toThrow(/unknown page command/);
+  });
+
+  it('exposes settings, secrets, toolbar and context menus in the capability view and stores them', async () => {
+    const { harness, envRoot, stateDir, controller } = setup({ enabled: true });
+    await controller.ready;
+    const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    writeCapability(
+      envRoot,
+      'translator',
+      '1.2.0',
+      {
+        name: 'Translator',
+        permissions: ['storage', 'ai', 'net'],
+        hosts: ['api.example.com'],
+        settings: [
+          { key: 'enabled', type: 'boolean', label: '启用', default: true },
+          { key: 'channel', type: 'ai-channel', label: '渠道', default: 'auto' },
+          { key: 'retries', type: 'number', label: '重试', default: 2, min: 0, max: 5, step: 1 },
+          {
+            key: 'mode',
+            type: 'select',
+            label: '模式',
+            options: [
+              { value: 'replace', label: '替换' },
+              { value: 'dual', label: '双语' },
+            ],
+            default: 'replace',
+          },
+          { key: 'style', type: 'string', label: '样式', default: 'plain' },
+        ],
+        secrets: [{ key: 'apiKey', label: 'API Key' }],
+        actions: [{ id: 'scan', label: '扫描', js: 'action.js' }],
+        toolbar: [
+          {
+            id: 'toggle',
+            label: '翻译',
+            action: 'scan',
+            icon: 'toolbar.svg',
+            documentUrlPatterns: ['https://example.com/*'],
+          },
+          { id: 'quiet', label: '安静', action: 'scan' },
+          { id: 'optin', label: '可选', action: 'scan', defaultVisible: false },
+        ],
+        contextMenus: [
+          {
+            id: 'translate-selection',
+            label: '翻译所选',
+            contexts: ['selection'],
+            action: 'scan',
+            documentUrlPatterns: ['*://*/*'],
+          },
+        ],
+      },
+      { 'action.js': 'return cap.action;', 'toolbar.svg': iconSvg },
+    );
+    activateCapability(envRoot, 'translator', '1.2.0');
+    type ListedCapability = {
+      id: string;
+      hosts?: string[];
+      settings?: Array<Record<string, unknown>>;
+      secrets?: Array<Record<string, unknown>>;
+      toolbar?: Array<Record<string, unknown>>;
+      contextMenus?: Array<Record<string, unknown>>;
+    };
+    const readView = async (): Promise<ListedCapability> => {
+      const listed = (await harness.call('capabilities', 'list')) as ListedCapability[];
+      return listed.find((item) => item.id === 'translator')!;
+    };
+
+    const cap = await readView();
+    expect(cap.hosts).toEqual(['api.example.com']);
+    expect(cap.settings).toEqual([
+      { key: 'enabled', type: 'boolean', label: '启用', default: true, value: true, stored: false },
+      { key: 'channel', type: 'ai-channel', label: '渠道', default: 'auto', value: 'auto', stored: false },
+      {
+        key: 'retries',
+        type: 'number',
+        label: '重试',
+        default: 2,
+        min: 0,
+        max: 5,
+        step: 1,
+        value: 2,
+        stored: false,
+      },
+      {
+        key: 'mode',
+        type: 'select',
+        label: '模式',
+        options: [
+          { value: 'replace', label: '替换' },
+          { value: 'dual', label: '双语' },
+        ],
+        default: 'replace',
+        value: 'replace',
+        stored: false,
+      },
+      { key: 'style', type: 'string', label: '样式', default: 'plain', value: 'plain', stored: false },
+    ]);
+    expect(cap.secrets).toEqual([{ key: 'apiKey', label: 'API Key', set: false }]);
+    expect(cap.toolbar).toEqual([
+      {
+        id: 'toggle',
+        label: '翻译',
+        action: 'scan',
+        documentUrlPatterns: ['https://example.com/*'],
+        icon: `data:image/svg+xml;base64,${Buffer.from(iconSvg).toString('base64')}`,
+      },
+      { id: 'quiet', label: '安静', action: 'scan' },
+      { id: 'optin', label: '可选', action: 'scan', defaultVisible: false },
+    ]);
+    expect(cap.contextMenus).toEqual([
+      {
+        id: 'translate-selection',
+        label: '翻译所选',
+        contexts: ['selection'],
+        action: 'scan',
+        documentUrlPatterns: ['*://*/*'],
+      },
+    ]);
+
+    expect(await harness.call('capabilities', 'setSetting', ['translator', 'retries', 3])).toEqual({
+      ok: true,
+      key: 'retries',
+      value: 3,
+      isDefault: false,
+    });
+    expect(readStoredValues(stateDir, 'translator')).toEqual({ retries: 3 });
+    expect(await harness.call('capabilities', 'setSetting', ['translator', 'mode', 'dual'])).toMatchObject({
+      ok: true,
+      value: 'dual',
+      isDefault: false,
+    });
+    expect(() => harness.call('capabilities', 'setSetting', ['translator', 'retries', 9])).toThrow(
+      /不能大于/,
+    );
+    expect(() => harness.call('capabilities', 'setSetting', ['translator', 'mode', 'nope'])).toThrow(
+      /不在可选项/,
+    );
+    expect(() => harness.call('capabilities', 'setSetting', ['translator', 'unknown', 1])).toThrow(/未声明/);
+    expect(await harness.call('capabilities', 'setSetting', ['translator', 'retries', null])).toEqual({
+      ok: true,
+      key: 'retries',
+      value: 2,
+      isDefault: true,
+    });
+    expect(readStoredValues(stateDir, 'translator')).toEqual({ mode: 'dual' });
+    const stored = await readView();
+    expect(stored.settings?.find((item) => item.key === 'retries')).toMatchObject({
+      value: 2,
+      stored: false,
+    });
+    expect(stored.settings?.find((item) => item.key === 'mode')).toMatchObject({
+      value: 'dual',
+      stored: true,
+    });
+
+    expect(
+      await harness.call('capabilities', 'setSecret', ['translator', 'apiKey', 'sk-secret-value']),
+    ).toEqual({
+      ok: true,
+      key: 'apiKey',
+      set: true,
+    });
+    const secretsFile = join(stateDir, 'capability-secrets.json');
+    expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(secretsFile, 'utf8')).toContain('sk-secret-value');
+    expect((await readView()).secrets).toEqual([{ key: 'apiKey', label: 'API Key', set: true }]);
+    expect(readCapabilityLog(envRoot)).not.toContain('sk-secret-value');
+    expect(() => harness.call('capabilities', 'setSecret', ['translator', 'apiKey', ''])).toThrow(/非空/);
+    expect(() => harness.call('capabilities', 'setSecret', ['translator', 'other', 'x'])).toThrow(/未声明/);
+    expect(await harness.call('capabilities', 'clearSecret', ['translator', 'apiKey'])).toEqual({
+      ok: true,
+      key: 'apiKey',
+      set: false,
+    });
+    expect((JSON.parse(readFileSync(secretsFile, 'utf8')) as { secrets: unknown }).secrets).toEqual({});
+    expect((await readView()).secrets).toEqual([{ key: 'apiKey', label: 'API Key', set: false }]);
+  });
+
+  it('runs isolated scripts in world 4242, honours allFrames and serves package assets by scheme', async () => {
+    const { harness, envRoot, controller } = setup({ enabled: true, standalone: true });
+    await controller.ready;
+    writeCapability(
+      envRoot,
+      'v2cap',
+      '1.0.0',
+      {
+        permissions: ['main-world'],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'start.js',
+            css: 'start.css',
+            allFrames: true,
+          },
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'top.js',
+          },
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'main',
+            js: 'mw.js',
+          },
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-end',
+            world: 'isolated',
+            js: 'end.js',
+            css: 'end.css',
+          },
+        ],
+      },
+      {
+        'start.js': 'window.__start = 1;',
+        'start.css': '.start { color: red; }',
+        'top.js': 'window.__top = 1;',
+        'mw.js': 'window.__mw = 1;',
+        'end.js': 'window.__end = 1;',
+        'end.css': '.end { color: blue; }',
+      },
+    );
+    activateCapability(envRoot, 'v2cap', '1.0.0');
+    const guest = createFakeWebContents(640);
+    guest.url = 'https://example.com/page';
+    harness.webContentsById.set(640, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+
+    const subframe = harness.bootstrap({ url: 'https://example.com/embed', top: false }, 640);
+    expect(subframe.scripts).toHaveLength(1);
+    expect(subframe.scripts[0]).toContain('env-browser:v2cap:page-0');
+    expect(subframe.scripts[0]).toContain('__start');
+    expect(subframe.mainScripts).toEqual([]);
+    expect(subframe.scripts.join('\n')).not.toContain('__top');
+
+    const top = harness.bootstrap({ url: 'https://example.com/page', top: true }, 640);
+    expect(top.scripts).toHaveLength(2);
+    const topText = top.scripts.join('\n');
+    expect(topText).toContain('env-browser:v2cap:page-0');
+    expect(topText).toContain('env-browser:v2cap:page-1');
+    expect(topText).toContain('"host":"__envCapHost"');
+    expect(topText).toContain('"assetBase":"zcode-cap://cap/v2cap/1.0.0/"');
+    expect(top.mainScripts).toHaveLength(1);
+    expect(top.mainScripts[0]).toContain('env-browser:v2cap:page-2');
+    expect(top.mainScripts[0]).toContain('"host":"__envBrowserHost"');
+
+    guest.emit('did-navigate', {}, 'https://example.com/page');
+    expect(guest.insertedCss.some((css) => css.includes('.start'))).toBe(true);
+    expect(guest.insertedCss.some((css) => css.includes('.end'))).toBe(false);
+
+    guest.emit('dom-ready');
+    expect(guest.executed).toHaveLength(0);
+    expect(guest.isolatedExecuted).toHaveLength(1);
+    expect(guest.isolatedExecuted[0]).toMatchObject({ worldId: 4242 });
+    expect(guest.isolatedExecuted[0]!.code).toContain('env-browser:v2cap:page-3');
+    expect(guest.insertedCss.some((css) => css.includes('.end'))).toBe(true);
+
+    const handler = harness.protocolHandlers.get(CAPABILITY_SCHEME);
+    expect(handler).toBeDefined();
+    const okResponse = handler!({ url: 'zcode-cap://cap/v2cap/1.0.0/start.js' }) as Response;
+    expect(okResponse.status).toBe(200);
+    expect(okResponse.headers.get('content-type')).toContain('text/javascript');
+    await expect(okResponse.text()).resolves.toBe('window.__start = 1;');
+    expect(okResponse.headers.get('access-control-allow-origin')).toBe('*');
+    expect((handler!({ url: 'zcode-cap://cap/v2cap/2.0.0/start.js' }) as Response).status).toBe(404);
+    expect((handler!({ url: 'zcode-cap://cap/unknown/1.0.0/start.js' }) as Response).status).toBe(404);
+    expect(
+      (handler!({ url: 'zcode-cap://cap/v2cap/1.0.0/..%2F..%2Fmanifest.json' }) as Response).status,
+    ).toBe(404);
+    expect((handler!({ url: 'zcode-cap://other/v2cap/1.0.0/start.js' }) as Response).status).toBe(404);
+  });
+
+  it('serves capability channels: settings, secrets, theme, net, AI, storage events, ui state and notify', async () => {
+    const keyOpenai = `probe-openai-${globalThis.crypto.randomUUID()}`;
+    const keyGoat = `probe-goat-${globalThis.crypto.randomUUID()}`;
+    const keyBigmodel = `probe-bigmodel-${globalThis.crypto.randomUUID()}`;
+    const keyPlan = `probe-plan-${globalThis.crypto.randomUUID()}`;
+    const keyPlan2 = `probe-plan2-${globalThis.crypto.randomUUID()}`;
+    const keyZai = `probe-zai-${globalThis.crypto.randomUUID()}`;
+    const keyOff = `probe-off-${globalThis.crypto.randomUUID()}`;
+    const secretValue = `probe-secret-${globalThis.crypto.randomUUID()}`;
+    const aiDir = tempDir();
+    const builtinPath = join(tempDir(), 'builtin.json');
+    writeFileSync(
+      join(aiDir, 'provider_config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerOrder: ['opencode-go-chat', 'cmd-goat', 'off-provider', 'plan-provider'],
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'opencode-go-chat',
+                providerName: 'OpenCode Go',
+                enabled: true,
+                templateId: 'tpl-openai',
+                config: { access: { apiKey: keyOpenai } },
+              },
+              {
+                providerId: 'cmd-goat',
+                providerName: 'Command GOAT',
+                enabled: true,
+                config: {
+                  api: { type: 'openai-chat-completions', baseUrl: 'https://api.commandcode.ai/v1' },
+                  access: { apiKey: keyGoat },
+                },
+              },
+              {
+                providerId: 'off-provider',
+                providerName: 'Off',
+                enabled: false,
+                config: {
+                  api: { type: 'openai-chat-completions', baseUrl: 'https://off.example/v1' },
+                  access: { apiKey: keyOff },
+                },
+              },
+              {
+                providerId: 'plan-provider',
+                providerName: 'Plan',
+                enabled: true,
+                config: {
+                  api: {
+                    type: 'openai-chat-completions',
+                    baseUrl: 'https://zcode.z.ai/api/v1/zcode-plan',
+                  },
+                  access: { apiKey: keyPlan },
+                },
+              },
+            ],
+          },
+          modelConfigRules: {
+            providerModelRules: [
+              { providerId: 'opencode-go-chat', modelId: 'deepseek-v4.1-flash', config: {} },
+              { providerId: 'opencode-go-chat', modelId: 'subq-savant-1.4-free', config: {} },
+              { providerId: 'cmd-goat', modelId: 'deepseek/deepseek-v4.1-flash', config: {} },
+              { providerId: 'plan-provider', modelId: 'GLM-5.3', config: {} },
+            ],
+            manualProviderModelRules: [],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(aiDir, 'config.json'),
+      JSON.stringify({
+        provider: {
+          'builtin:bigmodel': {
+            kind: 'anthropic',
+            name: 'Bigmodel - API Key',
+            options: { baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: keyBigmodel },
+            models: { 'GLM-5.3': {}, 'GLM-5.3-Flash': { enabled: false } },
+          },
+          'builtin:bigmodel-start-plan': {
+            kind: 'anthropic',
+            name: 'Start Plan',
+            options: { baseURL: 'https://zcode.z.ai/api/zcode-plan', apiKey: keyPlan2 },
+            models: { 'GLM-5.3-Flash': {} },
+          },
+          'builtin:zai': {
+            kind: 'anthropic',
+            enabled: false,
+            name: 'Z.ai',
+            options: { baseURL: 'https://api.z.ai', apiKey: keyZai },
+            models: { 'GLM-5.3': {} },
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      builtinPath,
+      JSON.stringify({
+        config: {
+          providerConfigRules: {
+            templateRules: [
+              {
+                templateId: 'tpl-openai',
+                config: {
+                  api: { type: 'openai-chat-completions', baseUrl: 'https://opencode.ai/zen/go/v1' },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const { harness, envRoot, controller } = setup({
+      enabled: true,
+      aiConfigDir: aiDir,
+      builtinProviderConfig: builtinPath,
+    });
+    await controller.ready;
+    writeCapability(
+      envRoot,
+      'writer',
+      '1.0.0',
+      {
+        permissions: ['storage', 'notify', 'ai', 'net', 'assets'],
+        hosts: ['api.example.com', '*.allowed.example'],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'start.js',
+          },
+        ],
+        settings: [
+          { key: 'channel', type: 'ai-channel', label: '渠道', default: '' },
+          { key: 'tone', type: 'string', label: '风格', default: 'plain' },
+        ],
+        secrets: [{ key: 'apiKey', label: 'API Key' }],
+        actions: [{ id: 'run', label: '运行', js: 'action.js' }],
+        toolbar: [{ id: 'toggle', label: '开关', action: 'run' }],
+      },
+      { 'action.js': 'return 1;', 'start.js': 'window.__writer = true;', 'asset.txt': 'hello' },
+    );
+    activateCapability(envRoot, 'writer', '1.0.0');
+
+    const requests: Array<{ url: string; init: Record<string, unknown> }> = [];
+    harness.sessionFetch.handler = (url, init) => {
+      const request = (init ?? {}) as Record<string, unknown>;
+      requests.push({ url, init: request });
+      if (url.includes('11434')) {
+        return new Response(JSON.stringify({ data: [{ id: 'tev1:fast' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('8080')) throw new Error('connection refused');
+      if (url.endsWith('/chat/completions')) {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'chat-answer' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/messages')) {
+        return new Response(JSON.stringify({ content: [{ type: 'text', text: 'anthropic-answer' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.startsWith('https://api.example.com/echo')) {
+        return new Response('echo:ok', { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response('nope', { status: 500 });
+    };
+    const channels = (await harness.call('capabilities', 'aiChannels')) as Array<{
+      id: string;
+      label: string;
+      models: string[];
+    }>;
+    expect(channels.map((item) => item.id)).toEqual([
+      'opencode-go-chat',
+      'cmd-goat',
+      'builtin:bigmodel',
+      'local:ollama',
+    ]);
+    expect(channels.find((item) => item.id === 'builtin:bigmodel')?.models).toEqual(['GLM-5.3']);
+    expect(channels.find((item) => item.id === 'local:ollama')?.models).toEqual(['tev1:fast']);
+
+    const guest = createFakeWebContents(641);
+    guest.url = 'https://example.com/page';
+    harness.webContentsById.set(641, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    guest.emit('dom-ready');
+    const boot = harness.bootstrap({ url: 'https://example.com/page', top: true }, 641);
+    expect(boot.scripts).toHaveLength(1);
+    const token = capabilityGrantFromSource(boot.scripts[0]!);
+    expect(token).not.toBe('');
+    const request = (channel: string, payload: unknown) =>
+      Promise.resolve(
+        harness.capRequest(
+          { token, capabilityId: 'writer', manifestId: 'writer', entryId: 'page-0', channel, payload },
+          641,
+        ),
+      ) as Promise<Record<string, unknown>>;
+
+    await expect(request('settings.get', { key: 'tone' })).resolves.toEqual({ ok: true, value: 'plain' });
+    await expect(request('secrets.isSet', { key: 'apiKey' })).resolves.toEqual({ ok: true, value: false });
+    await harness.call('capabilities', 'setSecret', ['writer', 'apiKey', secretValue]);
+    await expect(request('secrets.isSet', { key: 'apiKey' })).resolves.toEqual({ ok: true, value: true });
+    await expect(request('settings.get', { key: 'unknown' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid-params' },
+    });
+
+    // storage.set pushes a storage event to the grant that owns the injection.
+    const stored = await request('storage.set', { key: 'draft', value: 'text' });
+    expect(stored).toEqual({ ok: true });
+    const storageEvents = guest.sent.filter(
+      (item) =>
+        item.channel === ENV_BROWSER_IPC.capEvent && (item.payload as { event?: string }).event === 'storage',
+    );
+    expect(storageEvents).toHaveLength(1);
+    expect(storageEvents[0]!.payload).toMatchObject({
+      token,
+      event: 'storage',
+      payload: { key: 'draft', oldValue: null, newValue: 'text' },
+    });
+
+    await expect(request('notify', { message: '任务完成', options: null })).resolves.toEqual({ ok: true });
+    const toast = harness.windows[0]!.webContents.sent.find(
+      (item) => item.channel === ENV_BROWSER_IPC.capabilityNotify,
+    );
+    expect(toast?.payload).toMatchObject({ capabilityId: 'writer', message: '任务完成', kind: 'info' });
+
+    await expect(
+      request('ui.setState', { buttonId: 'toggle', state: { active: true, badge: '开', title: '开关' } }),
+    ).resolves.toEqual({ ok: true });
+    const uiEvent = harness.windows[0]!.webContents.sent.find(
+      (item) => item.channel === ENV_BROWSER_IPC.capabilityUi,
+    );
+    expect(uiEvent?.payload).toEqual({
+      capabilityId: 'writer',
+      buttonId: 'toggle',
+      state: { active: true, badge: '开', title: '开关' },
+    });
+    await expect(request('ui.setState', { buttonId: 'nope', state: {} })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid-params' },
+    });
+
+    // net.request: host allow list, no cookies, header filtering and response shape.
+    const netOk = await request('net.request', {
+      url: 'https://api.example.com/echo',
+      headers: { 'x-custom': '1', cookie: 'session=evil', host: 'evil.example' },
+    });
+    expect(netOk).toEqual({
+      ok: true,
+      value: { status: 200, ok: true, contentType: 'text/plain', text: 'echo:ok' },
+    });
+    const netInit = requests.find((item) => item.url === 'https://api.example.com/echo')!.init;
+    expect(netInit).toMatchObject({ credentials: 'omit', method: 'GET' });
+    expect((netInit.headers as Record<string, string>)['x-custom']).toBe('1');
+    expect((netInit.headers as Record<string, string>).cookie).toBeUndefined();
+    expect((netInit.headers as Record<string, string>).host).toBeUndefined();
+    await expect(request('net.request', { url: 'https://evil.example/x' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'not-permitted' },
+    });
+    await expect(request('net.request', { url: 'http://sub.allowed.example/x' })).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(request('net.request', { url: 'file:///etc/passwd' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'not-permitted' },
+    });
+
+    // ai.complete: no channel selected yet, then the stored ai-channel drives the request.
+    await expect(
+      request('ai.complete', { messages: [{ role: 'user', content: 'hi' }] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'not-configured' } });
+    await harness.call('capabilities', 'setSetting', ['writer', 'channel', 'cmd-goat']);
+    const chat = await request('ai.complete', {
+      messages: [
+        { role: 'system', content: 'be brief' },
+        { role: 'user', content: 'hello' },
+      ],
+      maxTokens: 64,
+    });
+    expect(chat).toEqual({
+      ok: true,
+      value: { text: 'chat-answer', model: 'deepseek/deepseek-v4.1-flash', channel: 'cmd-goat' },
+    });
+    const chatRequest = requests.find(
+      (item) => item.url === 'https://api.commandcode.ai/v1/chat/completions',
+    )!;
+    const chatBody = JSON.parse(String(chatRequest.init.body)) as Record<string, unknown>;
+    expect(chatBody).toMatchObject({
+      model: 'deepseek/deepseek-v4.1-flash',
+      max_tokens: 64,
+      stream: false,
+      reasoning_effort: 'off',
+    });
+    expect((chatRequest.init.headers as Record<string, string>).authorization).toBe(`Bearer ${keyGoat}`);
+    expect(chatRequest.init.credentials).toBe('omit');
+
+    await harness.call('capabilities', 'setSetting', ['writer', 'channel', 'opencode-go-chat']);
+    const opencode = await request('ai.complete', { messages: [{ role: 'user', content: 'hi' }] });
+    expect(opencode).toMatchObject({ ok: true, value: { text: 'chat-answer', channel: 'opencode-go-chat' } });
+    const opencodeRequest = requests.find(
+      (item) => item.url === 'https://opencode.ai/zen/go/v1/chat/completions',
+    )!;
+    expect((opencodeRequest.init.headers as Record<string, string>)['x-opencode-session']).toBeTruthy();
+    expect((opencodeRequest.init.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${keyOpenai}`,
+    );
+
+    await harness.call('capabilities', 'setSetting', ['writer', 'channel', 'builtin:bigmodel']);
+    const anthropic = await request('ai.complete', {
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'question' },
+      ],
+    });
+    expect(anthropic).toEqual({
+      ok: true,
+      value: { text: 'anthropic-answer', model: 'GLM-5.3', channel: 'builtin:bigmodel' },
+    });
+    const anthropicRequest = requests.find(
+      (item) => item.url === 'https://open.bigmodel.cn/api/anthropic/messages',
+    )!;
+    expect(anthropicRequest.init.headers).toMatchObject({
+      'x-api-key': keyBigmodel,
+      'anthropic-version': '2023-06-01',
+    });
+    const anthropicBody = JSON.parse(String(anthropicRequest.init.body)) as Record<string, unknown>;
+    expect(anthropicBody).toMatchObject({
+      model: 'GLM-5.3',
+      system: 'sys',
+      messages: [{ role: 'user', content: 'question' }],
+    });
+
+    // Embedded mode: assets.url returns data URLs, assets.source returns package JS text.
+    const assetUrl = await request('assets.url', { path: 'asset.txt' });
+    expect(assetUrl).toEqual({
+      ok: true,
+      value: `data:text/plain;base64,${Buffer.from('hello').toString('base64')}`,
+    });
+    const source = await request('assets.source', { path: 'start.js' });
+    expect(source).toEqual({ ok: true, value: { path: 'start.js', source: 'window.__writer = true;' } });
+    await expect(request('assets.url', { path: '../escape' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid-params' },
+    });
+
+    // Theme: get, preference changes emulated media on every guest and push a theme event.
+    await expect(request('theme.get', {})).resolves.toEqual({ ok: true, value: 'light' });
+    expect(guest.debugger.commands).toContainEqual({
+      method: 'Emulation.setEmulatedMedia',
+      params: { features: [{ name: 'prefers-color-scheme', value: '' }] },
+    });
+    await harness.call('ui', 'setThemePreference', ['dark']);
+    expect(guest.debugger.commands).toContainEqual({
+      method: 'Emulation.setEmulatedMedia',
+      params: { features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
+    });
+    await expect(request('theme.get', {})).resolves.toEqual({ ok: true, value: 'dark' });
+    expect(
+      guest.sent.some(
+        (item) =>
+          item.channel === ENV_BROWSER_IPC.capEvent &&
+          (item.payload as { event?: string }).event === 'theme' &&
+          (item.payload as { payload?: { theme?: string } }).payload?.theme === 'dark',
+      ),
+    ).toBe(true);
+    expect(guest.debugger.attachCalls).toBe(1);
+
+    // Permissions still gate the new channels: a capability without `net` is refused.
+    writeCapability(
+      envRoot,
+      'plain',
+      '1.0.0',
+      { page: [{ matches: ['https://example.com/*'], runAt: 'document-start', js: 'page.js' }] },
+      { 'page.js': 'void 0;' },
+    );
+    activateCapability(envRoot, 'plain', '1.0.0');
+    const plainToken =
+      capabilityTokensByManifest(
+        harness.bootstrap({ url: 'https://example.com/page', top: true }, 641).scripts,
+      ).get('plain') ?? '';
+    const denied = await Promise.resolve(
+      harness.capRequest(
+        {
+          token: plainToken,
+          capabilityId: 'plain',
+          manifestId: 'plain',
+          entryId: 'page-0',
+          channel: 'net.request',
+          payload: { url: 'https://api.example.com/echo' },
+        },
+        641,
+      ),
+    );
+    expect(denied).toMatchObject({ ok: false, error: { code: 'not-permitted' } });
   });
 
   it('lists Firefox profiles from an injected home without leaking internal fields', async () => {

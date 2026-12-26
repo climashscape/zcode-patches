@@ -673,17 +673,30 @@ describe('capability runtime', () => {
       sendMessage(message: unknown, options?: unknown): Promise<unknown> | undefined;
     }
     const calls: HostRequest[] = [];
+    const subscriptions: Array<{ token: unknown; event: string; listener: (payload: unknown) => void }> = [];
     const sandbox: Record<string, unknown> = {
       window: {},
-      __envBrowserHost: {
+      __envCapHost: {
         request(request: HostRequest): unknown {
           calls.push(request);
           if (request.channel === 'storage.get') return { theme: 'dark' };
+          if (request.channel === 'assets.source') {
+            return { path: 'pages/x.js', source: 'globalThis.__loadedCap = cap.id;' };
+          }
           return true;
+        },
+        subscribe(token: unknown, event: string, listener: (payload: unknown) => void): () => void {
+          const entry = { token, event, listener };
+          subscriptions.push(entry);
+          return () => {
+            const index = subscriptions.indexOf(entry);
+            if (index >= 0) subscriptions.splice(index, 1);
+          };
         },
       },
     };
     const context = vm.createContext(sandbox);
+    new vm.Script(injection.javascript).runInContext(context);
     new vm.Script(injection.javascript).runInContext(context);
     const win = sandbox.window as {
       __envCapability?: unknown;
@@ -721,11 +734,106 @@ describe('capability runtime', () => {
       channel: 'sendMessage',
       payload: { message: { ping: 1 }, options: { timeout: 10 } },
     });
+    expect(injection.javascript).toContain('globalThis.__envCapHost');
+    expect(injection.javascript).not.toContain('__envBrowserHost');
+
+    // Anchors, settings, secrets, net, AI, theme and UI channels all go through the same request path.
+    const extended = cap as unknown as Record<
+      string,
+      {
+        (arg: unknown, callback?: unknown): Promise<unknown> | undefined;
+      }
+    >;
+    await expect(
+      (extended.settings as unknown as { get(key: string): Promise<unknown> }).get('mode'),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({ channel: 'settings.get', payload: { key: 'mode' } });
+    await expect(
+      (extended.secrets as unknown as { isSet(key: string): Promise<unknown> }).isSet('apiKey'),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({ channel: 'secrets.isSet', payload: { key: 'apiKey' } });
+    await expect((extended.theme as unknown as { get(): Promise<unknown> }).get()).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({ channel: 'theme.get', payload: {} });
+    await expect(
+      (
+        extended.net as unknown as {
+          request(options: Record<string, unknown>): Promise<unknown>;
+        }
+      ).request({ url: 'https://api.example.com/x' }),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      channel: 'net.request',
+      payload: { url: 'https://api.example.com/x' },
+    });
+    await expect(
+      (
+        extended.ai as unknown as {
+          complete(options: Record<string, unknown>): Promise<unknown>;
+        }
+      ).complete({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({ channel: 'ai.complete' });
+    await expect(
+      (
+        extended.ui as unknown as {
+          setState(state: Record<string, unknown>): Promise<unknown>;
+        }
+      ).setState({ buttonId: 'toggle', state: { active: true } }),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      channel: 'ui.setState',
+      payload: { buttonId: 'toggle', state: { active: true } },
+    });
+    await expect(
+      (
+        extended.assets as unknown as {
+          url(path: string): Promise<unknown>;
+        }
+      ).url('pages/x.js'),
+    ).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({ channel: 'assets.url', payload: { path: 'pages/x.js' } });
+    await (extended.assets as unknown as { load(path: string): Promise<unknown> }).load('pages/x.js');
+    expect(calls.at(-1)).toMatchObject({ channel: 'assets.source', payload: { path: 'pages/x.js' } });
+    expect(sandbox.__loadedCap).toBe('match-example');
+
+    // Event push: subscriptions are scoped to the grant token and the event name.
+    const received: unknown[] = [];
+    const unsubscribe = (
+      cap as unknown as {
+        storage: { onChanged(callback: (payload: unknown) => void): () => void };
+      }
+    ).storage.onChanged((payload) => received.push(payload));
+    expect(subscriptions).toHaveLength(1);
+    expect(subscriptions[0]).toMatchObject({ token: 'grant-token', event: 'storage' });
+    subscriptions[0]!.listener({ key: 'a', oldValue: null, newValue: 1 });
+    expect(received).toEqual([{ key: 'a', oldValue: null, newValue: 1 }]);
+    unsubscribe();
+    expect(subscriptions).toHaveLength(0);
+    expect(sandbox.__runCount).toBeUndefined();
+
+    // The idempotence guard sets a per-world marker and returns before the body on a second run.
+    const guardCheck = injection.javascript.indexOf(
+      'if (__markers["env-browser:demo-ext:match-example"]) return;',
+    );
+    const guardSet = injection.javascript.indexOf('__markers["env-browser:demo-ext:match-example"] = true;');
+    expect(guardCheck).toBeGreaterThan(0);
+    expect(guardSet).toBeGreaterThan(guardCheck);
+    expect(injection.javascript).toContain(
+      'globalThis.__zcodeCapabilityMarkers = globalThis.__zcodeCapabilityMarkers || {}',
+    );
+
+    const based = buildPageInjection(manifest, entry, source, '', {
+      token: 'grant-token',
+      assetBase: 'zcode-cap://cap/demo-ext/1.0.0/',
+    });
+    expect(based.javascript).toContain('"assetBase":"zcode-cap://cap/demo-ext/1.0.0/"');
+    expect(based.javascript).toContain('"host":"__envCapHost"');
 
     const main = buildPageInjection(manifest, manifest.entries[1]!, 'var mainValue = 1;');
     expect(main).toMatchObject({ world: 'main', mainWorld: true, runAt: 'document_end' });
     expect(main.javascript).toContain('world=main');
     expect(main.javascript).toContain('"world":"main"');
+    expect(main.javascript).toContain('globalThis.__envBrowserHost');
     expect(() => new vm.Script(main.javascript)).not.toThrow();
 
     const noHostSandbox: Record<string, unknown> = { window: {} };

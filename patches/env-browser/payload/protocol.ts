@@ -2,6 +2,16 @@
 
 export const ENV_BROWSER_UNIT = 'env-browser';
 
+/**
+ * Isolated world for capability page scripts. Fixed id, never 0 (main world)
+ * or 999 (preload world); every frame and document reuses the same id.
+ */
+export const CAPABILITY_WORLD_ID = 4242;
+
+/** Scheme that serves capability package assets in the standalone runtime. */
+export const CAPABILITY_SCHEME = 'zcode-cap';
+export const CAPABILITY_SCHEME_HOST = 'cap';
+
 export const ENV_BROWSER_IPC = {
   call: 'zp:env-browser:call',
   tabsChanged: 'zp:env-browser:tabs-changed',
@@ -12,6 +22,14 @@ export const ENV_BROWSER_IPC = {
   autofill: 'zp:env-browser:autofill',
   autofillSave: 'zp:env-browser:autofill-save',
   themeChanged: 'zp:env-browser:theme-changed',
+  /** Main → window: a right-click on a guest page, rendered by the window as the page menu. */
+  pageContextMenu: 'zp:env-browser:page-context-menu',
+  /** Main → window: a capability changed one of its toolbar buttons through `cap.ui.setState`. */
+  capabilityUi: 'zp:env-browser:capability-ui',
+  /** Main → window: a capability asked for a toast through `cap.notify`. */
+  capabilityNotify: 'zp:env-browser:capability-notify',
+  /** Main → guest preload: an event for one capability grant (theme, storage). */
+  capEvent: 'zp:env-browser:cap-event',
 } as const;
 
 /** Arg passed to the ZCode executable to open a workspace/session from the browser. */
@@ -72,6 +90,43 @@ export interface EnvBrowserCapabilitySuccess {
 
 export type EnvBrowserCapabilityResponse = EnvBrowserCapabilitySuccess | EnvBrowserCapabilityFailure;
 
+export type PageMenuContextType = 'page' | 'link' | 'image' | 'video' | 'audio' | 'selection' | 'frame';
+
+/** Plain description of a guest right-click; the window renders it as the page menu. */
+export interface EnvBrowserPageContextMenu {
+  tabId: string;
+  webContentsId: number;
+  x: number;
+  y: number;
+  contextType: PageMenuContextType;
+  pageUrl: string;
+  frameUrl: string;
+  linkUrl: string;
+  linkText: string;
+  srcUrl: string;
+  mediaType: string;
+  selectionText: string;
+  isEditable: boolean;
+}
+
+/** Capability context-menu entries and toolbar buttons live in the capability view. */
+export interface EnvBrowserCapabilityNotification {
+  capabilityId: string;
+  message: string;
+  kind?: 'info' | 'error';
+}
+
+/** Edit commands the window can run in a guest from the page menu. */
+export const PAGE_EDIT_COMMANDS = ['cut', 'copy', 'paste', 'selectAll'] as const;
+export type PageEditCommand = (typeof PAGE_EDIT_COMMANDS)[number];
+
+/** Third argument of `capabilities.execute`; tells the action which UI slot started it. */
+export interface EnvBrowserActionTrigger {
+  source: 'menu' | 'toolbar' | 'context-menu';
+  id?: string;
+  context?: Record<string, unknown>;
+}
+
 /** Shape exposed on `window.zcodeEnvBrowser` by the window preload payload. */
 export interface EnvBrowserBridge {
   tabs: {
@@ -86,6 +141,8 @@ export interface EnvBrowserBridge {
     stop(id: string): Promise<unknown>;
     updateState(id: string, patch: unknown): Promise<unknown>;
     attachGuest(id: string, webContentsId: number): Promise<unknown>;
+    /** Run an edit command (cut/copy/paste/selectAll) inside the guest page. */
+    pageCommand(id: string, command: PageEditCommand): Promise<unknown>;
     onChanged(listener: (payload: unknown) => void): () => void;
   };
   bookmarks: {
@@ -134,11 +191,19 @@ export interface EnvBrowserBridge {
     rollback(id: string): Promise<unknown>;
     remove(id: string): Promise<unknown>;
     readSource(id: string): Promise<unknown>;
-    execute(capabilityId: string, actionId: string): Promise<unknown>;
+    execute(capabilityId: string, actionId: string, trigger?: EnvBrowserActionTrigger): Promise<unknown>;
+    setSetting(id: string, key: string, value: unknown): Promise<unknown>;
+    setSecret(id: string, key: string, value: string): Promise<unknown>;
+    clearSecret(id: string, key: string): Promise<unknown>;
+    aiChannels(): Promise<unknown>;
   };
   ui: {
     getTheme(): Promise<unknown>;
+    setThemePreference(mode: 'light' | 'dark' | 'system'): Promise<unknown>;
     onThemeChanged(listener: (theme: unknown) => void): () => void;
+    onPageContextMenu(listener: (menu: EnvBrowserPageContextMenu) => void): () => void;
+    onCapabilityUi(listener: (event: unknown) => void): () => void;
+    onCapabilityNotify(listener: (notification: EnvBrowserCapabilityNotification) => void): () => void;
     favicon(url: string): Promise<unknown>;
     openExternal(url: string): Promise<unknown>;
   };

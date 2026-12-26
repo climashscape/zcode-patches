@@ -1,18 +1,26 @@
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
-import { ENV_BROWSER_IPC } from './protocol.js';
+import { CAPABILITY_WORLD_ID, ENV_BROWSER_IPC } from './protocol.js';
 
 export interface GuestPreloadWebFrameLike {
   executeJavaScript?(code: string): unknown;
+  executeJavaScriptInIsolatedWorld?(
+    worldId: number,
+    scripts: Array<{ code: string }>,
+    userGesture?: boolean,
+  ): unknown;
+  setIsolatedWorldInfo?(worldId: number, info: { name?: string }): unknown;
 }
 
 export interface GuestPreloadElectronLike {
   contextBridge: {
     exposeInMainWorld(key: string, api: unknown): void;
+    exposeInIsolatedWorld?(worldId: number, key: string, api: unknown): void;
     executeInMainWorld?(details: { func: (...args: unknown[]) => unknown; args?: unknown[] }): unknown;
   };
   ipcRenderer: {
     invoke(channel: string, ...args: unknown[]): Promise<unknown>;
     sendSync?(channel: string, ...args: unknown[]): unknown;
+    on?(channel: string, listener: (...args: unknown[]) => void): unknown;
   };
   webFrame?: GuestPreloadWebFrameLike;
 }
@@ -22,16 +30,28 @@ export interface GuestPreloadHost {
   webFrame?: GuestPreloadWebFrameLike;
 }
 
-function extractBootstrapScripts(response: unknown): string[] {
-  let list: unknown = [];
-  if (Array.isArray(response)) {
-    list = response;
-  } else if (response && typeof response === 'object') {
-    const scripts = (response as { scripts?: unknown }).scripts;
-    if (Array.isArray(scripts)) list = scripts;
+function extractScriptList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+/** Bootstrap scripts split by target world: isolated (default) and page main world. */
+function extractBootstrapScripts(response: unknown): { scripts: string[]; mainScripts: string[] } {
+  if (Array.isArray(response)) return { scripts: extractScriptList(response), mainScripts: [] };
+  if (response && typeof response === 'object') {
+    const record = response as { scripts?: unknown; mainScripts?: unknown };
+    return { scripts: extractScriptList(record.scripts), mainScripts: extractScriptList(record.mainScripts) };
   }
-  if (!Array.isArray(list)) return [];
-  return list.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  return { scripts: [], mainScripts: [] };
+}
+
+function isTopFrame(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window) return true;
+    return window.top === window;
+  } catch {
+    return true;
+  }
 }
 
 /** Read the current page URL without assuming a DOM global exists in tests. */
@@ -655,9 +675,67 @@ function installPasswordAutofill(ipcRenderer: GuestPreloadElectronLike['ipcRende
  */
 export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unknown): void {
   const { contextBridge, ipcRenderer } = host.electron;
-  contextBridge.exposeInMainWorld('__envBrowserHost', {
+  const eventListeners = new Set<{
+    token: string;
+    event: string;
+    listener: (payload: unknown) => void;
+  }>();
+  const hostBridge = {
     request: (payload: unknown): Promise<unknown> => ipcRenderer.invoke(ENV_BROWSER_IPC.capRequest, payload),
-  });
+    subscribe: (token: unknown, event: unknown, listener: unknown): (() => void) => {
+      if (
+        typeof token !== 'string' ||
+        !token ||
+        typeof event !== 'string' ||
+        !event ||
+        typeof listener !== 'function'
+      ) {
+        return () => {};
+      }
+      const entry = { token, event, listener: listener as (payload: unknown) => void };
+      eventListeners.add(entry);
+      return () => {
+        eventListeners.delete(entry);
+      };
+    },
+  };
+  if (typeof ipcRenderer.on === 'function') {
+    try {
+      ipcRenderer.on(ENV_BROWSER_IPC.capEvent, (_event: unknown, rawMessage: unknown) => {
+        const record =
+          rawMessage && typeof rawMessage === 'object'
+            ? (rawMessage as { token?: unknown; event?: unknown; payload?: unknown })
+            : null;
+        if (!record || typeof record.token !== 'string' || typeof record.event !== 'string') return;
+        for (const entry of [...eventListeners]) {
+          if (entry.token !== record.token || entry.event !== record.event) continue;
+          try {
+            entry.listener(record.payload);
+          } catch {
+            // One listener failing must not block the others.
+          }
+        }
+      });
+    } catch {
+      // Event push is optional; request/response still works.
+    }
+  }
+  contextBridge.exposeInMainWorld('__envBrowserHost', hostBridge);
+  const webFrame = host.electron.webFrame ?? host.webFrame;
+  if (webFrame && typeof contextBridge.exposeInIsolatedWorld === 'function') {
+    try {
+      if (typeof webFrame.setIsolatedWorldInfo === 'function') {
+        webFrame.setIsolatedWorldInfo(CAPABILITY_WORLD_ID, { name: 'zcode-capability' });
+      }
+    } catch {
+      // The world name is cosmetic; execution still works without it.
+    }
+    try {
+      contextBridge.exposeInIsolatedWorld(CAPABILITY_WORLD_ID, '__envCapHost', hostBridge);
+    } catch {
+      // Without the isolated bridge, isolated scripts fail closed with ENV_BRIDGE_UNAVAILABLE.
+    }
+  }
   installPasswordAutofill(ipcRenderer);
 
   const executeInMainWorld = (code: string): void => {
@@ -679,9 +757,9 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
       // Fall through to webFrame when executeInMainWorld is unavailable or throws.
     }
     try {
-      const webFrame = host.electron.webFrame ?? host.webFrame;
-      if (webFrame && typeof webFrame.executeJavaScript === 'function') {
-        const result = webFrame.executeJavaScript?.(code);
+      const frame = host.electron.webFrame ?? host.webFrame;
+      if (frame && typeof frame.executeJavaScript === 'function') {
+        const result = frame.executeJavaScript(code);
         if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
           void Promise.resolve(result).catch(() => {});
         }
@@ -689,6 +767,22 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
     } catch {
       // Preload bootstrap must never block page loading.
     }
+  };
+
+  /** Isolated page scripts run in CAPABILITY_WORLD_ID; hosts without it fall back to the page world. */
+  const executeInIsolatedWorld = (code: string): void => {
+    if (webFrame && typeof webFrame.executeJavaScriptInIsolatedWorld === 'function') {
+      try {
+        const result = webFrame.executeJavaScriptInIsolatedWorld(CAPABILITY_WORLD_ID, [{ code }]);
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(result).catch(() => {});
+        }
+        return;
+      } catch {
+        // Fall through to the page world below.
+      }
+    }
+    executeInMainWorld(code);
   };
 
   if (typeof ipcRenderer.sendSync !== 'function') return;
@@ -700,11 +794,13 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
     bootstrapDone = true;
     let response: unknown;
     try {
-      response = ipcRenderer.sendSync?.(ENV_BROWSER_BOOTSTRAP_CHANNEL, { url });
+      response = ipcRenderer.sendSync?.(ENV_BROWSER_BOOTSTRAP_CHANNEL, { url, top: isTopFrame() });
     } catch {
       return true;
     }
-    for (const code of extractBootstrapScripts(response)) executeInMainWorld(code);
+    const boot = extractBootstrapScripts(response);
+    for (const code of boot.scripts) executeInIsolatedWorld(code);
+    for (const code of boot.mainScripts) executeInMainWorld(code);
     return true;
   };
 

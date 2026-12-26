@@ -301,6 +301,17 @@ function jsonForJavaScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+export type CapabilityActionSource = 'menu' | 'toolbar' | 'context-menu';
+
+/** Which UI slot started an action; the action script reads it as `cap.action`. */
+export interface CapabilityActionTrigger {
+  source: CapabilityActionSource;
+  /** Toolbar button or context-menu id; `null` when started from the capability menu. */
+  id: string | null;
+  /** What a context-menu click hit (contextType, linkUrl, srcUrl, …). */
+  context: Readonly<Record<string, unknown>> | null;
+}
+
 interface RuntimeConfig {
   capabilityId: string;
   entryId: string;
@@ -311,15 +322,19 @@ interface RuntimeConfig {
   url: string | null;
   /** Host-issued grant kept in the injected closure; pages never see it. */
   token: string | null;
+  action: CapabilityActionTrigger | null;
+  /** Global the preload exposes the host bridge on: isolated world vs page world. */
+  host: '__envCapHost' | '__envBrowserHost';
+  /** Base URL of the capability package assets when the host serves them by scheme. */
+  assetBase: string | null;
 }
 
 function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
   return [
     `  var __config = Object.freeze(${jsonForJavaScript(config)});`,
-    "  var __scope = typeof window !== 'undefined' ? window : globalThis;",
+    `  var __host = typeof globalThis !== 'undefined' ? globalThis.${config.host} : undefined;`,
     '  var __request = function (channel, payload) {',
-    "    var host = (typeof globalThis !== 'undefined' ? globalThis.__envBrowserHost : undefined) || (__scope ? __scope.__envBrowserHost : undefined);",
-    "    if (!host || typeof host.request !== 'function') {",
+    "    if (!__host || typeof __host.request !== 'function') {",
     "      var error = new Error('env-browser host bridge unavailable');",
     "      error.code = 'ENV_BRIDGE_UNAVAILABLE';",
     '      return Promise.reject(error);',
@@ -336,7 +351,7 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '      return result;',
     '    };',
     '    try {',
-    '      return Promise.resolve(host.request({',
+    '      return Promise.resolve(__host.request({',
     '        token: __config.token,',
     '        capabilityId: __config.capabilityId,',
     '        manifestId: __config.manifestId,',
@@ -347,6 +362,20 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '    } catch (error) {',
     '      return Promise.reject(error);',
     '    }',
+    '  };',
+    '  var __subscribe = function (event, callback) {',
+    "    if (typeof callback !== 'function' || !__host || typeof __host.subscribe !== 'function') {",
+    '      return function () {};',
+    '    }',
+    '    var active = true;',
+    '    var off = __host.subscribe(__config.token, String(event), function (payload) {',
+    '      if (!active) return;',
+    '      try { callback(payload); } catch (error) {}',
+    '    });',
+    '    return function () {',
+    '      active = false;',
+    '      if (typeof off === "function") { try { off(); } catch (error) {} }',
+    '    };',
     '  };',
     '  var __settle = function (promise, callback) {',
     "    if (typeof callback !== 'function') return promise;",
@@ -360,6 +389,14 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '  var __payload = function (value) {',
     "    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};",
     '  };',
+    '  var __action =',
+    '    __config.action && typeof __config.action === "object"',
+    '      ? Object.freeze({',
+    '          source: __config.action.source,',
+    '          id: __config.action.id,',
+    '          context: __config.action.context ? Object.freeze(Object.assign({}, __config.action.context)) : null',
+    '        })',
+    '      : null;',
     '  var cap = Object.freeze({',
     '    id: __config.capabilityId,',
     '    entryId: __config.entryId,',
@@ -368,6 +405,7 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '    world: __config.world,',
     '    runAt: __config.runAt,',
     '    url: __config.url,',
+    '    action: __action,',
     '    storage: Object.freeze({',
     '      get: function (key, callback) {',
     "        return __settle(__request('storage.get', { key: key }), callback);",
@@ -383,6 +421,19 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '      },',
     '      clear: function (callback) {',
     "        return __settle(__request('storage.clear', {}), callback);",
+    '      },',
+    '      onChanged: function (callback) {',
+    "        return __subscribe('storage', callback);",
+    '      }',
+    '    }),',
+    '    settings: Object.freeze({',
+    '      get: function (key, callback) {',
+    "        return __settle(__request('settings.get', { key: key }), callback);",
+    '      }',
+    '    }),',
+    '    secrets: Object.freeze({',
+    '      isSet: function (key, callback) {',
+    "        return __settle(__request('secrets.isSet', { key: key }), callback);",
     '      }',
     '    }),',
     '    page: Object.freeze({',
@@ -400,6 +451,55 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     "        return __settle(__request('downloads.save', __payload(args.options)), args.callback);",
     '      }',
     '    }),',
+    '    net: Object.freeze({',
+    '      request: function (options, callback) {',
+    '        var args = __options(options, callback);',
+    "        return __settle(__request('net.request', __payload(args.options)), args.callback);",
+    '      }',
+    '    }),',
+    '    ai: Object.freeze({',
+    '      complete: function (options, callback) {',
+    '        var args = __options(options, callback);',
+    "        return __settle(__request('ai.complete', __payload(args.options)), args.callback);",
+    '      }',
+    '    }),',
+    '    assets: Object.freeze({',
+    '      base: __config.assetBase,',
+    '      url: function (path, callback) {',
+    '        var relative = String(path == null ? "" : path).replace(/^\\/+/, "");',
+    '        var promise =',
+    '          typeof __config.assetBase === "string" && __config.assetBase',
+    '            ? Promise.resolve(__config.assetBase + relative)',
+    "            : __request('assets.url', { path: relative });",
+    '        return __settle(promise, callback);',
+    '      },',
+    '      load: function (path, callback) {',
+    "        var promise = __request('assets.source', { path: String(path == null ? '' : path) }).then(function (result) {",
+    '          var source = result && typeof result.source === "string" ? result.source : "";',
+    '          var factory = (0, eval)("(function (cap) {" + source + "\\n})");',
+    '          return factory(cap);',
+    '        });',
+    '        return __settle(promise, callback);',
+    '      }',
+    '    }),',
+    '    theme: Object.freeze({',
+    '      get: function (callback) {',
+    "        return __settle(__request('theme.get', {}), callback);",
+    '      },',
+    '      onChange: function (callback) {',
+    "        return __subscribe('theme', callback);",
+    '      }',
+    '    }),',
+    '    events: Object.freeze({',
+    '      on: function (name, callback) {',
+    '        return __subscribe(name, callback);',
+    '      }',
+    '    }),',
+    '    ui: Object.freeze({',
+    '      setState: function (state, callback) {',
+    '        return __settle(__request("ui.setState", __payload(state)), callback);',
+    '      }',
+    '    }),',
     '    notify: function (message, options, callback) {',
     '      var args = __options(options, callback);',
     "      return __settle(__request('notify', { message: message, options: args.options }), args.callback);",
@@ -412,11 +512,19 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
   ];
 }
 
-function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): string {
+function buildCapabilityScript(config: RuntimeConfig, sourceCode: string, idempotenceKey = ''): string {
+  const guard = idempotenceKey
+    ? [
+        '  var __markers = (globalThis.__zcodeCapabilityMarkers = globalThis.__zcodeCapabilityMarkers || {});',
+        `  if (__markers[${jsonForJavaScript(idempotenceKey)}]) return;`,
+        `  __markers[${jsonForJavaScript(idempotenceKey)}] = true;`,
+      ]
+    : [];
   return [
     `/* env-browser capability=${config.marker} world=${config.world} runAt=${config.runAt} */`,
     '(function () {',
     "  'use strict';",
+    ...guard,
     ...buildCapabilityBridgeLines(config),
     '  (function (cap) {',
     sourceCode,
@@ -426,12 +534,17 @@ function buildCapabilityScript(config: RuntimeConfig, sourceCode: string): strin
   ].join('\n');
 }
 
-/** Build the injectable script for a capability action (runs in the active page with `cap`). */
+/**
+ * Build the injectable script for a capability action (runs in the active page with `cap`).
+ * `trigger` tells the action which slot started it; without one `cap.action` is null.
+ */
 export function buildCapabilityActionScript(
   manifest: { id?: string },
   action: { id: string },
   sourceCode: string,
   token: string | null = null,
+  trigger: CapabilityActionTrigger | null = null,
+  assetBase: string | null = null,
 ): string {
   if (typeof sourceCode !== 'string') {
     throw new CapabilityError('invalid-source', 'capability action source must be a string');
@@ -457,6 +570,9 @@ export function buildCapabilityActionScript(
     runAt: 'document_idle',
     url: null,
     token,
+    action: trigger ? { source: trigger.source, id: trigger.id, context: trigger.context } : null,
+    host: '__envBrowserHost',
+    assetBase,
   };
   return [
     `/* env-browser capability=${marker} action=${actionId} */`,
@@ -498,16 +614,17 @@ function buildStyleScript(config: RuntimeConfig, cssText: string): string {
 
 /**
  * Wrap capability source with capability/world markers and a closure-only
- * `cap` bridge. The generated bridge delegates to
- * `globalThis.__envBrowserHost.request(...)` with a host-issued per-injection
- * token; without a host it rejects with `ENV_BRIDGE_UNAVAILABLE`.
+ * `cap` bridge. Isolated scripts talk to `__envCapHost` (exposed into the
+ * isolated world by the preload), page-world scripts to `__envBrowserHost`;
+ * both bridges carry a host-issued per-injection token. Without a host the
+ * bridge rejects with `ENV_BRIDGE_UNAVAILABLE`.
  */
 export function buildPageInjection(
   manifest: CapabilityManifest,
   entry: CapabilityEntry,
   sourceCode: string,
   cssText = '',
-  options: { token?: string | null } = {},
+  options: { token?: string | null; assetBase?: string | null } = {},
 ): PageInjection {
   if (typeof sourceCode !== 'string') {
     throw new CapabilityError('invalid-source', 'capability sourceCode must be a string');
@@ -535,6 +652,9 @@ export function buildPageInjection(
     runAt,
     url: null,
     token: typeof options.token === 'string' && options.token ? options.token : null,
+    action: null,
+    host: world === 'main' ? '__envBrowserHost' : '__envCapHost',
+    assetBase: typeof options.assetBase === 'string' && options.assetBase ? options.assetBase : null,
   };
   return {
     capabilityId: entryId,
@@ -544,7 +664,11 @@ export function buildPageInjection(
     world,
     mainWorld: world === 'main',
     runAt,
-    javascript: buildCapabilityScript(config, sourceCode),
+    javascript: buildCapabilityScript(
+      config,
+      sourceCode,
+      manifest.version ? `${marker}@${manifest.version}` : marker,
+    ),
     css: cssText,
   };
 }
@@ -602,6 +726,9 @@ export function buildCdpInjection(
     runAt,
     url: targetUrl,
     token: null,
+    action: null,
+    host: '__envBrowserHost',
+    assetBase: null,
   };
   const normalized = normalizeCdpBundle(bundle);
   const worldName = world === 'isolated' ? `env-browser:${entryId}` : undefined;
@@ -611,7 +738,7 @@ export function buildCdpInjection(
     else scripts.push({ source, worldName });
   };
   if (normalized.cssText) append(buildStyleScript(config, normalized.cssText));
-  append(buildCapabilityScript(config, normalized.sourceCode));
+  append(buildCapabilityScript(config, normalized.sourceCode, marker));
   return scripts;
 }
 
