@@ -302,6 +302,7 @@ interface FakeElectronHarness {
   bootstrap(payload: unknown, senderId?: number): { scripts: string[] };
   appEvent(): { sender: Record<string, unknown>; senderFrame: unknown };
   appInvoke(channel: string): unknown;
+  setNativeTheme(dark: boolean): void;
 }
 
 function createFakeElectron(): FakeElectronHarness {
@@ -311,6 +312,7 @@ function createFakeElectron(): FakeElectronHarness {
   const webContentsById = new Map<number, FakeWebContents>();
   const openedExternal: string[] = [];
   const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const nativeThemeListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
   const cookieJar = new Map<string, Record<string, unknown>>();
   const cookiePartition = { value: '' };
@@ -448,7 +450,14 @@ function createFakeElectron(): FakeElectronHarness {
         return Promise.resolve();
       },
     },
-    nativeTheme: { shouldUseDarkColors: false },
+    nativeTheme: {
+      shouldUseDarkColors: false,
+      on(event: string, listener: (...args: unknown[]) => void) {
+        const list = nativeThemeListeners.get(event) ?? [];
+        list.push(listener);
+        nativeThemeListeners.set(event, list);
+      },
+    },
     safeStorage: {
       isEncryptionAvailable: () => true,
       encryptString: (text: string) => Buffer.from(`safe:${text}`, 'utf8'),
@@ -530,6 +539,11 @@ function createFakeElectron(): FakeElectronHarness {
     return handler(event);
   };
 
+  const setNativeTheme = (dark: boolean): void => {
+    (electron.nativeTheme as { shouldUseDarkColors: boolean }).shouldUseDarkColors = dark;
+    for (const listener of [...(nativeThemeListeners.get('updated') ?? [])]) listener();
+  };
+
   return {
     electron,
     handlers,
@@ -548,6 +562,7 @@ function createFakeElectron(): FakeElectronHarness {
     bootstrap,
     appEvent,
     appInvoke,
+    setNativeTheme,
   };
 }
 
@@ -1622,6 +1637,7 @@ describe('env-browser preload payloads', () => {
     expect(typeof bridge.tabs.attachGuest).toBe('function');
     expect(typeof bridge.tabs.onChanged).toBe('function');
     expect(typeof bridge.ui.openExternal).toBe('function');
+    expect(typeof bridge.ui.onThemeChanged).toBe('function');
 
     await bridge.tabs.list();
     expect(invokes.at(-1)).toEqual({
@@ -1647,6 +1663,15 @@ describe('env-browser preload payloads', () => {
     expect(received).toEqual([{ tabs: [], activeTabId: null }]);
     unsubscribe();
     expect(listeners.get(ENV_BROWSER_IPC.tabsChanged)).toHaveLength(0);
+
+    const themes: unknown[] = [];
+    const offTheme = bridge.ui.onThemeChanged((theme) => themes.push(theme));
+    const themeHandlers = listeners.get(ENV_BROWSER_IPC.themeChanged) ?? [];
+    expect(themeHandlers).toHaveLength(1);
+    themeHandlers[0]!({}, { theme: 'dark' });
+    expect(themes).toEqual(['dark']);
+    offTheme();
+    expect(listeners.get(ENV_BROWSER_IPC.themeChanged)).toHaveLength(0);
 
     const app = exposed.get('zcodeEnvBrowserApp') as EnvBrowserAppBridge & {
       reportSidePane(payload: unknown): void;
@@ -2291,6 +2316,20 @@ describe('env-browser main payload lifecycle', () => {
     expect(second.harness.appInvoke(ENV_BROWSER_IPC.open)).toBe(true);
     expect(second.harness.windows).toHaveLength(1);
     expect(second.harness.appInvoke(ENV_BROWSER_IPC.status)).toMatchObject({ open: true });
+  });
+
+  it('pushes nativeTheme changes to the browser window', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    expect(await Promise.resolve(harness.call('ui', 'getTheme'))).toBe('light');
+    const win = harness.windows[0]!;
+    const before = win.webContents.sent.length;
+    harness.setNativeTheme(true);
+    expect(win.webContents.sent.slice(before)).toContainEqual({
+      channel: ENV_BROWSER_IPC.themeChanged,
+      payload: { theme: 'dark' },
+    });
+    expect(await Promise.resolve(harness.call('ui', 'getTheme'))).toBe('dark');
   });
 
   it('opens guest popup requests as tabs and allows internal zcode tabs', async () => {

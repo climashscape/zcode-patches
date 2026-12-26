@@ -11,6 +11,7 @@ export const ENV_BROWSER_IPC = {
   openSessionRequest: 'zp:env-browser:open-session',
   autofill: 'zp:env-browser:autofill',
   autofillSave: 'zp:env-browser:autofill-save',
+  themeChanged: 'zp:env-browser:theme-changed',
 } as const;
 
 /** Arg passed to the ZCode executable to open a workspace/session from the browser. */
@@ -137,6 +138,7 @@ export interface EnvBrowserBridge {
   };
   ui: {
     getTheme(): Promise<unknown>;
+    onThemeChanged(listener: (theme: unknown) => void): () => void;
     openExternal(url: string): Promise<unknown>;
   };
 }

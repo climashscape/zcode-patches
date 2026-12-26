@@ -124,6 +124,7 @@ interface MockBridge {
   };
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
+    onThemeChanged(listener: (theme: 'light' | 'dark') => void): () => void;
   };
   app: {
     openSessionHere(options?: { url?: string }): Promise<{
@@ -228,6 +229,10 @@ function createMockBridge(options: MockOptions = {}) {
     return node.children.some((child) => removeNode(child, id));
   };
 
+  const themeListeners = new Set<(theme: 'light' | 'dark') => void>();
+  const emitTheme = (theme: 'light' | 'dark'): void => {
+    for (const listener of [...themeListeners]) listener(theme);
+  };
   let cookieTotal = 0;
   let cookieSites: Array<{ domain: string; count: number }> = [];
   let cookieBackups: Array<{ path: string; count: number }> = [];
@@ -598,6 +603,10 @@ function createMockBridge(options: MockOptions = {}) {
         record('ui', 'getTheme');
         return Promise.resolve(options.theme ?? 'light');
       },
+      onThemeChanged: (listener) => {
+        themeListeners.add(listener);
+        return () => themeListeners.delete(listener);
+      },
     },
     app: {
       openSessionHere: (input) => {
@@ -606,7 +615,7 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
   };
-  return { bridge, state };
+  return { bridge, state, emitTheme };
 }
 
 const uiDir = join(process.cwd(), 'patches/env-browser/ui');
@@ -828,6 +837,49 @@ describe('独立浏览器界面', () => {
     expect(q('.session-chip-more').textContent).toBe('+1');
     expect(qa('.session-item')).toHaveLength(4);
     expect(qa('#user-tabs .tab').map((node) => node.getAttribute('data-tab-id'))).toEqual(['u1']);
+  });
+
+  it('跟随主进程主题变化并可在菜单切换主题模式', async () => {
+    const { bridge, emitTheme } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      theme: 'light',
+    });
+    startBrowser(bridge);
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(q('#theme-toggle-label').textContent).toBe('主题：跟随系统');
+
+    emitTheme('dark');
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+
+    click(q('#menu-btn'));
+    click(q('#theme-toggle'));
+    await settle();
+    expect(q<HTMLElement>('#menu-popover').hidden).toBe(true);
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(q('#theme-toggle-label').textContent).toBe('主题：浅色');
+
+    emitTheme('dark');
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    click(q('#menu-btn'));
+    click(q('#theme-toggle'));
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(q('#theme-toggle-label').textContent).toBe('主题：深色');
+
+    click(q('#menu-btn'));
+    click(q('#theme-toggle'));
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(q('#theme-toggle-label').textContent).toBe('主题：跟随系统');
+
+    emitTheme('light');
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('light');
   });
 
   it('新建标签、地址校验、回车导航与基础快捷键', async () => {
@@ -1937,7 +1989,7 @@ describe('独立浏览器界面', () => {
     expect(q('#menu-capability-actions').classList.contains('menu-grid')).toBe(true);
     expect(q<HTMLElement>('#menu-capability-gap').hidden).toBe(false);
     expect(q('#menu-builtin-actions').classList.contains('menu-grid')).toBe(true);
-    expect(q('#menu-builtin-actions').children).toHaveLength(5);
+    expect(q('#menu-builtin-actions').children).toHaveLength(6);
     expect(Array.from(q('#menu-popover').children).map((node) => node.id)).toEqual([
       'menu-capability-section',
       'menu-capability-gap',

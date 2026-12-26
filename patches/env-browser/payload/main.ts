@@ -274,7 +274,10 @@ interface ElectronLike {
   Menu?: { setApplicationMenu?(menu: unknown): unknown };
   dialog?: ElectronDialogLike;
   shell?: { openExternal?(url: string): unknown };
-  nativeTheme?: { shouldUseDarkColors?: boolean };
+  nativeTheme?: {
+    shouldUseDarkColors?: boolean;
+    on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  };
   safeStorage?: {
     isEncryptionAvailable?(): boolean;
     encryptString?(plainText: string): Uint8Array;
@@ -1017,6 +1020,30 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function revokeCapabilityGrantsForGuest(guestId: number): void {
     for (const [token, grant] of capabilityGrants) {
       if (grant.guestId === guestId) capabilityGrants.delete(token);
+    }
+  }
+
+  function currentThemeName(): 'light' | 'dark' {
+    return electron?.nativeTheme?.shouldUseDarkColors === true ? 'dark' : 'light';
+  }
+
+  let themeWatcherInstalled = false;
+  function installThemeWatcher(): void {
+    if (themeWatcherInstalled) return;
+    const nativeTheme = electron?.nativeTheme;
+    if (!nativeTheme || typeof nativeTheme.on !== 'function') return;
+    themeWatcherInstalled = true;
+    try {
+      nativeTheme.on('updated', () => {
+        if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+        try {
+          win.webContents?.send?.(ENV_BROWSER_IPC.themeChanged, { theme: currentThemeName() });
+        } catch {
+          // Window teardown races are harmless for a theme notification.
+        }
+      });
+    } catch {
+      themeWatcherInstalled = false;
     }
   }
 
@@ -4735,7 +4762,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function uiCall(method: string, args: unknown[]): unknown {
     switch (method) {
       case 'getTheme':
-        return electron?.nativeTheme?.shouldUseDarkColors === true ? 'dark' : 'light';
+        return currentThemeName();
       case 'openExternal': {
         const url = nonEmptyString(args[0], 'external url').trim();
         let parsed: URL;
@@ -5643,6 +5670,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     () => {
       appReady = true;
       installRequestDiagnostics();
+      installThemeWatcher();
       connectRuntime();
       enabled = flag(ENV_BROWSER_UNIT, false);
       tryAutoUnlockVault();
@@ -5664,6 +5692,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     (error: unknown) => {
       logBrowser(`app readiness failed: ${errorMessage(error)}`);
       appReady = true;
+      installThemeWatcher();
       connectRuntime();
       tryAutoUnlockVault();
       if (enabled) startAllBackgrounds();

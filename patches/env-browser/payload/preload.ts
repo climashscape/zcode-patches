@@ -148,6 +148,27 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
     },
     ui: {
       getTheme: (): Promise<unknown> => call('ui', 'getTheme'),
+      onThemeChanged: (callback: (theme: unknown) => void): (() => void) => {
+        if (typeof callback !== 'function' || typeof ipcRenderer.on !== 'function') return () => {};
+        const handler = (...args: unknown[]): void => {
+          const payload = args.length >= 2 ? args[1] : args[0];
+          const value =
+            payload && typeof payload === 'object' ? (payload as { theme?: unknown }).theme : payload;
+          if (value === 'light' || value === 'dark') callback(value);
+        };
+        try {
+          ipcRenderer.on(ENV_BROWSER_IPC.themeChanged, handler);
+        } catch {
+          return () => {};
+        }
+        return () => {
+          if (typeof ipcRenderer.removeListener === 'function') {
+            ipcRenderer.removeListener(ENV_BROWSER_IPC.themeChanged, handler);
+          } else if (typeof ipcRenderer.off === 'function') {
+            ipcRenderer.off(ENV_BROWSER_IPC.themeChanged, handler);
+          }
+        };
+      },
       openExternal: (url: string): Promise<unknown> => call('ui', 'openExternal', url),
     },
     app: {

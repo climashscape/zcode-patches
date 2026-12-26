@@ -40,6 +40,7 @@
 - Bookmarks inside the collapsed more-bookmarks popover can be dragged to reorder or move onto bookmarks-bar targets, including into folders; clicking a folder in that popover now opens and lists its bookmarks instead of closing the popover.
 - The browser menu popover is split into a top capability-actions group and a bottom built-in settings group, separated by a divider; each group uses a two-column grid whose odd last item spans the full row.
 - Bookmark favicons load the site's `/favicon.ico` and fall back to the generic bookmark glyph; no third-party icon service is queried.
+- The `env-browser` window follows live Electron `nativeTheme` updates, offers a three-state theme switch (follow system / light / dark) in the page menu, and uses the ZCode light and dark color palette for its chrome.
 
 ## [0.3.0] - 2026-12-22
 

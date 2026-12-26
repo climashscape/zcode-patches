@@ -90,7 +90,9 @@
     addressDirty: false,
     addressTabId: undefined,
     theme: 'light',
-    themeOverride: false,
+    themeMode: 'system',
+    systemTheme: 'light',
+    themeUnsubscribe: null,
     timers: new Set(),
     toastTimer: null,
     searchTimers: { history: null, passwords: null },
@@ -143,6 +145,8 @@
     els.menuCapabilitySection = document.getElementById('menu-capability-section');
     els.menuCapabilityActions = document.getElementById('menu-capability-actions');
     els.menuCapabilityGap = document.getElementById('menu-capability-gap');
+    els.themeToggle = document.getElementById('theme-toggle');
+    els.themeToggleLabel = document.getElementById('theme-toggle-label');
     els.bookmarkPopover = document.getElementById('bookmark-popover');
     els.toast = document.getElementById('toast');
     els.modalRoot = document.getElementById('modal-root');
@@ -652,35 +656,100 @@
   // 主题
   // ---------------------------------------------------------------------------
 
+  const THEME_MODE_KEY = 'zcode-browser:theme-mode';
+  const THEME_MODE_ORDER = ['system', 'light', 'dark'];
+
+  function normalizeTheme(theme) {
+    return theme === 'dark' ? 'dark' : 'light';
+  }
+
+  function normalizeThemeMode(mode) {
+    return mode === 'light' || mode === 'dark' ? mode : 'system';
+  }
+
+  function readStoredThemeMode() {
+    try {
+      return normalizeThemeMode(window.localStorage.getItem(THEME_MODE_KEY));
+    } catch {
+      return 'system';
+    }
+  }
+
+  function storeThemeMode(mode) {
+    try {
+      if (mode === 'system') window.localStorage.removeItem(THEME_MODE_KEY);
+      else window.localStorage.setItem(THEME_MODE_KEY, mode);
+    } catch {
+      // Storage is optional; the mode still applies for this window session.
+    }
+  }
+
+  function themeModeLabel(mode) {
+    if (mode === 'light') return '主题：浅色';
+    if (mode === 'dark') return '主题：深色';
+    return '主题：跟随系统';
+  }
+
+  function updateThemeToggle() {
+    const label = themeModeLabel(state.themeMode);
+    if (els.themeToggleLabel) els.themeToggleLabel.textContent = label;
+    if (els.themeToggle) els.themeToggle.setAttribute('aria-label', `${label}，点击切换`);
+  }
+
   function applyTheme(theme) {
-    const normalized = theme === 'dark' ? 'dark' : 'light';
+    const normalized = normalizeTheme(theme);
     state.theme = normalized;
     document.documentElement.dataset.theme = normalized;
   }
 
+  function applyThemeMode() {
+    applyTheme(state.themeMode === 'system' ? state.systemTheme : state.themeMode);
+    updateThemeToggle();
+  }
+
+  function setThemeMode(mode) {
+    state.themeMode = normalizeThemeMode(mode);
+    storeThemeMode(state.themeMode);
+    applyThemeMode();
+    if (state.panelMode === 'about') renderInternalPanel();
+  }
+
+  function cycleThemeMode() {
+    const index = THEME_MODE_ORDER.indexOf(state.themeMode);
+    setThemeMode(THEME_MODE_ORDER[(index + 1) % THEME_MODE_ORDER.length]);
+  }
+
+  function applySystemTheme(theme) {
+    const normalized = normalizeTheme(theme);
+    state.systemTheme = normalized;
+    if (state.themeMode !== 'system') return;
+    applyTheme(normalized);
+    if (state.panelMode === 'about') renderInternalPanel();
+  }
+
   function initTheme() {
-    const preset = document.documentElement.dataset.theme;
-    if (preset === 'light' || preset === 'dark') {
-      state.themeOverride = true;
-      applyTheme(preset);
-    } else {
-      let dark = false;
-      if (typeof window.matchMedia === 'function') {
-        try {
-          dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        } catch {
-          dark = false;
-        }
-      }
-      applyTheme(dark ? 'dark' : 'light');
+    let preset = '';
+    try {
+      preset = document.documentElement.dataset.theme || '';
+    } catch {
+      preset = '';
     }
+    state.themeMode = readStoredThemeMode();
+    let initial = preset === 'dark' ? 'dark' : 'light';
+    if (preset !== 'light' && preset !== 'dark' && typeof window.matchMedia === 'function') {
+      try {
+        initial = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      } catch {
+        initial = 'light';
+      }
+    }
+    state.systemTheme = initial;
+    applyThemeMode();
     if (typeof window.matchMedia === 'function') {
       try {
         const media = window.matchMedia('(prefers-color-scheme: dark)');
         const listener = () => {
-          if (state.themeOverride) return;
-          applyTheme(media.matches ? 'dark' : 'light');
-          if (state.panelMode === 'about') renderInternalPanel();
+          applySystemTheme(media.matches ? 'dark' : 'light');
         };
         state.mediaListener = listener;
         if (typeof media.addEventListener === 'function') media.addEventListener('change', listener);
@@ -689,15 +758,23 @@
         // matchMedia is optional in minimal hosts.
       }
     }
+    const bridge = getBridge();
+    const ui = bridge && bridge.ui ? bridge.ui : null;
+    if (ui && typeof ui.onThemeChanged === 'function') {
+      try {
+        const unsubscribe = ui.onThemeChanged((theme) => {
+          if (theme === 'light' || theme === 'dark') applySystemTheme(theme);
+        });
+        state.themeUnsubscribe = typeof unsubscribe === 'function' ? unsubscribe : null;
+      } catch {
+        state.themeUnsubscribe = null;
+      }
+    }
     if (hasBridgeMethod('ui', 'getTheme')) {
       void Promise.resolve()
         .then(() => callBridge('ui', 'getTheme'))
         .then((theme) => {
-          if (theme === 'light' || theme === 'dark') {
-            state.themeOverride = true;
-            applyTheme(theme);
-            if (state.panelMode === 'about') renderInternalPanel();
-          }
+          if (theme === 'light' || theme === 'dark') applySystemTheme(theme);
         })
         .catch(() => {});
     }
@@ -4906,9 +4983,14 @@
         const target = event.target;
         const item =
           target && typeof target.closest === 'function'
-            ? target.closest('[data-panel], [data-capability-action]')
+            ? target.closest('[data-theme-toggle], [data-panel], [data-capability-action]')
             : null;
         if (!item) return;
+        if (item.hasAttribute('data-theme-toggle')) {
+          closeMenuPopover();
+          cycleThemeMode();
+          return;
+        }
         const capabilityAction = item.getAttribute('data-capability-action');
         if (capabilityAction) {
           const capabilityId = item.getAttribute('data-capability-id') || '';
@@ -5011,6 +5093,14 @@
     }
     for (const timer of state.timers) clearTimeout(timer);
     state.timers.clear();
+    if (state.themeUnsubscribe) {
+      try {
+        state.themeUnsubscribe();
+      } catch {
+        // ignore
+      }
+      state.themeUnsubscribe = null;
+    }
     if (state.mediaListener && typeof window.matchMedia === 'function') {
       try {
         const media = window.matchMedia('(prefers-color-scheme: dark)');
