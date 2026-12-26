@@ -86,13 +86,11 @@ describe('sidebar-appearance build', () => {
     expect(sheet).toContain('var(--zp-sidebar-env-apps-left, 260px)');
   });
 
-  it('widens the default and minimum sidebar only while both units are enabled', async () => {
+  it('widens the default and minimum sidebar behind the unit switch', async () => {
     const bundle = (await build()).get(RENDERER_JS)!;
     const flag = 'globalThis.__zcodePatches?.flags?.["sidebar-appearance"]!==false';
-    const envBrowser =
-      '(globalThis.__zcodePatches?.flags?.[`env-browser`]===true||window.zcodePatches?.flags?.[`env-browser`]===true)';
     expect(bundle).toContain('J7n=800,Y7n=4,');
-    expect(bundle.split(`=(${flag}&&${envBrowser}?300:264)`).length - 1).toBe(2);
+    expect(bundle.split(`=(${flag}?300:264)`).length - 1).toBe(2);
     expect(bundle).toContain('Q7n=`zcode:workspace-shell:sidebar-width-px`');
   });
 

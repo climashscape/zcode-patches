@@ -39,8 +39,6 @@ real('sidebar-appearance on the installed client', () => {
     );
     expect(compactSheet).toContain('[data-testid="env-apps-sidebar-open"]');
     const flag = 'globalThis.__zcodePatches?.flags?.["sidebar-appearance"]!==false';
-    const envBrowser =
-      '(globalThis.__zcodePatches?.flags?.[`env-browser`]===true||window.zcodePatches?.flags?.[`env-browser`]===true)';
-    expect(bundle.split(`=(${flag}&&${envBrowser}?300:264)`).length - 1).toBe(2);
+    expect(bundle.split(`=(${flag}?300:264)`).length - 1).toBe(2);
   }, 120_000);
 });
