@@ -29,10 +29,6 @@ type DatabaseConstructor = typeof DatabaseSyncClass;
 type Database = InstanceType<DatabaseConstructor>;
 
 export interface CuratorGeneratorService {
-  resolveCurrentModel(input: {
-    workspacePath: string;
-    workspaceIdentity?: string;
-  }): Promise<{ providerId: string; modelId: string; options?: Record<string, unknown> }>;
   options: {
     textGenerator: {
       generateText(input: {
@@ -79,6 +75,55 @@ interface TaskRow {
   group_id: string | null;
   created_at: number;
   updated_at: number;
+}
+
+interface DerivedModel {
+  providerId: string;
+  modelId: string;
+  reasoningLevel: string;
+}
+
+/** The task rows store the model selection as "providerId/modelId" plus its thought level. */
+function deriveModelFromTask(task: TaskRow): DerivedModel | null {
+  try {
+    const meta = JSON.parse(task.meta_json) as { model?: unknown; thoughtLevel?: unknown };
+    const raw = typeof meta.model === 'string' ? meta.model.trim() : '';
+    const slash = raw.indexOf('/');
+    if (slash <= 0 || slash >= raw.length - 1) return null;
+    const providerId = raw.slice(0, slash).trim();
+    const modelId = raw.slice(slash + 1).trim();
+    if (!providerId || !modelId) return null;
+    return {
+      providerId,
+      modelId,
+      reasoningLevel: typeof meta.thoughtLevel === 'string' ? meta.thoughtLevel.trim() : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Fallback: the thought level the workspace last used with this model. */
+function lookupThoughtLevel(db: Database, providerId: string, modelId: string): string {
+  try {
+    const want = `${providerId}/${modelId}`;
+    const rows = db
+      .prepare('SELECT meta_json FROM tasks WHERE deleted = 0 ORDER BY updated_at DESC LIMIT 200')
+      .all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(str(row.meta_json)) as { model?: unknown; thoughtLevel?: unknown };
+        if (meta.model === want && typeof meta.thoughtLevel === 'string' && meta.thoughtLevel.trim()) {
+          return meta.thoughtLevel.trim();
+        }
+      } catch {
+        // Skip rows with malformed metadata.
+      }
+    }
+  } catch {
+    // A missing metadata column only loses this fallback.
+  }
+  return '';
 }
 
 interface SessionRow {
@@ -355,6 +400,7 @@ async function boot(): Promise<SessionCuratorApi> {
 
   let stopped = false;
   let busy = false;
+  let unboundLogged = false;
   let nextAllowedAt = 0;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -628,10 +674,39 @@ async function boot(): Promise<SessionCuratorApi> {
         return summary;
       }
       const firstTask = sessionByTask.get(digests[0]!.id)!.task;
-      const selection = await bridge.service.resolveCurrentModel({
-        workspacePath: firstTask.workspace_path,
-        ...(firstTask.workspace_identity ? { workspaceIdentity: firstTask.workspace_identity } : {}),
-      });
+      const fromTask = deriveModelFromTask(firstTask);
+      const boundProviderId = value('session-curator.providerId', '').trim();
+      const boundModelId = value('session-curator.modelId', '').trim();
+      const boundReasoningLevel = value('session-curator.reasoningLevel', '').trim();
+      const selection =
+        boundProviderId && boundModelId
+          ? { providerId: boundProviderId, modelId: boundModelId }
+          : fromTask
+            ? { providerId: fromTask.providerId, modelId: fromTask.modelId }
+            : null;
+      if (!selection) {
+        summary.skipped = 'model not bound';
+        if (!unboundLogged) {
+          unboundLogged = true;
+          log(
+            'model not bound: set session-curator.providerId and session-curator.modelId, or use a task that stores its model',
+          );
+        }
+        return summary;
+      }
+      const taskMatchesSelection =
+        fromTask !== null &&
+        fromTask.providerId === selection.providerId &&
+        fromTask.modelId === selection.modelId;
+      const reasoningLevel =
+        boundReasoningLevel ||
+        (taskMatchesSelection ? fromTask.reasoningLevel : '') ||
+        lookupThoughtLevel(readApp, selection.providerId, selection.modelId);
+      const effectiveSelection: {
+        providerId: string;
+        modelId: string;
+        options?: { reasoningLevel: string };
+      } = reasoningLevel ? { ...selection, options: { reasoningLevel } } : selection;
       const choices: CuratorChoice[] = [];
       let remaining: SessionDigest[] = digests;
       let lastRejected: string[] = [];
@@ -648,10 +723,10 @@ async function boot(): Promise<SessionCuratorApi> {
           bridge.service.options.textGenerator.generateText({
             workspacePath: firstTask.workspace_path,
             ...(firstTask.workspace_identity ? { workspaceIdentity: firstTask.workspace_identity } : {}),
-            selection,
+            selection: effectiveSelection,
             prompt,
             // Host binds the auxiliary option defaults (maxOutputTokens/reasoningLevel) only for
-            // its known auxiliary sources; this keeps validation from rejecting an option-less selection.
+            // its known auxiliary sources; a model that defines reasoningLevel needs it passed here.
             querySource: 'git_commit_message',
           }),
         );

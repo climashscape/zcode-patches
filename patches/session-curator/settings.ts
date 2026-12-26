@@ -1,7 +1,40 @@
 import type { SettingDef } from '../../src/engine/unit.js';
 
-/** User-facing knobs. The model is the app's current preferred model selection. */
+/** User-facing knobs. The curator calls the explicitly bound model; it never falls back to the workspace default. */
 export const SESSION_CURATOR_SETTINGS: SettingDef[] = [
+  {
+    key: 'session-curator.providerId',
+    kind: 'text',
+    label: { zh: '整理器模型供应商 ID', en: 'Curator model provider ID' },
+    description: {
+      zh: '给会话起标题与归组时调用的模型供应商（例如 opencode-go-chat）。留空时自动取待整理会话任务记录的模型（provider/model 与 thoughtLevel）；填了就以这里为准。',
+      en: 'Provider for titling and grouping sessions (for example opencode-go-chat). When empty the model stored on the pending session task (provider/model and thoughtLevel) is used; fill it to override.',
+    },
+    default: '',
+    placeholder: 'opencode-go-chat',
+  },
+  {
+    key: 'session-curator.modelId',
+    kind: 'text',
+    label: { zh: '整理器模型 ID', en: 'Curator model ID' },
+    description: {
+      zh: '起标题与归组时使用的模型 ID（例如 deepseek-v4.1-flash），必须能与上面的供应商配对。与供应商 ID 一起留空时自动取任务记录的模型。',
+      en: 'Model ID used for titling and grouping (for example deepseek-v4.1-flash); it must exist on the provider above. With the provider ID also empty, the model stored on the task is used.',
+    },
+    default: '',
+    placeholder: 'deepseek-v4.1-flash',
+  },
+  {
+    key: 'session-curator.reasoningLevel',
+    kind: 'text',
+    label: { zh: '整理器推理档位', en: 'Curator reasoning level' },
+    description: {
+      zh: '传给所选模型的 reasoningLevel（例如 opencode-go-chat 的 deepseek-v4.1-flash 支持 low、high、max）。留空时若任务记录的 thoughtLevel 与所选模型一致则自动采用；模型不定义该选项时保持为空。',
+      en: 'Reasoning level passed to the bound model (for example opencode-go-chat deepseek-v4.1-flash accepts low, high, max). When empty, the thoughtLevel stored on the task is used if it belongs to the same model; models without this option need no value.',
+    },
+    default: '',
+    placeholder: 'low',
+  },
   {
     key: 'session-curator.idleSeconds',
     kind: 'number',

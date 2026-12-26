@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { installRuntime, type RuntimeApi } from '../../src/payload-kit/flags.js';
 import { computeState, type JsonValue, type UnitCatalogEntry } from '../../src/payload-kit/settings.js';
@@ -140,7 +140,20 @@ const CATALOG: UnitCatalogEntry[] = [runtime, sessionCurator].map((unit) => ({
 }));
 
 function setRuntime(enabled: boolean, values: Record<string, JsonValue> = {}): void {
-  installRuntime('test', CATALOG, computeState({ [UNIT]: enabled }, values, CATALOG));
+  installRuntime(
+    'test',
+    CATALOG,
+    computeState(
+      { [UNIT]: enabled },
+      {
+        'session-curator.providerId': 'p',
+        'session-curator.modelId': 'm',
+        'session-curator.reasoningLevel': 'low',
+        ...values,
+      },
+      CATALOG,
+    ),
+  );
 }
 
 interface TempData {
@@ -231,6 +244,7 @@ function createData(): TempData {
 
 describe('session-curator payload', () => {
   let temp: TempData;
+  let generateText: Mock<(input: unknown) => Promise<{ text: string }>>;
 
   beforeEach(() => {
     temp = createData();
@@ -239,24 +253,24 @@ describe('session-curator payload', () => {
     vi.stubEnv('ZCODE_PATCHES_HOME', temp.cache);
     globalThis.__zcodePatches = undefined;
     globalThis.__zcodePatchesSessionCurator = undefined;
+    generateText = vi.fn(() =>
+      Promise.resolve({
+        text: JSON.stringify({
+          items: [
+            {
+              id: 'sess_new_curator',
+              title: '测试会话命名归组完成',
+              group_id: 'g1',
+            },
+          ],
+        }),
+      }),
+    );
     globalThis.__zcodePatchesSessionCuratorGen = {
       service: {
-        resolveCurrentModel: () =>
-          Promise.resolve({ providerId: 'p', modelId: 'm', options: { reasoningLevel: 'low' } }),
         options: {
           textGenerator: {
-            generateText: () =>
-              Promise.resolve({
-                text: JSON.stringify({
-                  items: [
-                    {
-                      id: 'sess_new_curator',
-                      title: '测试会话命名归组完成',
-                      group_id: 'g1',
-                    },
-                  ],
-                }),
-              }),
+            generateText: (input: unknown) => generateText(input),
           },
         },
       },
@@ -287,6 +301,9 @@ describe('session-curator payload', () => {
     expect(api).toBeDefined();
     const summary: CuratorSummary = await api.runOnce();
     expect(summary).toMatchObject({ candidates: 1, chosen: 1, applied: 1 });
+    expect(generateText.mock.calls[0]?.[0]).toMatchObject({
+      selection: { providerId: 'p', modelId: 'm', options: { reasoningLevel: 'low' } },
+    });
 
     const appDb = new DatabaseSync(temp.app);
     const task = appDb
@@ -319,6 +336,93 @@ describe('session-curator payload', () => {
     expect(session.title_source).toBe('custom');
     expect(Number(session.time_title_updated)).toBeGreaterThan(0);
     cliDb.close();
+  });
+
+  it('skips without calling any model when no curator model is bound', async () => {
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+      'session-curator.providerId': '',
+      'session-curator.modelId': '',
+    });
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    expect(api).toBeDefined();
+    const summary: CuratorSummary = await api.runOnce();
+    expect(summary).toMatchObject({ skipped: 'model not bound', chosen: 0, applied: 0 });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('derives the curator model and reasoning level from the pending task when no model is bound', async () => {
+    const appDb = new DatabaseSync(temp.app);
+    appDb
+      .prepare('UPDATE tasks SET meta_json = ? WHERE task_id = ?')
+      .run(
+        JSON.stringify({ model: 'opencode-go-chat/deepseek-v4.1-flash', thoughtLevel: 'max' }),
+        'sess_new_curator',
+      );
+    appDb.close();
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+      'session-curator.providerId': '',
+      'session-curator.modelId': '',
+      'session-curator.reasoningLevel': '',
+    });
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    const summary: CuratorSummary = await api.runOnce();
+    expect(summary).toMatchObject({ candidates: 1, chosen: 1 });
+    expect(generateText.mock.calls[0]?.[0]).toMatchObject({
+      selection: {
+        providerId: 'opencode-go-chat',
+        modelId: 'deepseek-v4.1-flash',
+        options: { reasoningLevel: 'max' },
+      },
+    });
+  });
+
+  it('fills the reasoning level from the task thought level for a bound model', async () => {
+    const appDb = new DatabaseSync(temp.app);
+    appDb
+      .prepare('UPDATE tasks SET meta_json = ? WHERE task_id = ?')
+      .run(
+        JSON.stringify({ model: 'opencode-go-chat/deepseek-v4.1-flash', thoughtLevel: 'max' }),
+        'sess_new_curator',
+      );
+    appDb.close();
+    setRuntime(true, {
+      'session-curator.idleSeconds': 0,
+      'session-curator.batchSize': 8,
+      'session-curator.pollSeconds': 3600,
+      'session-curator.debounceMs': 100,
+      'session-curator.dryRun': false,
+      'session-curator.log': false,
+      'session-curator.dataDir': '',
+      'session-curator.providerId': 'opencode-go-chat',
+      'session-curator.modelId': 'deepseek-v4.1-flash',
+      'session-curator.reasoningLevel': '',
+    });
+    await curatorPayload();
+    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
+    await api.runOnce();
+    expect(generateText.mock.calls[0]?.[0]).toMatchObject({
+      selection: {
+        providerId: 'opencode-go-chat',
+        modelId: 'deepseek-v4.1-flash',
+        options: { reasoningLevel: 'max' },
+      },
+    });
   });
 
   it('titles an automation-only cron session without moving it out of the cron group', async () => {
