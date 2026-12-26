@@ -41,6 +41,9 @@
 - The browser menu popover is split into a top capability-actions group and a bottom built-in settings group, separated by a divider; each group uses a two-column grid whose odd last item spans the full row.
 - Bookmark favicons load the site's `/favicon.ico`, then discover `<link rel="icon">` icons from the site page (or its apple-touch-icon / favicon root paths) before falling back to the generic bookmark glyph; no third-party icon service is queried.
 - The `env-browser` window follows live Electron `nativeTheme` updates, offers a three-state theme switch (follow system / light / dark) in the page menu, and uses the ZCode light and dark color palette for its chrome.
+- Capability `page.fetch` refuses loopback, private and link-local addresses unless the requesting page is itself local, so a public page cannot make the browser read the machine's own services or the local network.
+- The `cli-prompt` unit keeps Start Plan requests working: requests sent to the Start Plan channel carry the official system prompt text again while the unit is on, so the gateway keeps accepting the client; every other provider still receives the rewritten prompt.
+- The `session-curator` unit calls the model bound in its settings, or the model and thought level stored on the pending session task, instead of the app's current model, and skips the batch instead of calling any model when neither is available.
 
 ## [0.3.0] - 2026-12-22
 
