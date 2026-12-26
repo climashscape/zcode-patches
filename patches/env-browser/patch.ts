@@ -71,6 +71,7 @@ const UI_ASSETS = {
   css: 'browser.css',
   js: 'browser.js',
   icon: 'app-icon.png',
+  iconSvg: 'app-icon.svg',
 } as const;
 
 type UiAssetKey = keyof typeof UI_ASSETS;
@@ -99,18 +100,6 @@ function many(text: string, pattern: RegExp, label: string, expected: number): L
   return found;
 }
 
-function browserAppIconJsx(jsx: string, className: string): string {
-  return (
-    `(0,${jsx}.jsxs)(\`svg\`,{viewBox:\`0 0 48 48\`,className:\`${className}\`,fill:\`none\`,"aria-hidden":\`true\`,children:[` +
-    `(0,${jsx}.jsx)(\`rect\`,{x:4,y:6,width:40,height:36,rx:9,fill:\`rgba(255,255,255,0.16)\`,stroke:\`#ffffff\`,strokeWidth:2.8}),` +
-    `(0,${jsx}.jsx)(\`path\`,{d:\`M4 17.5h40\`,stroke:\`#ffffff\`,strokeWidth:2.2,strokeLinecap:\`round\`,opacity:0.78}),` +
-    `(0,${jsx}.jsx)(\`circle\`,{cx:11,cy:12.2,r:1.5,fill:\`#ffffff\`}),` +
-    `(0,${jsx}.jsx)(\`circle\`,{cx:16.2,cy:12.2,r:1.5,fill:\`#ffffff\`}),` +
-    `(0,${jsx}.jsx)(\`path\`,{d:\`M18.5 23.5h11l-11 10.5h11.5\`,stroke:\`#ffffff\`,strokeWidth:3.1,strokeLinecap:\`round\`,strokeLinejoin:\`round\`})` +
-    `]})`
-  );
-}
-
 function launchpadIconJsx(jsx: string, className: string): string {
   return (
     `(0,${jsx}.jsxs)(\`svg\`,{viewBox:\`0 0 24 24\`,className:\`${className}\`,fill:\`none\`,stroke:\`currentColor\`,` +
@@ -132,16 +121,8 @@ const LAUNCHPAD_CSS = `
     radial-gradient(620px 440px at 6% 88%, rgba(96, 214, 202, 0.24), transparent 64%),
     linear-gradient(158deg, #f1f5ff 0%, #e5ecf8 50%, #eee8fb 100%);
   --zlp-fg: #172033;
-  --zlp-shadow:
-    0 14px 30px rgba(48, 77, 155, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    inset 0 -7px 16px rgba(30, 42, 120, 0.14),
-    0 0 0 1px rgba(255, 255, 255, 0.2);
-  --zlp-shadow-hover:
-    0 20px 38px rgba(48, 77, 155, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    inset 0 -7px 16px rgba(30, 42, 120, 0.14),
-    0 0 0 1px rgba(255, 255, 255, 0.24);
+  --zlp-icon-shadow: drop-shadow(0 12px 20px rgba(48, 77, 155, 0.3));
+  --zlp-icon-shadow-hover: drop-shadow(0 18px 28px rgba(48, 77, 155, 0.38));
   --zlp-label-shadow: 0 1px 2px rgba(255, 255, 255, 0.55);
   position: relative;
   isolation: isolate;
@@ -219,25 +200,24 @@ const LAUNCHPAD_CSS = `
   width: 72px;
   height: 72px;
   border-radius: 18px;
-  background: linear-gradient(152deg, #7fcbff 0%, #4d82f4 50%, #7150f5 100%);
-  box-shadow: var(--zlp-shadow);
-  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease;
+  background: transparent;
+  filter: var(--zlp-icon-shadow);
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.18s ease;
 }
 [data-testid="env-apps-page"] .zlp-app:hover .zlp-icon {
   transform: translateY(-4px) scale(1.035);
-  box-shadow: var(--zlp-shadow-hover);
+  filter: var(--zlp-icon-shadow-hover);
 }
 [data-testid="env-apps-page"] .zlp-app:active .zlp-icon {
   transform: scale(0.965);
 }
 [data-testid="env-apps-page"] .zlp-app:focus-visible .zlp-icon {
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55), var(--zlp-shadow);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
 }
-[data-testid="env-apps-page"] .zlp-glyph {
+[data-testid="env-apps-page"] .zlp-icon > svg {
   display: block;
-  width: 50px;
-  height: 50px;
-  filter: drop-shadow(0 2px 4px rgba(13, 34, 92, 0.22));
+  width: 100%;
+  height: 100%;
 }
 [data-testid="env-apps-page"] .zlp-label {
   max-width: 112px;
@@ -272,10 +252,6 @@ const LAUNCHPAD_CSS = `
     height: 64px;
     border-radius: 16px;
   }
-  [data-testid="env-apps-page"] .zlp-glyph {
-    width: 44px;
-    height: 44px;
-  }
 }
 html.dark [data-testid="env-apps-page"] .zlp-root,
 html[data-theme='dark'] [data-testid="env-apps-page"] .zlp-root {
@@ -285,16 +261,8 @@ html[data-theme='dark'] [data-testid="env-apps-page"] .zlp-root {
     radial-gradient(620px 440px at 6% 88%, rgba(46, 160, 186, 0.24), transparent 64%),
     linear-gradient(158deg, #0a1124 0%, #121b35 50%, #1d1638 100%);
   --zlp-fg: #f8fafc;
-  --zlp-shadow:
-    0 16px 32px rgba(0, 0, 0, 0.46),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -7px 16px rgba(0, 0, 0, 0.16),
-    0 0 0 1px rgba(255, 255, 255, 0.12);
-  --zlp-shadow-hover:
-    0 22px 40px rgba(0, 0, 0, 0.54),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -7px 16px rgba(0, 0, 0, 0.16),
-    0 0 0 1px rgba(255, 255, 255, 0.16);
+  --zlp-icon-shadow: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.52));
+  --zlp-icon-shadow-hover: drop-shadow(0 20px 30px rgba(0, 0, 0, 0.6));
   --zlp-label-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
 html.dark [data-testid="env-apps-page"] .zlp-root::before,
@@ -313,8 +281,14 @@ function envAppsSidebarButton(jsx: string, button: string, props: string): strin
   );
 }
 
-function envAppsPage(jsx: string, frame: string, desktop: string, inset: string, controls: string): string {
-  const icon = browserAppIconJsx(jsx, 'zlp-glyph');
+function envAppsPage(
+  jsx: string,
+  frame: string,
+  desktop: string,
+  inset: string,
+  controls: string,
+  iconSvg: string,
+): string {
   const styleTag = `(0,${jsx}.jsx)(\`style\`,{children:${JSON.stringify(LAUNCHPAD_CSS)}})`;
   const appButton =
     `(0,${jsx}.jsxs)(\`button\`,{type:\`button\`,` +
@@ -322,7 +296,7 @@ function envAppsPage(jsx: string, frame: string, desktop: string, inset: string,
     `className:\`zlp-app\`,` +
     `title:\`打开 ZCode Browser\`,` +
     `onClick:()=>{void window.zcodeEnvBrowserApp?.open?.()},children:[` +
-    `(0,${jsx}.jsx)(\`span\`,{className:\`zlp-icon\`,children:${icon}}),` +
+    `(0,${jsx}.jsx)(\`span\`,{className:\`zlp-icon\`,dangerouslySetInnerHTML:{__html:${JSON.stringify(iconSvg)}}}),` +
     `(0,${jsx}.jsx)(\`span\`,{className:\`zlp-label\`,children:\`ZCode Browser\`})` +
     `]})`;
   return (
@@ -627,6 +601,7 @@ export const envBrowser: PatchUnit = {
       'env apps side pane visibility',
     );
 
+    const iconSvg = readUiAsset('iconSvg');
     const pageBranches = many(rendererText, PAGE_BRANCH_ANCHOR, `${ID} page branches`, 2);
     for (const branch of pageBranches) {
       const pageView = branch.groups.view!;
@@ -639,7 +614,7 @@ export const envBrowser: PatchUnit = {
       if (!pageView || !pageRemote || !pageJsx || !pageFrame || !pageDesktop || !pageInset || !pageControls) {
         return fail('anchor-shape', `${ID}: page branch anchor did not capture identifiers`);
       }
-      const page = envAppsPage(pageJsx, pageFrame, pageDesktop, pageInset, pageControls);
+      const page = envAppsPage(pageJsx, pageFrame, pageDesktop, pageInset, pageControls, iconSvg);
       ctx.replace(
         renderer,
         branch,

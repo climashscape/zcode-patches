@@ -1016,7 +1016,8 @@ describe('env-browser build wiring', () => {
     expect(renderer).toContain('zlp-stage');
     expect(renderer).toContain('zlp-title');
     expect(renderer).toContain('width: 72px;');
-    expect(renderer).toContain('width: 50px;');
+    expect(renderer).toContain('zlp-icon > svg');
+    expect(renderer).toContain('dangerouslySetInnerHTML');
     expect(renderer).toContain('font-size: 22px;');
     expect(renderer).toContain('size-5');
     expect(renderer).not.toContain('ZCODE APPS');
