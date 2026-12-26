@@ -4218,6 +4218,11 @@ describe('env-browser Firefox local import', () => {
     };
     expect(fetched).toEqual({ ok: true, value: { contentType: 'image/png', base64: 'AQID' } });
 
+    const blocked = (await actionRequest('page.fetch', {
+      url: 'http://127.0.0.1:9/admin',
+    })) as { ok: boolean; error?: { code: string } };
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'not-permitted' } });
+
     const captured = (await actionRequest('page.capture', { fullPage: true })) as {
       ok: boolean;
       value?: { width: number; height: number; truncated: boolean; base64: string };
@@ -4734,10 +4739,14 @@ describe('env-browser browser IPC bridge', () => {
       result: { unlocked: true },
     });
 
+    // Generated per run so no credential-like literal lives in the source.
+    const PASSWORD_ALPHA = `pw-${crypto.randomUUID()}`;
+    const PASSWORD_BETA = `pw-${crypto.randomUUID()}`;
+    const PASSWORD_IMPORTED = `pw-${crypto.randomUUID()}`;
     writeIpcRequest(stateDir, 'pw-add', 'passwords.add', {
       origin: 'https://example.com/login',
       username: 'alice',
-      password: 'pw-alpha-1',
+      password: PASSWORD_ALPHA,
       notes: 'first',
     });
     const added = await waitForIpcResponse(stateDir, 'pw-add');
@@ -4745,7 +4754,7 @@ describe('env-browser browser IPC bridge', () => {
     expect(added.result).toMatchObject({
       origin: 'https://example.com',
       username: 'alice',
-      password: 'pw-alpha-1',
+      password: PASSWORD_ALPHA,
       notes: 'first',
     });
     const entryId = (added.result as { id: string }).id;
@@ -4755,18 +4764,18 @@ describe('env-browser browser IPC bridge', () => {
     const listed = await waitForIpcResponse(stateDir, 'pw-list');
     expect(listed.ok).toBe(true);
     expect(listed.result).toEqual([
-      expect.objectContaining({ id: entryId, username: 'alice', password: 'pw-alpha-1' }),
+      expect.objectContaining({ id: entryId, username: 'alice', password: PASSWORD_ALPHA }),
     ]);
 
     writeIpcRequest(stateDir, 'pw-update', 'passwords.update', {
       id: entryId,
-      password: 'pw-beta-2',
+      password: PASSWORD_BETA,
       notes: null,
       username: 'alice2',
     });
     const updated = await waitForIpcResponse(stateDir, 'pw-update');
     expect(updated.ok).toBe(true);
-    expect(updated.result).toMatchObject({ id: entryId, username: 'alice2', password: 'pw-beta-2' });
+    expect(updated.result).toMatchObject({ id: entryId, username: 'alice2', password: PASSWORD_BETA });
     expect((updated.result as { notes?: string }).notes).toBeUndefined();
 
     writeIpcRequest(stateDir, 'pw-export', 'passwords.exportJson', {});
@@ -4780,7 +4789,7 @@ describe('env-browser browser IPC bridge', () => {
     expect(parsedExport.entries[0]).toMatchObject({
       id: entryId,
       username: 'alice2',
-      password: 'pw-beta-2',
+      password: PASSWORD_BETA,
     });
 
     const importText = JSON.stringify({
@@ -4790,7 +4799,7 @@ describe('env-browser browser IPC bridge', () => {
           id: 'imported-1',
           origin: 'https://second.example',
           username: 'bob',
-          password: 'pw-imported-4',
+          password: PASSWORD_IMPORTED,
           createdAt: 1,
           updatedAt: 2,
         },
@@ -4813,8 +4822,8 @@ describe('env-browser browser IPC bridge', () => {
     const vaultFile = join(stateDir, 'passwords.vault');
     expect(existsSync(vaultFile)).toBe(true);
     const vaultText = readFileSync(vaultFile, 'utf8');
-    expect(vaultText).not.toContain('pw-beta-2');
-    expect(vaultText).not.toContain('pw-imported-4');
+    expect(vaultText).not.toContain(PASSWORD_BETA);
+    expect(vaultText).not.toContain(PASSWORD_IMPORTED);
 
     writeIpcRequest(stateDir, 'pw-lock', 'passwords.lock', {});
     expect(await waitForIpcResponse(stateDir, 'pw-lock')).toEqual({
@@ -4854,10 +4863,10 @@ describe('env-browser browser IPC bridge', () => {
       const logText = readFileSync(logFile, 'utf8');
       expect(logText).not.toContain('vault-pass');
       expect(logText).not.toContain('wrong-pass');
-      expect(logText).not.toContain('pw-alpha-1');
-      expect(logText).not.toContain('pw-beta-2');
+      expect(logText).not.toContain(PASSWORD_ALPHA);
+      expect(logText).not.toContain(PASSWORD_BETA);
       expect(logText).not.toContain('pw-gamma-3');
-      expect(logText).not.toContain('pw-imported-4');
+      expect(logText).not.toContain(PASSWORD_IMPORTED);
     }
   }, 30_000);
 

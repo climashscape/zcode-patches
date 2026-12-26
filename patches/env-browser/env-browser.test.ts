@@ -333,12 +333,15 @@ describe('password vault', () => {
   const crypto = createNodeVaultCrypto(nodeCrypto);
   const fastKdf = { N: 1024, r: 8, p: 1 };
   const passphrase = 'vault-passphrase-9f3a';
+  // Generated per run so no credential-like literal lives in the source.
+  const firstPassword = `correct horse battery staple ${globalThis.crypto.randomUUID()}`;
+  const secondPassword = `s3cr3t-password-value-${globalThis.crypto.randomUUID()}`;
   const entries: PasswordEntry[] = [
     {
       id: 'e1',
       origin: 'https://vault-secret.example',
       username: 'alice-unique-user-9f3a',
-      password: 'correct horse battery staple 7c2d',
+      password: firstPassword,
       notes: 'private note 5e8b',
       createdAt: 1000,
       updatedAt: 2000,
@@ -347,7 +350,7 @@ describe('password vault', () => {
       id: 'e2',
       origin: 'https://bank.example',
       username: 'bob',
-      password: 's3cr3t-password-value-4a1f',
+      password: secondPassword,
       createdAt: 3000,
       updatedAt: 3000,
     },
@@ -363,7 +366,7 @@ describe('password vault', () => {
     expect(parsed.iv).toMatch(/^[A-Za-z0-9+/]+=*$/);
     expect(parsed.authTag).toMatch(/^[A-Za-z0-9+/]+=*$/);
     expect(parsed.verifier).toBeTruthy();
-    expect(blob).not.toContain('correct horse battery staple 7c2d');
+    expect(blob).not.toContain(firstPassword);
     expect(blob).not.toContain('alice-unique-user-9f3a');
     expect(blob).not.toContain('vault-secret.example');
     expect(blob).not.toContain('private note 5e8b');
@@ -495,7 +498,7 @@ describe('password vault', () => {
     expect(store.exists()).toBe(true);
     expect(files.get(vaultPath)).toBe(blob);
     expect(files.has(`${vaultPath}.tmp`)).toBe(false);
-    expect(blob).not.toContain('correct horse battery staple 7c2d');
+    expect(blob).not.toContain(firstPassword);
     expect(store.load(passphrase)).toEqual(entries);
     expectCode(() => store.load('wrong-passphrase'), 'invalid-passphrase');
   });

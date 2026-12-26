@@ -5309,6 +5309,44 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return RESOURCE_MIME_TYPES[extension] ?? 'application/octet-stream';
   }
 
+  /**
+   * Loopback, private and link-local hosts name the browser's own machine or
+   * network. A public page reaching them through the capability channel would
+   * turn the browser into an SSRF proxy, so only pages that are themselves
+   * local (a file page or one served from such a host) may fetch them.
+   */
+  function isPrivateNetworkHost(hostname: string): boolean {
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost')) return true;
+    if (host.includes(':')) {
+      if (host === '::1' || host === '::') return true;
+      const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+      if (mapped) return isPrivateNetworkHost(mapped[1]!);
+      return /^(fc|fd|fe[89ab])/.test(host);
+    }
+    const parts = host.split('.');
+    if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return false;
+    const [first = 0, second = 0] = parts.map(Number);
+    return (
+      first === 0 ||
+      first === 10 ||
+      first === 127 ||
+      (first === 100 && second >= 64 && second <= 127) ||
+      (first === 169 && second === 254) ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+
+  function isLocalNetworkPage(pageUrl: string): boolean {
+    if (pageUrl.startsWith('file:')) return true;
+    try {
+      return isPrivateNetworkHost(new URL(pageUrl).hostname);
+    } catch {
+      return false;
+    }
+  }
+
   async function fetchCapabilityResource(
     rawUrl: string,
     pageUrl: string,
@@ -5334,6 +5372,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw codedError('invalid-params', '只支持读取 http(s) 与本地文件资源');
+    }
+    if (isPrivateNetworkHost(parsed.hostname) && !isLocalNetworkPage(pageUrl)) {
+      throw codedError('not-permitted', '只允许本机或内网页面访问本机与内网地址');
     }
     const doFetch = resolveExportFetch();
     if (!doFetch) throw codedError('fetch-unavailable', '网络请求不可用');
