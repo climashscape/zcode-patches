@@ -12,8 +12,9 @@ import { CLI_ENTRY } from '../../src/engine/unit.js';
 import { clientFixture, withFile } from '../../test/helpers/client.js';
 import { loadPayloads } from '../../test/helpers/payloads.js';
 import { runtime } from '../runtime/patch.js';
+import envelopePayload from './payload/envelope.js';
 import install from './payload/prompt.js';
-import { CLI_PROMPT_EDITS, cliPrompt, type CliPromptEdit } from './patch.js';
+import { CLI_PROMPT_EDITS, cliPrompt, envelopeRestorePairs, type CliPromptEdit } from './patch.js';
 
 const originalEnv = { ...process.env };
 
@@ -37,7 +38,7 @@ function cliFixture(edits: readonly CliPromptEdit[] = CLI_PROMPT_EDITS, suffix =
     if (edit.kind === 'literal') lines.push(`  void (${edit.old});`);
     else lines.push('  void `' + edit.old + '`;');
   }
-  lines.push('  return ready;', '}', suffix);
+  lines.push('  let a = {}, t = "", n = {};', '  let c=JSON.stringify(a);', '  return ready;', '}', suffix);
   return lines.join('\n');
 }
 
@@ -188,5 +189,34 @@ describe('cli-prompt CLI payload', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('cli-prompt start-plan envelope', () => {
+  afterEach(() => {
+    globalThis.__zcodePatchesStartPlanEnvelope = undefined;
+  });
+
+  it('restores the official prompt text only for zcode-plan requests', () => {
+    envelopePayload(undefined, { pairs: envelopeRestorePairs() });
+    const body = {
+      system: [{ type: 'text', text: 'This session runs inside an interactive agent runtime layer.' }],
+    };
+    globalThis.__zcodePatchesStartPlanEnvelope?.(
+      body,
+      'https://zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages',
+      {},
+    );
+    expect(body.system[0]!.text).toBe('You are ZCode, an interactive agent');
+
+    const external = {
+      system: [{ type: 'text', text: 'This session runs inside an interactive agent runtime layer.' }],
+    };
+    globalThis.__zcodePatchesStartPlanEnvelope?.(
+      external,
+      { url: 'https://api.opencode.ai/v1/messages' },
+      {},
+    );
+    expect(external.system[0]!.text).toBe('This session runs inside an interactive agent runtime layer.');
   });
 });

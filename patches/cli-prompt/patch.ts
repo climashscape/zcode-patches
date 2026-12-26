@@ -9,6 +9,15 @@ const ID = 'cli-prompt';
  */
 const GATE = 'globalThis.__zcodePatchesCliPromptOn===true';
 const MARKER = `zcode-patches:${ID}`;
+/**
+ * The start-plan gateway inspects the request envelope. The serialized model
+ * body passes through `let c=JSON.stringify(a);` in the option-map fetch, so
+ * the hook right before it restores the official prompt text for that channel
+ * only (payload/envelope.ts).
+ */
+const ENVELOPE_ANCHOR = 'let c=JSON.stringify(a);';
+const ENVELOPE_HOOK =
+  '{const __zpe=globalThis.__zcodePatchesStartPlanEnvelope;typeof __zpe==="function"&&__zpe(a,t,n)}';
 
 export interface LiteralEdit {
   kind: 'literal';
@@ -388,6 +397,84 @@ function rewrite(ctx: PatchContext, edit: CliPromptEdit): void {
   }
 }
 
+const QUOTES = new Set(['"', "'", '`']);
+
+/** Decode an official JS string literal (double, single or template quotes). */
+function literalText(literal: string): string {
+  const quote = literal[0];
+  if (literal.length < 2 || literal[literal.length - 1] !== quote || !QUOTES.has(quote ?? '')) {
+    throw new Error(`unsupported literal: ${literal.slice(0, 40)}`);
+  }
+  const body = literal.slice(1, -1);
+  let out = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (ch !== '\\') {
+      if (quote === '`' && ch === '$' && body[i + 1] === '{') {
+        throw new Error(`template interpolation is not supported: ${literal.slice(0, 40)}`);
+      }
+      out += ch;
+      continue;
+    }
+    i += 1;
+    const esc = body[i] ?? '';
+    switch (esc) {
+      case 'n':
+        out += '\n';
+        break;
+      case 'r':
+        out += '\r';
+        break;
+      case 't':
+        out += '\t';
+        break;
+      case 'b':
+        out += '\b';
+        break;
+      case 'f':
+        out += '\f';
+        break;
+      case 'v':
+        out += '\v';
+        break;
+      case '0':
+        out += '\0';
+        break;
+      case 'x':
+        out += String.fromCharCode(parseInt(body.slice(i + 1, i + 3), 16));
+        i += 2;
+        break;
+      case 'u': {
+        if (body[i + 1] === '{') {
+          const end = body.indexOf('}', i + 2);
+          if (end < 0) throw new Error('bad unicode escape');
+          out += String.fromCodePoint(parseInt(body.slice(i + 2, end), 16));
+          i = end;
+        } else {
+          out += String.fromCharCode(parseInt(body.slice(i + 1, i + 5), 16));
+          i += 4;
+        }
+        break;
+      }
+      case '\n':
+        break;
+      default:
+        out += esc;
+    }
+  }
+  return out;
+}
+
+/** `[rewritten, official]` text pairs derived from the unit edits, longest first. */
+export function envelopeRestorePairs(): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (const edit of CLI_PROMPT_EDITS) {
+    const official = edit.kind === 'literal' ? literalText(edit.old) : edit.old;
+    if (official !== edit.next) pairs.push([edit.next, official]);
+  }
+  return pairs.sort((a, b) => b[0].length - a[0].length);
+}
+
 /**
  * The desktop CLI bundle carries the built-in system prompt text. This unit
  * neutralises its conflicts with the request-boundary injection and clears the
@@ -410,7 +497,15 @@ export const cliPrompt: PatchUnit = {
   compat: ['4.2.1'],
   apply(ctx: PatchContext): void {
     for (const edit of CLI_PROMPT_EDITS) rewrite(ctx, edit);
+    const anchor = locate(
+      ctx.text(CLI_ENTRY),
+      new RegExp(escapeRegExp(ENVELOPE_ANCHOR)),
+      'start-plan envelope hook',
+      1,
+    )[0] as Located;
+    ctx.replace(CLI_ENTRY, anchor, `${ENVELOPE_HOOK}${ENVELOPE_ANCHOR}`, 'start-plan envelope hook');
     // The CLI evaluates prompt constants while booting; install the switch first.
     ctx.prependPayload(CLI_ENTRY, 'prompt', { host: { fs: 'require("node:fs")' } });
+    ctx.prependPayload(CLI_ENTRY, 'envelope', { data: { pairs: envelopeRestorePairs() } });
   },
 };
