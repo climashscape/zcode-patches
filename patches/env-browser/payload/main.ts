@@ -1430,7 +1430,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     themeWatcherInstalled = true;
     try {
       nativeTheme.on('updated', () => {
-        if (themePreference === 'system') applyEmulatedThemeToAllGuests();
+        if (themePreference === 'system') {
+          applyEmulatedThemeToAllGuests();
+          applySiteThemeToAllGuests();
+        }
         broadcastCapabilityEvent('theme', { theme: currentEffectiveTheme() });
         if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
         try {
@@ -1703,7 +1706,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       guests.set(wcId, guest);
       registerGuest(guest, wcId);
       guestByTab.set(id, guest);
-      if (guestReady.has(wcId)) injectCapabilitiesForGuest(guest, wcId, id);
+      if (guestReady.has(wcId)) {
+        injectCapabilitiesForGuest(guest, wcId, id);
+        sendSiteThemeToGuest(guest);
+      }
     }
   }
 
@@ -1905,6 +1911,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       guestReady.add(wcId);
       injectCapabilitiesForGuest(guest, wcId, tabIdFor());
       applyEmulatedThemeToGuest(guest);
+      sendSiteThemeToGuest(guest);
     });
     on('context-menu', (event, params) => {
       forwardPageContextMenu(event, wcId, tabIdFor(), params);
@@ -2197,7 +2204,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function handleGuestBootstrap(
     event: unknown,
     rawPayload: unknown,
-  ): { scripts: string[]; mainScripts: string[] } {
+  ): { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark' } {
     const empty = { scripts: [], mainScripts: [] };
     const senderId = senderIdOf(event);
     if (senderId === undefined || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
@@ -2208,6 +2215,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const topFrame = !record || record.top !== false;
     if (!rawUrl || rawUrl.toLowerCase() === 'about:blank') return empty;
     if (!isAllowedTabProtocol(rawUrl)) return empty;
+    const siteTheme = currentEffectiveTheme();
     let listResult;
     try {
       listResult = manager.listCapabilities('browser');
@@ -2244,14 +2252,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           logCapability(
             `bootstrap truncated capability=${cap.id} version=${cap.version} page=${item.pageIndex}: total size limit reached`,
           );
-          return { scripts, mainScripts };
+          return { scripts, mainScripts, siteTheme };
         }
         totalChars += length;
         if (item.world === 'main') mainScripts.push(item.javascript);
         else scripts.push(item.javascript);
       }
     }
-    return { scripts, mainScripts };
+    return { scripts, mainScripts, siteTheme };
   }
 
   function isGuestAlive(guest: WebContentsLike): boolean {
@@ -4989,9 +4997,25 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
+  function sendSiteThemeToGuest(guest: WebContentsLike): void {
+    if (!isGuestAlive(guest) || typeof guest.send !== 'function') return;
+    try {
+      guest.send(ENV_BROWSER_IPC.siteTheme, { theme: currentEffectiveTheme() });
+    } catch {
+      // A closing guest can drop theme notifications.
+    }
+  }
+
+  function applySiteThemeToAllGuests(): void {
+    for (const guest of guests.values()) {
+      if (isGuestAlive(guest)) sendSiteThemeToGuest(guest);
+    }
+  }
+
   function setThemePreference(raw: unknown): unknown {
     themePreference = raw === 'light' || raw === 'dark' ? raw : 'system';
     applyEmulatedThemeToAllGuests();
+    applySiteThemeToAllGuests();
     broadcastCapabilityEvent('theme', { theme: currentEffectiveTheme() });
     return { ok: true, preference: themePreference, theme: currentEffectiveTheme() };
   }
@@ -7354,7 +7378,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
   if (ipcMain && typeof ipcMain.on === 'function') {
     ipcMain.on(ENV_BROWSER_BOOTSTRAP_CHANNEL, (event, payload) => {
-      let response: { scripts: string[]; mainScripts: string[] };
+      let response: { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark' };
       try {
         response = handleGuestBootstrap(event, payload);
       } catch (error) {

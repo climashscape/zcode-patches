@@ -1,4 +1,10 @@
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
+import {
+  installSiteThemeSync,
+  normalizeSiteTheme,
+  type SiteTheme,
+  type SiteThemeController,
+} from '../lib/site-theme.js';
 import { CAPABILITY_WORLD_ID, ENV_BROWSER_IPC } from './protocol.js';
 
 export interface GuestPreloadWebFrameLike {
@@ -35,14 +41,24 @@ function extractScriptList(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
 }
 
-/** Bootstrap scripts split by target world: isolated (default) and page main world. */
-function extractBootstrapScripts(response: unknown): { scripts: string[]; mainScripts: string[] } {
-  if (Array.isArray(response)) return { scripts: extractScriptList(response), mainScripts: [] };
-  if (response && typeof response === 'object') {
-    const record = response as { scripts?: unknown; mainScripts?: unknown };
-    return { scripts: extractScriptList(record.scripts), mainScripts: extractScriptList(record.mainScripts) };
+/** Bootstrap scripts split by target world plus the browser theme for the page. */
+function extractBootstrapScripts(response: unknown): {
+  scripts: string[];
+  mainScripts: string[];
+  siteTheme: SiteTheme | null;
+} {
+  if (Array.isArray(response)) {
+    return { scripts: extractScriptList(response), mainScripts: [], siteTheme: null };
   }
-  return { scripts: [], mainScripts: [] };
+  if (response && typeof response === 'object') {
+    const record = response as { scripts?: unknown; mainScripts?: unknown; siteTheme?: unknown };
+    return {
+      scripts: extractScriptList(record.scripts),
+      mainScripts: extractScriptList(record.mainScripts),
+      siteTheme: normalizeSiteTheme(record.siteTheme),
+    };
+  }
+  return { scripts: [], mainScripts: [], siteTheme: null };
 }
 
 function isTopFrame(): boolean {
@@ -670,6 +686,31 @@ function installPasswordAutofill(ipcRenderer: GuestPreloadElectronLike['ipcRende
  */
 export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unknown): void {
   const { contextBridge, ipcRenderer } = host.electron;
+  let siteThemeController: SiteThemeController | null = null;
+  const applySiteTheme = (raw: unknown): void => {
+    const theme = normalizeSiteTheme(raw);
+    if (!theme) return;
+    if (!isTopFrame()) return;
+    if (typeof document === 'undefined' || !document) return;
+    if (typeof window === 'undefined' || !window) return;
+    try {
+      if (!siteThemeController) siteThemeController = installSiteThemeSync(document, window, theme);
+      else siteThemeController.setTheme(theme);
+    } catch {
+      // Website theme sync is best-effort and must never break page scripts.
+    }
+  };
+  if (typeof ipcRenderer.on === 'function') {
+    try {
+      ipcRenderer.on(ENV_BROWSER_IPC.siteTheme, (_event: unknown, payload: unknown) => {
+        const record =
+          payload && typeof payload === 'object' ? (payload as { theme?: unknown }).theme : payload;
+        applySiteTheme(record);
+      });
+    } catch {
+      // Theme notifications are optional.
+    }
+  }
   const eventListeners = new Set<{
     token: string;
     event: string;
@@ -794,6 +835,7 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
       return true;
     }
     const boot = extractBootstrapScripts(response);
+    applySiteTheme(boot.siteTheme);
     for (const code of boot.scripts) executeInIsolatedWorld(code);
     for (const code of boot.mainScripts) executeInMainWorld(code);
     return true;

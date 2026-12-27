@@ -22,6 +22,8 @@ export const ENV_BROWSER_IPC = {
   autofill: 'zp:env-browser:autofill',
   autofillSave: 'zp:env-browser:autofill-save',
   themeChanged: 'zp:env-browser:theme-changed',
+  /** Main → guest preload: the browser theme the page should mirror. */
+  siteTheme: 'zp:env-browser:site-theme',
   /** Main → window: a right-click on a guest page, rendered by the window as the page menu. */
   pageContextMenu: 'zp:env-browser:page-context-menu',
   /** Main → window: a capability changed one of its toolbar buttons through `cap.ui.setState`. */

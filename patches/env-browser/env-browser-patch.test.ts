@@ -315,7 +315,14 @@ interface FakeElectronHarness {
   appEmit(event: string, ...args: unknown[]): void;
   call(moduleName: string, method: string, args?: unknown[], senderId?: number): unknown;
   capRequest(payload: unknown, senderId?: number): EnvBrowserCapabilityResponse;
-  bootstrap(payload: unknown, senderId?: number): { scripts: string[]; mainScripts: string[] };
+  bootstrap(
+    payload: unknown,
+    senderId?: number,
+  ): {
+    scripts: string[];
+    mainScripts: string[];
+    siteTheme?: 'light' | 'dark';
+  };
   appEvent(): { sender: Record<string, unknown>; senderFrame: unknown };
   appInvoke(channel: string): unknown;
   setNativeTheme(dark: boolean): void;
@@ -541,7 +548,11 @@ function createFakeElectron(): FakeElectronHarness {
     if (event.returnValue === undefined) {
       throw new Error('bootstrap sync handler must set event.returnValue');
     }
-    return event.returnValue as { scripts: string[]; mainScripts: string[] };
+    return event.returnValue as {
+      scripts: string[];
+      mainScripts: string[];
+      siteTheme?: 'light' | 'dark';
+    };
   };
   const appEvent = (): { sender: Record<string, unknown>; senderFrame: unknown } => {
     const sender: Record<string, unknown> = {
@@ -2383,6 +2394,44 @@ describe('env-browser main payload lifecycle', () => {
       payload: { theme: 'dark' },
     });
     expect(await Promise.resolve(harness.call('ui', 'getTheme'))).toBe('dark');
+  });
+
+  it('sends the effective browser theme to guest pages and includes it in bootstrap', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const win = harness.windows[0]!;
+    const guest = createFakeWebContents(701);
+    guest.url = 'https://example.com/page';
+    harness.webContentsById.set(701, guest);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+
+    guest.emit('dom-ready');
+    expect(guest.debugger.attachCalls).toBe(0);
+    expect(guest.sent).toContainEqual({
+      channel: ENV_BROWSER_IPC.siteTheme,
+      payload: { theme: 'light' },
+    });
+    const initialBoot = harness.bootstrap({ url: 'https://example.com/page', top: true }, 701);
+    expect(initialBoot.siteTheme).toBe('light');
+
+    await harness.call('ui', 'setThemePreference', ['dark']);
+    expect(guest.sent).toContainEqual({
+      channel: ENV_BROWSER_IPC.siteTheme,
+      payload: { theme: 'dark' },
+    });
+    expect(harness.bootstrap({ url: 'https://example.com/page', top: true }, 701).siteTheme).toBe('dark');
+
+    harness.setNativeTheme(false);
+    await harness.call('ui', 'setThemePreference', ['system']);
+    expect(guest.sent.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.siteTheme,
+      payload: { theme: 'light' },
+    });
+    harness.setNativeTheme(true);
+    expect(guest.sent.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.siteTheme,
+      payload: { theme: 'dark' },
+    });
   });
 
   it('discovers a bookmark favicon from the site HTML', async () => {
