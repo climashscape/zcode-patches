@@ -347,6 +347,18 @@ describe('site theme sync helpers', () => {
     controller.dispose();
   });
 
+  it('reasserts the theme class after the site replaces root classes', async () => {
+    const controller = installSiteThemeSync(document, window, 'dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    document.documentElement.className = 'site-reset';
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.classList.contains('site-reset')).toBe(true);
+    controller.dispose();
+  });
+
   it('clicks only the matching option in a Light/System/Dark control group', () => {
     const root = document.documentElement;
     const body = document.body;
@@ -431,7 +443,7 @@ describe('site theme sync helpers', () => {
 
     expect(body.classList.contains('night')).toBe(true);
     expect(document.cookie).toContain('mbt_theme_night=1');
-    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBe('light');
+    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
     await new Promise((resolve) => window.setTimeout(resolve, 120));
     expect(body.classList.contains('night')).toBe(true);
     expect(document.cookie).toContain('mbt_theme_night=1');
@@ -442,19 +454,19 @@ describe('site theme sync helpers', () => {
     controller.dispose();
   });
 
-  it('keeps a persisted native theme override skipped until the browser theme changes', () => {
+  it('reapplies the browser theme on reload instead of keeping a previous override', () => {
     const root = document.documentElement;
     document.body.classList.add('night');
     document.cookie = 'mbt_theme_night=1; path=/';
     window.sessionStorage.setItem('__zp_site_theme_override', 'dark');
 
     const controller = installSiteThemeSync(document, window, 'dark');
-    expect(root.getAttribute('data-theme')).toBeNull();
+    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
+    expect(root.getAttribute('data-theme')).toBe('dark');
     expect(document.body.classList.contains('night')).toBe(true);
     expect(document.cookie).toContain('mbt_theme_night=1');
 
     controller.setTheme('light');
-    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
     expect(root.getAttribute('data-theme')).toBe('light');
     expect(document.body.classList.contains('night')).toBe(false);
     controller.dispose();
@@ -577,13 +589,25 @@ describe('site theme sync helpers', () => {
     Object.defineProperty(click, 'isTrusted', { value: true });
     darkChoice.dispatchEvent(click);
     expect(events).toEqual(['dark']);
-    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBe('light');
+    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
     expect(window.localStorage.getItem('__zp_gmail_theme_synced')).toBeNull();
 
     controller.setTheme('light');
     await new Promise((resolve) => window.setTimeout(resolve, 80));
     expect(events).toEqual(['dark']);
     controller.setTheme('dark');
+    expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
+    controller.dispose();
+  });
+
+  it('ignores a persisted Gmail override on reload and syncs the browser theme again', async () => {
+    const events: string[] = [];
+    createGmailFixture(events);
+    window.localStorage.removeItem('__zp_gmail_theme_synced');
+    window.sessionStorage.setItem('__zp_site_theme_override', 'dark');
+    const controller = installSiteThemeSync(document, gmailTestView(), 'dark');
+    await waitForCondition(() => window.localStorage.getItem('__zp_gmail_theme_synced') === 'dark', 1200);
+    expect(events).toEqual(['gallery', 'dark', 'save']);
     expect(window.sessionStorage.getItem('__zp_site_theme_override')).toBeNull();
     controller.dispose();
   });

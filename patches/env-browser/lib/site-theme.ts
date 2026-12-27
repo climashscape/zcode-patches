@@ -49,8 +49,25 @@ const THEME_OBSERVE_ATTRS = [
   'data-mode',
   'data-skin',
 ];
+const ROOT_OBSERVE_ATTRS = [
+  'class',
+  'style',
+  ...THEME_OBSERVE_ATTRS,
+  'dark',
+  'light',
+  'night',
+  'day',
+  'dim',
+  'bright',
+  'data-dark',
+  'data-light',
+  'data-night',
+  'data-day',
+];
 const MAX_DISCOVERY_STYLESHEETS = 4;
 const MAX_DISCOVERY_CSS_CHARS = 1_200_000;
+const MAX_THEME_CONTROLS = 600;
+const MAX_CONTRAST_ELEMENTS = 800;
 const THEME_STORAGE_KEY_RE =
   /(theme|appearance|color[-_ ]?mode|color[-_ ]?scheme|dark[-_ ]?mode|night[-_ ]?mode|prefers-color-scheme)/i;
 const PLAIN_MODE_KEY_RE = /^(?:mode|ui[-_]?mode|display[-_]?mode)$/i;
@@ -404,6 +421,8 @@ function pageSurfaceTheme(document: Document, view: Window, fallback: SiteTheme)
     else lightVotes += 1;
     return true;
   };
+  // Sampling elementFromPoint with ancestor walks forces layout on every
+  // mutation-driven run; the root/body background is enough for scrollbars.
   for (const element of [document.body, document.documentElement]) {
     if (!element) continue;
     try {
@@ -411,48 +430,6 @@ function pageSurfaceTheme(document: Document, view: Window, fallback: SiteTheme)
       consider(style.backgroundColor, style.backgroundImage);
     } catch {
       // ignore
-    }
-  }
-  let width = 0;
-  let height = 0;
-  try {
-    width = Number(view.innerWidth) || 0;
-    height = Number(view.innerHeight) || 0;
-  } catch {
-    width = 0;
-    height = 0;
-  }
-  if (width > 0 && height > 0 && typeof document.elementFromPoint === 'function') {
-    const points = [
-      [0.5, 0.5],
-      [0.2, 0.2],
-      [0.8, 0.8],
-      [0.5, 0.9],
-    ];
-    for (const [fx, fy] of points) {
-      let element: Element | null = null;
-      try {
-        element = document.elementFromPoint(
-          Math.max(1, Math.min(width - 1, Math.round(width * fx!))),
-          Math.max(1, Math.min(height - 1, Math.round(height * fy!))),
-        );
-      } catch {
-        element = null;
-      }
-      for (let depth = 0; element && depth < 12; depth += 1) {
-        let style: CSSStyleDeclaration | null = null;
-        try {
-          style = view.getComputedStyle(element);
-        } catch {
-          style = null;
-        }
-        if (style && style.position === 'fixed') {
-          element = element.parentElement;
-          continue;
-        }
-        if (style && consider(style.backgroundColor, style.backgroundImage)) break;
-        element = element.parentElement;
-      }
     }
   }
   if (darkVotes > lightVotes) return 'dark';
@@ -685,7 +662,10 @@ function syncThemeControls(
   }
   const direct: Element[] = [];
   let toggle: Element | null = null;
+  let scanned = 0;
   for (const el of controls) {
+    if (scanned >= MAX_THEME_CONTROLS) break;
+    scanned += 1;
     const intent = controlIntent(el);
     if (!intent) continue;
     const matchesTarget = intent.dark === (theme === 'dark');
@@ -864,7 +844,21 @@ async function discoverDarkClasses(
   return [...found];
 }
 
-export function applySiteThemeToDocument(document: Document, view: Window, theme: SiteTheme): boolean {
+export interface ApplySiteThemeOptions {
+  /** Mirror theme preferences in local/session storage (default true). */
+  storage?: boolean;
+  /** Rewrite theme-named cookies (default true). */
+  cookies?: boolean;
+  /** Rewrite theme attributes on nested elements (default true). */
+  nested?: boolean;
+}
+
+export function applySiteThemeToDocument(
+  document: Document,
+  view: Window,
+  theme: SiteTheme,
+  options: ApplySiteThemeOptions = {},
+): boolean {
   let changed = false;
   const root = document.documentElement;
   if (root) {
@@ -879,20 +873,22 @@ export function applySiteThemeToDocument(document: Document, view: Window, theme
     }
     if (setBooleanAttribute(root, 'dark', theme === 'dark')) changed = true;
     if (syncRootAttributes(root, theme)) changed = true;
-    if (syncThemeAttributeElements(document, theme)) changed = true;
+    if (options.nested !== false && syncThemeAttributeElements(document, theme)) changed = true;
     if (syncMetaColorScheme(document, theme)) changed = true;
   }
-  try {
-    if (syncStorage(view.localStorage, theme)) changed = true;
-  } catch {
-    // Storage access can throw for opaque origins.
+  if (options.storage !== false) {
+    try {
+      if (syncStorage(view.localStorage, theme)) changed = true;
+    } catch {
+      // Storage access can throw for opaque origins.
+    }
+    try {
+      if (syncStorage(view.sessionStorage, theme)) changed = true;
+    } catch {
+      // Ignore session storage restrictions.
+    }
   }
-  try {
-    if (syncStorage(view.sessionStorage, theme)) changed = true;
-  } catch {
-    // Ignore session storage restrictions.
-  }
-  if (syncCookies(document, view, theme)) changed = true;
+  if (options.cookies !== false && syncCookies(document, view, theme)) changed = true;
   return changed;
 }
 
@@ -986,7 +982,7 @@ function hasSevereContrastIssue(document: Document, view: Window): boolean {
     // Viewport hooks are optional in non-browser documents.
   }
   let node = walker.nextNode();
-  while (node && checked < 2000) {
+  while (node && checked < MAX_CONTRAST_ELEMENTS) {
     const el = node as Element;
     const tag = el.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG' || tag === 'PATH') {
@@ -1127,7 +1123,7 @@ function repairDarkContrastIssues(document: Document, view: Window): ContrastInl
   }
   let checked = 0;
   let node = walker.nextNode();
-  while (node && checked < 2000 && repairs.length < 24) {
+  while (node && checked < MAX_CONTRAST_ELEMENTS && repairs.length < 24) {
     const el = node as Element;
     const tag = el.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG' || tag === 'PATH') {
@@ -1649,16 +1645,18 @@ function installGmailThemeSync(
   let disposed = false;
   let running = false;
   let pendingTheme: SiteTheme | null = null;
-  let overrideTheme: SiteTheme | null = readThemeStorage(view.sessionStorage, SITE_THEME_OVERRIDE_KEY);
+  let overrideTheme: SiteTheme | null = null;
   let syncedTheme: SiteTheme | null = readThemeStorage(view.localStorage, GMAIL_SYNC_KEY);
+  try {
+    // A manual override is scoped to the current document; reloading the
+    // page should let the browser theme apply again.
+    view.sessionStorage.removeItem(SITE_THEME_OVERRIDE_KEY);
+  } catch {
+    // ignore
+  }
 
   const clearOverride = (): void => {
     overrideTheme = null;
-    try {
-      view.sessionStorage.removeItem(SITE_THEME_OVERRIDE_KEY);
-    } catch {
-      // ignore
-    }
   };
 
   const refreshScrollbar = (directTheme?: SiteTheme | null): void => {
@@ -1703,11 +1701,6 @@ function installGmailThemeSync(
     }
     if (!themeControl) return;
     overrideTheme = theme;
-    try {
-      view.sessionStorage.setItem(SITE_THEME_OVERRIDE_KEY, theme);
-    } catch {
-      // ignore
-    }
     try {
       view.localStorage.removeItem(GMAIL_SYNC_KEY);
     } catch {
@@ -1939,19 +1932,27 @@ export function installSiteThemeSync(
   let contrastRepairs: ContrastInlineRepair[] = [];
   let userOverrideTheme: SiteTheme | null = null;
   try {
-    const stored = view.sessionStorage.getItem(SITE_THEME_OVERRIDE_KEY);
-    if (stored === 'light' || stored === 'dark') userOverrideTheme = stored;
+    // A manual override is scoped to the current document; reloading the
+    // page should let the browser theme apply again.
+    view.sessionStorage.removeItem(SITE_THEME_OVERRIDE_KEY);
   } catch {
     // Session storage can be unavailable on opaque origins.
   }
   let contrastTimer: number | null = null;
+  let contrastDeferrals = 0;
   let scheduledTimer: number | null = null;
   let scheduledAt = Number.POSITIVE_INFINITY;
+  let scheduledFull = false;
+  let scheduledNested = false;
   let observer: MutationObserver | null = null;
   let treeObserver: MutationObserver | null = null;
   let treeObserved = false;
   let discoveredDarkClasses: string[] = [];
   let discoveryStarted = false;
+  let discoveryFinished = false;
+  let lastMutationAt = 0;
+  let loaded = document.readyState === 'complete';
+  let initialRunDone = false;
   const observed = new Set<Element>();
   const clicked = new WeakMap<Element, { theme: SiteTheme; count: number }>();
   const timers = new Set<number>();
@@ -1967,11 +1968,6 @@ export function installSiteThemeSync(
 
   const clearUserOverride = (): void => {
     userOverrideTheme = null;
-    try {
-      view.sessionStorage.removeItem(SITE_THEME_OVERRIDE_KEY);
-    } catch {
-      // ignore
-    }
   };
 
   const refreshScrollbarForTheme = (): void => {
@@ -2008,24 +2004,23 @@ export function installSiteThemeSync(
       contrastRepairs = [];
     }
     userOverrideTheme = theme;
-    try {
-      view.sessionStorage.setItem(SITE_THEME_OVERRIDE_KEY, theme);
-    } catch {
-      // Ignore storage restrictions; the in-memory override still applies.
-    }
     if (scheduledTimer !== null) {
       clearTimer(scheduledTimer);
       scheduledTimer = null;
-      scheduledAt = Number.POSITIVE_INFINITY;
     }
-    scheduleScrollbarRefresh([120, 500, 1300]);
+    scheduledAt = Number.POSITIVE_INFINITY;
+    scheduledFull = false;
+    scheduledNested = false;
+    scheduleScrollbarRefresh([160]);
   };
 
-  const schedule = (delay = 0): void => {
+  const schedule = (delay = 24, options: { full?: boolean; nested?: boolean } = {}): void => {
     if (disposed) return;
+    if (options.full === true) scheduledFull = true;
+    if (options.nested === true) scheduledNested = true;
     const target = Date.now() + delay;
-    if (scheduledTimer !== null && scheduledAt <= target) return;
     if (scheduledTimer !== null) {
+      if (scheduledAt <= target) return;
       clearTimer(scheduledTimer);
       scheduledTimer = null;
     }
@@ -2036,7 +2031,11 @@ export function installSiteThemeSync(
         scheduledTimer = null;
         scheduledAt = Number.POSITIVE_INFINITY;
       }
-      run();
+      const full = scheduledFull;
+      const nested = scheduledNested;
+      scheduledFull = false;
+      scheduledNested = false;
+      run(full, nested);
     }, delay);
     scheduledTimer = timer;
     timers.add(timer);
@@ -2046,7 +2045,7 @@ export function installSiteThemeSync(
     if (!observer || !target || observed.has(target)) return;
     observed.add(target);
     try {
-      observer.observe(target, { attributes: true });
+      observer.observe(target, { attributes: true, attributeFilter: ROOT_OBSERVE_ATTRS });
     } catch {
       observed.delete(target);
     }
@@ -2086,30 +2085,51 @@ export function installSiteThemeSync(
     }
   };
 
-  const startDiscovery = (): void => {
+  const startDiscovery = (force = false): void => {
     if (disposed || discoveryStarted) return;
+    if (!force && document.readyState !== 'complete') return;
     discoveryStarted = true;
     try {
       for (const el of Array.from(document.querySelectorAll(THEME_ATTR_SELECTOR))) {
-        if (el !== document.documentElement && el !== document.body) return;
+        if (el !== document.documentElement && el !== document.body) {
+          discoveryFinished = true;
+          return;
+        }
       }
     } catch {
       // Query failures simply skip class discovery.
     }
-    void discoverDarkClasses(document, view, () => disposed)
-      .then((tokens) => {
-        if (disposed || tokens.length === 0) return;
-        discoveredDarkClasses = tokens;
-        run();
-      })
-      .catch(() => {
-        // Theme discovery is best-effort.
-      });
+    const runDiscovery = (): void => {
+      if (disposed) {
+        discoveryFinished = true;
+        return;
+      }
+      void discoverDarkClasses(document, view, () => disposed)
+        .then((tokens) => {
+          discoveryFinished = true;
+          if (disposed || tokens.length === 0) return;
+          discoveredDarkClasses = tokens;
+          run(false, false);
+        })
+        .catch(() => {
+          discoveryFinished = true;
+        });
+    };
+    try {
+      const timer = view.setTimeout(() => {
+        timers.delete(timer);
+        runDiscovery();
+      }, 0);
+      timers.add(timer);
+    } catch {
+      runDiscovery();
+    }
   };
 
-  const scheduleContrastCheck = (): void => {
+  const scheduleContrastCheck = (delay = 900): void => {
     if (
       disposed ||
+      !loaded ||
       theme !== 'dark' ||
       darkRejected ||
       contrastChecked ||
@@ -2124,6 +2144,16 @@ export function installSiteThemeSync(
       if (contrastTimer === timer) contrastTimer = null;
       if (disposed || theme !== 'dark' || darkRejected || contrastChecked) return;
       if (userOverrideTheme === theme) return;
+      if (!discoveryFinished && contrastDeferrals < 4) {
+        contrastDeferrals += 1;
+        scheduleContrastCheck(250);
+        return;
+      }
+      if (lastMutationAt > 0 && Date.now() - lastMutationAt < 500 && contrastDeferrals < 2) {
+        contrastDeferrals += 1;
+        scheduleContrastCheck(350);
+        return;
+      }
       contrastChecked = true;
       let bad = false;
       try {
@@ -2152,13 +2182,13 @@ export function installSiteThemeSync(
         restoreInlineRepairs(repairs);
       }
       darkRejected = true;
-      run();
-    }, 900);
+      run(false, false);
+    }, delay);
     contrastTimer = timer;
     timers.add(timer);
   };
 
-  const run = (): void => {
+  const run = (full = false, nested = false): void => {
     if (disposed || !theme || applying) return;
     if (userOverrideTheme) {
       if (userOverrideTheme === theme) {
@@ -2175,15 +2205,19 @@ export function installSiteThemeSync(
         contrastRepairs = [];
       }
       const root = document.documentElement;
-      const detected = root ? detectDocumentTheme(root, document.body, view) : null;
-      applySiteThemeToDocument(document, view, activeTheme);
+      const detected = full && root ? detectDocumentTheme(root, document.body, view) : null;
+      applySiteThemeToDocument(document, view, activeTheme, {
+        storage: full,
+        cookies: full,
+        nested: full || nested,
+      });
       applyDiscoveredClasses(activeTheme);
       syncScrollbarTheme(document, view, activeTheme);
       observeTarget(root);
       observeTarget(document.body);
       observeTree();
-      if (detected !== activeTheme) syncThemeControls(document, view, activeTheme, clicked);
-      if (activeTheme === 'dark') scheduleContrastCheck();
+      if (full && detected !== activeTheme) syncThemeControls(document, view, activeTheme, clicked);
+      if (full && activeTheme === 'dark') scheduleContrastCheck();
     } catch {
       // Theme sync is best-effort and must not break page scripts.
     } finally {
@@ -2197,15 +2231,67 @@ export function installSiteThemeSync(
     }
   };
 
+  const classListHasThemeWord = (el: Element): boolean => {
+    try {
+      const list = el.classList;
+      for (let index = 0; index < list.length; index += 1) {
+        const token = list[index];
+        if (token && CLASS_ANY_WORD_RE.test(token)) return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  };
+
   if (typeof MutationObserver === 'function') {
     try {
-      observer = new MutationObserver(() => {
+      observer = new MutationObserver((records) => {
         if (disposed || applying) return;
-        schedule(16);
+        if (document.readyState === 'loading') return;
+        let relevant = false;
+        for (const record of records) {
+          if (!record || record.type !== 'attributes') continue;
+          const attr = (record.attributeName || '').toLowerCase();
+          const target = record.target as Element | null;
+          if (attr === 'class') {
+            if (target) {
+              const wantsDark = theme === 'dark' && !darkRejected;
+              let rootOrBody = false;
+              try {
+                rootOrBody = target === document.documentElement || target === document.body;
+              } catch {
+                rootOrBody = false;
+              }
+              if (rootOrBody && target.classList.contains('dark') !== wantsDark) relevant = true;
+              if (!relevant && classListHasThemeWord(target)) relevant = true;
+            }
+          } else if (attr === 'style') {
+            let declared = '';
+            try {
+              declared =
+                target && (target as HTMLElement).style
+                  ? (target as HTMLElement).style.colorScheme || ''
+                  : '';
+            } catch {
+              declared = '';
+            }
+            const kind = themeKindOf(declared);
+            if (kind === 'dark' || kind === 'light') relevant = true;
+          } else {
+            relevant = true;
+          }
+          if (relevant) break;
+        }
+        if (!relevant) return;
+        lastMutationAt = Date.now();
+        schedule(24);
       });
       treeObserver = new MutationObserver(() => {
         if (disposed || applying) return;
-        schedule(16);
+        if (document.readyState === 'loading') return;
+        lastMutationAt = Date.now();
+        schedule(120, { nested: true });
       });
       observeTarget(document.documentElement);
       observeTarget(document.body);
@@ -2222,21 +2308,20 @@ export function installSiteThemeSync(
     }
   }
 
-  const onReady = (): void => {
-    schedule(0);
-    schedule(250);
-    schedule(1200);
+  const onDomReady = (): void => {
+    schedule(0, { nested: true });
     startDiscovery();
   };
+  const onLoaded = (): void => {
+    loaded = true;
+    schedule(0, { full: true, nested: true });
+    startDiscovery(true);
+  };
   try {
-    document.addEventListener('DOMContentLoaded', onReady, { once: true });
+    document.addEventListener('DOMContentLoaded', onDomReady, { once: true });
     document.addEventListener('click', onUserThemeClick, true);
-    view.addEventListener('load', onReady, { once: true });
-    view.addEventListener('pageshow', onReady);
-    view.addEventListener('focus', onReady);
-    view.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') schedule(0);
-    });
+    view.addEventListener('load', onLoaded, { once: true });
+    view.addEventListener('pageshow', () => schedule(0));
     const media =
       typeof view.matchMedia === 'function' ? view.matchMedia('(prefers-color-scheme: dark)') : null;
     if (media) {
@@ -2247,22 +2332,34 @@ export function installSiteThemeSync(
   } catch {
     // Optional DOM events.
   }
-  if (document.readyState !== 'loading') onReady();
+  if (document.readyState === 'complete') {
+    loaded = true;
+    onDomReady();
+    onLoaded();
+  } else if (document.readyState !== 'loading') {
+    onDomReady();
+  }
 
   const controller: SiteThemeController = {
     setTheme(next: SiteTheme): void {
       if (disposed) return;
       const target = forcedLightPage ? 'light' : next;
+      const changed = theme !== target;
       if (userOverrideTheme && userOverrideTheme !== target) clearUserOverride();
-      if (target === 'dark' && theme !== 'dark') contrastChecked = false;
+      if (target === 'dark' && theme !== 'dark') {
+        contrastChecked = false;
+        contrastDeferrals = 0;
+      }
       theme = target;
       if (userOverrideTheme === theme) {
         refreshScrollbarForTheme();
         return;
       }
-      run();
+      const full = !initialRunDone || changed;
+      initialRunDone = true;
+      run(full, full);
       schedule(100);
-      scheduleScrollbarRefresh([350, 900, 1800]);
+      scheduleScrollbarRefresh([200]);
     },
     dispose(): void {
       disposed = true;
@@ -2285,6 +2382,9 @@ export function installSiteThemeSync(
       treeObserver = null;
       observed.clear();
       discoveredDarkClasses = [];
+      scheduledFull = false;
+      scheduledNested = false;
+      scheduledAt = Number.POSITIVE_INFINITY;
       if (scheduledTimer !== null) {
         try {
           view.clearTimeout(scheduledTimer);
@@ -2293,7 +2393,6 @@ export function installSiteThemeSync(
         }
       }
       scheduledTimer = null;
-      scheduledAt = Number.POSITIVE_INFINITY;
       if (contrastTimer !== null) {
         timers.delete(contrastTimer);
       }
