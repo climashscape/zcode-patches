@@ -29,6 +29,8 @@ const THEME_ATTR_NAME_RE =
   /(^|[-_])(theme|appearance|skin|dark[-_]?mode|night[-_]?mode|color[-_]?mode|colormode|color[-_]?scheme|colorscheme)(?=$|[-_])/i;
 const BOOLEAN_DARK_ATTRS = new Set(['dark', 'night', 'dim', 'data-dark', 'data-night']);
 const BOOLEAN_LIGHT_ATTRS = new Set(['light', 'day', 'bright', 'data-light', 'data-day']);
+/** Site-specific root attributes that carry the active theme (Bilibili Live: `lab-style="dark,mirror"`). */
+const KNOWN_THEME_ATTRS = new Set(['lab-style']);
 const THEME_ATTR_SELECTOR = [
   '[data-theme]',
   '[data-color-mode]',
@@ -48,6 +50,7 @@ const THEME_OBSERVE_ATTRS = [
   'data-scheme',
   'data-mode',
   'data-skin',
+  'lab-style',
 ];
 const ROOT_OBSERVE_ATTRS = [
   'class',
@@ -254,6 +257,7 @@ function isThemeAttributeName(name: string): boolean {
   // Attributes like data-dark-theme/data-light-theme name a theme variant,
   // not the active mode; touching them breaks GitHub's theme mapping.
   if (POLARITY_NAME_RE.test(lower)) return false;
+  if (KNOWN_THEME_ATTRS.has(lower)) return true;
   if (THEME_ATTR_NAME_RE.test(lower)) return true;
   if (/^(?:data-)?(?:theme|mode|appearance|scheme|skin)$/i.test(lower)) return true;
   return false;

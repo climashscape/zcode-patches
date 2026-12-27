@@ -66,6 +66,7 @@ function resetDocument(): void {
     'data-appearance',
     'data-color-scheme',
     'data-scheme',
+    'lab-style',
     'dark',
     'light',
     'night',
@@ -366,6 +367,42 @@ describe('site theme sync helpers', () => {
       'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/light.css',
     );
     expect(document.cookie).toContain('theme_style=light');
+    controller.dispose();
+  });
+
+  it('maps the Bilibili Live lab-style root attribute with the browser theme', () => {
+    const root = document.documentElement;
+    root.setAttribute('lab-style', 'dark,mirror');
+
+    applySiteThemeToDocument(document, window, 'light');
+    expect(root.getAttribute('lab-style')).toBe('light,mirror');
+
+    applySiteThemeToDocument(document, window, 'dark');
+    expect(root.getAttribute('lab-style')).toBe('dark,mirror');
+
+    root.setAttribute('lab-style', '');
+    applySiteThemeToDocument(document, window, 'dark');
+    expect(root.getAttribute('lab-style')).toBe('dark');
+
+    applySiteThemeToDocument(document, window, 'light');
+    expect(root.getAttribute('lab-style')).toBe('light');
+
+    root.removeAttribute('lab-style');
+  });
+
+  it('syncs lab-style on load and restores it after the page rewrites it', async () => {
+    const root = document.documentElement;
+    root.setAttribute('lab-style', 'dark,mirror');
+
+    const controller = installSiteThemeSync(document, window, 'light');
+    expect(root.getAttribute('lab-style')).toBe('light,mirror');
+
+    root.setAttribute('lab-style', 'dark,mirror');
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+    expect(root.getAttribute('lab-style')).toBe('light,mirror');
+
+    controller.setTheme('dark');
+    expect(root.getAttribute('lab-style')).toBe('dark,mirror');
     controller.dispose();
   });
 
