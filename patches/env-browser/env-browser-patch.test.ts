@@ -5254,6 +5254,28 @@ describe('env-browser Firefox local import', () => {
     expect(denied).toMatchObject({ ok: false, error: { code: 'not-permitted' } });
   });
 
+  it('deduplicates repeated guest console warnings before writing browser.log', async () => {
+    const { harness, envRoot, controller } = setup({ enabled: true });
+    await controller.ready;
+    const guest = createFakeWebContents(745);
+    guest.url = 'https://repeat.example/page';
+    harness.webContentsById.set(745, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    const warning = {
+      level: 2,
+      message: 'repeated warning marker',
+      sourceId: 'https://repeat.example/app.js',
+      lineNumber: 7,
+    };
+    guest.emit('console-message', {}, warning);
+    guest.emit('console-message', {}, warning);
+    guest.emit('console-message', {}, { ...warning, message: 'second warning marker' });
+    const logFile = join(envRoot, 'apps', 'browser', 'logs', 'browser.log');
+    const logText = readFileSync(logFile, 'utf8');
+    expect(logText.split('repeated warning marker').length - 1).toBe(1);
+    expect(logText.split('second warning marker').length - 1).toBe(1);
+  });
+
   it('lists Firefox profiles from an injected home without leaking internal fields', async () => {
     const firefoxHome = tempDir();
     const { defaultPath, otherPath } = writeProfilesIni(firefoxHome);

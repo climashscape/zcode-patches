@@ -1355,6 +1355,50 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   };
 
   const manager = createCapabilityManager({ fs: envFs, paths, now: () => new Date() });
+  let capabilityListCache: ReturnType<typeof manager.listCapabilities> | null = null;
+  let capabilityListSignature = '';
+
+  // Each guest frame asks for capabilities synchronously at document-start and
+  // again on dom-ready; re-reading every manifest from disk on those hot paths
+  // stalls ZCode's main process while a page is loading. Cache the listing and
+  // revalidate with the tiny active.json signature so external installs (the
+  // kernel writes capability dirs behind our back) invalidate it as well.
+  function capabilitySignature(): string {
+    const dir = paths.capabilitiesDir('browser');
+    let entries: string[] = [];
+    try {
+      if (!fs.existsSync(dir)) return '';
+      entries = fs.readdirSync(dir).sort();
+    } catch {
+      return `!${Date.now()}`;
+    }
+    const parts: string[] = [];
+    for (const name of entries) {
+      try {
+        const stat = fs.statSync(join(dir, name, 'active.json'));
+        parts.push(`${name}:${stat.mtimeMs ?? 0}:${stat.size ?? 0}`);
+      } catch {
+        parts.push(`${name}:0`);
+      }
+    }
+    return parts.join('|');
+  }
+
+  function listBrowserCapabilities(): ReturnType<typeof manager.listCapabilities> {
+    const signature = capabilitySignature();
+    if (capabilityListCache && capabilityListSignature === signature) return capabilityListCache;
+    const result = manager.listCapabilities('browser');
+    if (result.ok) {
+      capabilityListCache = result;
+      capabilityListSignature = signature;
+    }
+    return result;
+  }
+
+  function invalidateBrowserCapabilities(): void {
+    capabilityListCache = null;
+    capabilityListSignature = '';
+  }
 
   const initialLaunch = parseBrowserLaunchArgv(resolveLaunchArgv(data));
   let enabled = flag(ENV_BROWSER_UNIT, false);
@@ -1375,6 +1419,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const registeredGuests = new Set<number>();
   const knownGuestIds = new Set<number>();
   const guestReady = new Set<number>();
+  const guestEmulatedTheme = new WeakMap<WebContentsLike, string>();
+  const guestSentSiteTheme = new WeakMap<WebContentsLike, 'light' | 'dark'>();
   let reloadPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastReloadRequestRaw: string | null = null;
   let browserIpcPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -1835,6 +1881,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       );
     });
     on('did-navigate', (event, url) => {
+      // A new document may run in a fresh renderer; forget the last emulated
+      // value so dom-ready re-applies prefers-color-scheme emulation.
+      guestEmulatedTheme.delete(guest);
       const nextUrl = currentUrl(event, url);
       const tabId = tabIdFor();
       if (tabId && nextUrl) {
@@ -1883,6 +1932,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       if (failedUrl && isAllowedTabProtocol(failedUrl)) patch.url = failedUrl;
       updateTab(tabId, patch);
     });
+    const recentConsoleLogs = new Map<string, number>();
+    let consoleWindowStartedAt = 0;
+    let consoleWindowCount = 0;
     on('console-message', (...args: unknown[]) => {
       const first = readObject(args[1]);
       const details = first ?? readObject(args[0]) ?? {};
@@ -1894,6 +1946,20 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       if (!message.trim()) return;
       const source = typeof details.sourceId === 'string' ? details.sourceId : diagnosticText(args[4]);
       const line = typeof details.lineNumber === 'number' ? details.lineNumber : Number(args[3] ?? 0) || 0;
+      // Live pages repeat the same warnings every frame; each write is a sync
+      // disk hit on ZCode's main process, so dedupe bursts and cap the rate.
+      const now = Date.now();
+      const key = `${level}|${source.slice(0, 160)}|${line}|${message.slice(0, 300)}`;
+      const previous = recentConsoleLogs.get(key);
+      if (previous !== undefined && now - previous < 2000) return;
+      if (recentConsoleLogs.size >= 200) recentConsoleLogs.clear();
+      recentConsoleLogs.set(key, now);
+      if (now - consoleWindowStartedAt >= 1000) {
+        consoleWindowStartedAt = now;
+        consoleWindowCount = 0;
+      }
+      if (consoleWindowCount >= 30) return;
+      consoleWindowCount += 1;
       logBrowser(
         `guest console tab=${tabIdFor() ?? '?'} level=${level} ${source.slice(0, 200)}:${line} ${message.slice(0, 500)}`,
       );
@@ -2093,7 +2159,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (!guestUrl && tabId) guestUrl = findTab(tabId)?.url ?? '';
     let listResult;
     try {
-      listResult = manager.listCapabilities('browser');
+      listResult = listBrowserCapabilities();
     } catch (error) {
       logCapability(`inject list failed: ${errorMessage(error)}`);
       return;
@@ -2172,7 +2238,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (typeof guest.insertCSS !== 'function') return;
     let listResult;
     try {
-      listResult = manager.listCapabilities('browser');
+      listResult = listBrowserCapabilities();
     } catch (error) {
       logCapability(`inject list failed: ${errorMessage(error)}`);
       return;
@@ -2218,7 +2284,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const siteTheme = currentEffectiveTheme();
     let listResult;
     try {
-      listResult = manager.listCapabilities('browser');
+      listResult = listBrowserCapabilities();
     } catch (error) {
       logCapability(`bootstrap list failed: ${errorMessage(error)}`);
       return empty;
@@ -3575,7 +3641,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function capabilitiesList(): unknown[] {
-    const result = manager.listCapabilities('browser');
+    const result = listBrowserCapabilities();
     if (!result.ok) throw new Error(result.message);
     return result.capabilities.map(capabilityView);
   }
@@ -3583,6 +3649,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function capabilitiesSetEnabled(id: string, enabledFlag: boolean): unknown {
     const result = manager.setCapabilityEnabled('browser', id, enabledFlag === true);
     if (!result.ok) throw new Error(result.message);
+    invalidateBrowserCapabilities();
     if (enabledFlag === true) injectAllGuests();
     startBackgroundFor(result.capability);
     return { ok: true };
@@ -3591,6 +3658,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function capabilitiesRollback(id: string): unknown {
     const result = manager.rollbackCapability('browser', id);
     if (!result.ok) throw new Error(result.message);
+    invalidateBrowserCapabilities();
     if (result.capability.enabled) injectAllGuests();
     startBackgroundFor(result.capability);
     return { ok: true };
@@ -3658,6 +3726,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function capabilitiesRemove(id: string): unknown {
     const result = manager.removeCapability('browser', id);
     if (!result.ok) throw new Error(result.message);
+    invalidateBrowserCapabilities();
     stopBackgroundFor(id);
     return { ok: true };
   }
@@ -3665,6 +3734,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function capabilitiesReload(id: string): unknown {
     const result = manager.readCapability('browser', id);
     if (!result.ok) throw new Error(result.message);
+    invalidateBrowserCapabilities();
     reloadAllGuests();
     startBackgroundFor(result.capability);
     return { ok: true };
@@ -4966,23 +5036,27 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function applyEmulatedThemeToGuest(guest: WebContentsLike): void {
-    if (themePreference === 'system') {
-      let attached = false;
-      try {
-        attached = typeof guest.debugger?.isAttached === 'function' && guest.debugger.isAttached() === true;
-      } catch {
-        attached = false;
-      }
-      if (!attached) return;
+    let attached = false;
+    try {
+      attached = typeof guest.debugger?.isAttached === 'function' && guest.debugger.isAttached() === true;
+    } catch {
+      attached = false;
     }
-    if (!ensureGuestDebugger(guest)) return;
+    if (themePreference === 'system' && !attached) {
+      guestEmulatedTheme.delete(guest);
+      return;
+    }
     const value = themePreference === 'system' ? '' : themePreference;
+    if (attached && guestEmulatedTheme.get(guest) === value) return;
+    if (!ensureGuestDebugger(guest)) return;
     try {
       const result = guest.debugger?.sendCommand?.('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-color-scheme', value }],
       });
+      guestEmulatedTheme.set(guest, value);
       if (result && typeof result.catch === 'function') {
         void result.catch((error: unknown) => {
+          guestEmulatedTheme.delete(guest);
           logBrowser(`emulated theme failed: ${errorMessage(error)}`);
         });
       }
@@ -4999,8 +5073,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   function sendSiteThemeToGuest(guest: WebContentsLike): void {
     if (!isGuestAlive(guest) || typeof guest.send !== 'function') return;
+    const theme = currentEffectiveTheme();
+    if (guestSentSiteTheme.get(guest) === theme) return;
     try {
-      guest.send(ENV_BROWSER_IPC.siteTheme, { theme: currentEffectiveTheme() });
+      guest.send(ENV_BROWSER_IPC.siteTheme, { theme });
+      guestSentSiteTheme.set(guest, theme);
     } catch {
       // A closing guest can drop theme notifications.
     }
@@ -5474,7 +5551,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (!enabled || !backgroundManager) return;
     let listed;
     try {
-      listed = manager.listCapabilities('browser');
+      listed = listBrowserCapabilities();
     } catch (error) {
       logCapability(`background list failed: ${errorMessage(error)}`);
       return;

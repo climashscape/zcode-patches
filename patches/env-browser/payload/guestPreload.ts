@@ -700,7 +700,8 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
       // Website theme sync is best-effort and must never break page scripts.
     }
   };
-  if (typeof ipcRenderer.on === 'function') {
+  const topFrame = isTopFrame();
+  if (typeof ipcRenderer.on === 'function' && topFrame) {
     try {
       ipcRenderer.on(ENV_BROWSER_IPC.siteTheme, (_event: unknown, payload: unknown) => {
         const record =
@@ -772,6 +773,9 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
       // Without the isolated bridge, isolated scripts fail closed with ENV_BRIDGE_UNAVAILABLE.
     }
   }
+  // Password autofill stays available in sub-frames (OAuth and embedded
+  // sign-in widgets live there); only the site-theme listener is top-frame
+  // scoped because theme sync never runs in sub-frames.
   installPasswordAutofill(ipcRenderer);
 
   const executeInMainWorld = (code: string): void => {
