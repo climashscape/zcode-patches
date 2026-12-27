@@ -229,12 +229,15 @@ function installPasswordAutofill(ipcRenderer: GuestPreloadElectronLike['ipcRende
   };
 
   const closeMenu = (): void => {
-    if (menu) menu.hidden = true;
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
   };
 
+  let buttonVisible: boolean | null = null;
   // Inline display on the button overrides the UA [hidden] rule, so hide explicitly.
   const setButtonVisible = (visible: boolean): void => {
-    if (!button) return;
+    if (!button || buttonVisible === visible) return;
+    buttonVisible = visible;
     button.hidden = !visible;
     button.style.display = visible ? 'inline-flex' : 'none';
   };
@@ -647,14 +650,6 @@ function installPasswordAutofill(ipcRenderer: GuestPreloadElectronLike['ipcRende
   });
   window.addEventListener('focus', scheduleRefresh);
   const start = (): void => {
-    try {
-      if (typeof MutationObserver === 'function' && document.documentElement) {
-        const observer = new MutationObserver(scheduleRefresh);
-        observer.observe(document.documentElement, { childList: true, subtree: true });
-      }
-    } catch {
-      // Some stripped-down guests do not provide MutationObserver.
-    }
     refresh();
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(() => refresh());

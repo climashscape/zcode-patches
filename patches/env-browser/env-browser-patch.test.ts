@@ -883,6 +883,8 @@ function setupLauncher(
       'libffmpeg.so',
       'libvulkan.so.1',
       'libvk_swiftshader.so',
+      'vk_swiftshader_icd.json',
+      'chrome_crashpad_handler',
     ]) {
       writeFileSync(join(runtimeSourceDir, name), `stub:${name}\n`);
     }
@@ -1167,6 +1169,8 @@ describe('env-browser launcher mode', () => {
     expect(readFileSync(join(runtimeRoot, 'zcode'), 'utf8')).toBe('#!/bin/sh\necho fake-zcode\n');
     expect(statSync(join(runtimeRoot, 'zcode')).mode & 0o777).toBe(0o755);
     expect(statSync(join(runtimeRoot, 'resources.pak')).mode & 0o777).toBe(0o644);
+    expect(statSync(join(runtimeRoot, 'vk_swiftshader_icd.json')).mode & 0o777).toBe(0o644);
+    expect(statSync(join(runtimeRoot, 'chrome_crashpad_handler')).mode & 0o777).toBe(0o755);
     expect(existsSync(join(runtimeRoot, 'locales', 'zh-CN.pak'))).toBe(true);
 
     const appDir = join(runtimeRoot, 'resources', 'app');
@@ -5152,12 +5156,10 @@ describe('env-browser Firefox local import', () => {
       error: { code: 'invalid-params' },
     });
 
-    // Theme: get, preference changes emulated media on every guest and push a theme event.
+    // Theme: get, preference changes attach lazily and emulate media on guests.
     await expect(request('theme.get', {})).resolves.toEqual({ ok: true, value: 'light' });
-    expect(guest.debugger.commands).toContainEqual({
-      method: 'Emulation.setEmulatedMedia',
-      params: { features: [{ name: 'prefers-color-scheme', value: '' }] },
-    });
+    expect(guest.debugger.attachCalls).toBe(0);
+    expect(guest.debugger.commands).toEqual([]);
     await harness.call('ui', 'setThemePreference', ['dark']);
     expect(guest.debugger.commands).toContainEqual({
       method: 'Emulation.setEmulatedMedia',

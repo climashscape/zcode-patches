@@ -1296,6 +1296,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   const installRequestDiagnostics = (): void => {
     if (data.standalone !== true) return;
+    if (readProcessEnv().ZCODE_BROWSER_REQUEST_DIAGNOSTICS !== '1') return;
     const webRequest = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION)?.webRequest;
     if (!webRequest) return;
     const filter = { urls: ['http://*/*', 'https://*/*'] };
@@ -1911,6 +1912,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     on('destroyed', () => {
       cleanupGuest(wcId);
     });
+    applyEmulatedThemeToGuest(guest);
   }
 
   /**
@@ -4956,6 +4958,15 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function applyEmulatedThemeToGuest(guest: WebContentsLike): void {
+    if (themePreference === 'system') {
+      let attached = false;
+      try {
+        attached = typeof guest.debugger?.isAttached === 'function' && guest.debugger.isAttached() === true;
+      } catch {
+        attached = false;
+      }
+      if (!attached) return;
+    }
     if (!ensureGuestDebugger(guest)) return;
     const value = themePreference === 'system' ? '' : themePreference;
     try {

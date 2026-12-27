@@ -101,6 +101,8 @@ export const RUNTIME_SUPPORT_FILES: readonly RuntimeSupportFile[] = [
   { name: 'libffmpeg.so', mode: 0o644, required: false },
   { name: 'libvulkan.so.1', mode: 0o644, required: false },
   { name: 'libvk_swiftshader.so', mode: 0o644, required: false },
+  { name: 'vk_swiftshader_icd.json', mode: 0o644, required: false },
+  { name: 'chrome_crashpad_handler', mode: 0o755, required: false },
 ];
 
 export interface RuntimeLayout {
