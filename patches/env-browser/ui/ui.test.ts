@@ -2470,6 +2470,18 @@ describe('能力界面槽位', () => {
     startBrowser(bridge);
     await settle();
 
+    const webview = q<HTMLElement>('webview');
+    webview.getBoundingClientRect = () => ({
+      x: 12,
+      y: 76,
+      top: 76,
+      left: 12,
+      width: 900,
+      height: 600,
+      right: 912,
+      bottom: 676,
+      toJSON: () => ({}),
+    });
     const menu = q<HTMLElement>('#page-menu');
     const labels = () => Array.from(menu.querySelectorAll('.page-menu-item')).map((node) => node.textContent);
     emitPageMenu({

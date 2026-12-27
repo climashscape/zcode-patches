@@ -2733,17 +2733,13 @@
     return items;
   }
 
-  /** Map a click point inside the guest to window coordinates. */
+  /**
+   * Electron's guest `context-menu` params already use window client
+   * coordinates (the same space as the browser chrome), so they are used as is.
+   * Adding the webview rect on top of them shifts the menu by the toolbar height.
+   */
   function pageMenuPoint(menu) {
-    const host = state.webviews.get(String(menu.tabId));
-    let left = 0;
-    let top = 0;
-    if (host && typeof host.getBoundingClientRect === 'function') {
-      const rect = host.getBoundingClientRect();
-      left = rect.left;
-      top = rect.top;
-    }
-    return { x: left + (Number(menu.x) || 0), y: top + (Number(menu.y) || 0) };
+    return { x: Number(menu.x) || 0, y: Number(menu.y) || 0 };
   }
 
   function openPageMenu(rawMenu) {
