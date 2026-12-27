@@ -616,50 +616,73 @@
     let value = String(input === null || input === undefined ? '' : input).trim();
     if (!value) return { error: '请输入网址' };
     if (/\s/.test(value)) return { error: '地址格式无效，请输入完整网址' };
-    const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value);
-    if (schemeMatch) {
-      const scheme = `${schemeMatch[1].toLowerCase()}:`;
-      if (!['http:', 'https:', 'file:', 'about:', 'ftp:', 'zcode:'].includes(scheme)) {
-        return { error: `不支持的协议：${scheme.slice(0, -1)}` };
-      }
-      if (scheme === 'about:') {
-        const rest = value.slice(6).replace(/^\/+/, '').toLowerCase();
-        if (!rest) return { error: '地址格式无效' };
-        if (rest === 'blank' || rest === 'newtab') return { url: `about:${rest}` };
-        return { url: value };
-      }
-      if (scheme === 'file:') {
-        try {
-          const parsed = new URL(value);
-          if (!parsed.pathname) return { error: '文件地址无效' };
-          return { url: parsed.href };
-        } catch {
-          return { error: '地址格式无效' };
-        }
-      }
-      if (scheme === 'http:' || scheme === 'https:' || scheme === 'ftp:') {
-        try {
-          const parsed = new URL(value);
-          if (!parsed.hostname) return { error: '地址格式无效' };
-          return { url: parsed.href };
-        } catch {
-          return { error: '地址格式无效' };
-        }
-      }
-      return { url: value };
-    }
     if (value.startsWith('//')) value = value.slice(2);
     const isLocal =
       /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[[0-9a-f:.]+\])(:\d+)?(\/|$)/i.test(value);
+    if (!isLocal) {
+      const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value);
+      if (schemeMatch) {
+        const scheme = `${schemeMatch[1].toLowerCase()}:`;
+        if (!['http:', 'https:', 'file:', 'about:', 'ftp:', 'zcode:'].includes(scheme)) {
+          return { error: `不支持的协议：${scheme.slice(0, -1)}` };
+        }
+        if (scheme === 'about:') {
+          const rest = value.slice(6).replace(/^\/+/, '').toLowerCase();
+          if (!rest) return { error: '地址格式无效' };
+          if (rest === 'blank' || rest === 'newtab') return { url: `about:${rest}` };
+          return { url: value };
+        }
+        if (scheme === 'file:') {
+          try {
+            const parsed = new URL(value);
+            if (!parsed.pathname) return { error: '文件地址无效' };
+            return { url: parsed.href };
+          } catch {
+            return { error: '地址格式无效' };
+          }
+        }
+        if (scheme === 'http:' || scheme === 'https:' || scheme === 'ftp:') {
+          try {
+            const parsed = new URL(value);
+            if (!parsed.hostname) return { error: '地址格式无效' };
+            return { url: parsed.href };
+          } catch {
+            return { error: '地址格式无效' };
+          }
+        }
+        return { url: value };
+      }
+    }
     const candidate = `${isLocal ? 'http' : 'https'}://${value}`;
     try {
       const parsed = new URL(candidate);
       if (!parsed.hostname) return { error: '地址格式无效' };
-      if (!isLocal && !parsed.hostname.includes('.')) return { error: '地址格式无效，请输入完整网址' };
+      if (!isLocal && !parsed.hostname.includes('.')) {
+        return { error: '地址格式无效，请输入完整网址' };
+      }
       return { url: parsed.href };
     } catch {
       return { error: '地址格式无效，请输入完整网址' };
     }
+  }
+
+  function looksLikeSearchQuery(value) {
+    if (/\s/.test(value)) return true;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return false;
+    if (value.startsWith('//')) return false;
+    if (/^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[[0-9a-f:.]+\])(:\d+)?(\/|$)/i.test(value)) {
+      return false;
+    }
+    return !value.includes('.');
+  }
+
+  function resolveAddressInput(input) {
+    const value = String(input === null || input === undefined ? '' : input).trim();
+    if (!value) return { error: '请输入网址或搜索内容' };
+    const parsed = normalizeAddress(value);
+    if (!parsed.error) return parsed;
+    if (!looksLikeSearchQuery(value)) return parsed;
+    return { url: `${SEARCH_URL}${encodeURIComponent(value)}`, search: true };
   }
 
   function safeFaviconUrl(value) {
@@ -2353,7 +2376,7 @@
   }
 
   async function submitAddress() {
-    const parsed = normalizeAddress(els.addressInput.value);
+    const parsed = resolveAddressInput(els.addressInput.value);
     if (parsed.error) {
       els.addressInput.setAttribute('aria-invalid', 'true');
       showToast(parsed.error, 'error');

@@ -1052,13 +1052,6 @@ describe('独立浏览器界面', () => {
 
     const form = q<HTMLFormElement>('#address-form');
     const input = q<HTMLInputElement>('#address-input');
-    setInput(input, 'not a url');
-    submitForm(form);
-    await settle();
-    expect(q<HTMLElement>('#toast').hidden).toBe(false);
-    expect(q('#toast').textContent).toContain('地址格式无效');
-    expect(called(state, 'tabs', 'navigate')).toBe(false);
-
     setInput(input, 'example.com/path');
     submitForm(form);
     await settle();
@@ -1066,6 +1059,29 @@ describe('独立浏览器界面', () => {
     expect(q<HTMLInputElement>('#address-input').value).toBe('https://example.com/path');
     expect(qa('[data-panel="newtab"]').length).toBe(0);
     expect(q('webview[data-tab-id="tab-1"]').getAttribute('src')).toBe('https://example.com/path');
+
+    setInput(input, 'not a url');
+    submitForm(form);
+    await settle();
+    expect(lastCall(state, 'tabs', 'navigate')?.args[1]).toBe('https://www.bing.com/search?q=not%20a%20url');
+    expect(q<HTMLElement>('#toast').hidden).toBe(true);
+
+    setInput(input, 'javascript:alert(1)');
+    submitForm(form);
+    await settle();
+    expect(q('#toast').textContent).toContain('不支持的协议');
+
+    setInput(input, 'localhost:3000/path');
+    submitForm(form);
+    await settle();
+    expect(lastCall(state, 'tabs', 'navigate')?.args[1]).toBe('http://localhost:3000/path');
+
+    setInput(input, '天气');
+    submitForm(form);
+    await settle();
+    expect(lastCall(state, 'tabs', 'navigate')?.args[1]).toBe(
+      'https://www.bing.com/search?q=%E5%A4%A9%E6%B0%94',
+    );
 
     keydown('l', { ctrlKey: true });
     expect(document.activeElement).toBe(input);
