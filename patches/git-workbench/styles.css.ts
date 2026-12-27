@@ -382,11 +382,9 @@ section[data-testid="git-pane"][data-zp-git-mode="history"] > [data-testid="git-
 .zp-gw-refs {
   display: inline-flex;
   min-width: 0;
-  max-width: 55%;
   flex-shrink: 0;
   align-items: center;
   gap: 3px;
-  overflow: hidden;
 }
 
 .zp-gw-ref {
@@ -414,12 +412,6 @@ section[data-testid="git-pane"][data-zp-git-mode="history"] > [data-testid="git-
 
 .zp-gw-ref[data-kind="tag"] {
   border-color: color-mix(in oklab, var(--color-success) 45%, var(--color-border));
-}
-
-.zp-gw-ref-more {
-  flex-shrink: 0;
-  color: var(--color-foreground-subtlest);
-  font-size: var(--text-ui-sm);
 }
 
 .zp-gw-commit-subject {

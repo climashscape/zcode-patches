@@ -288,10 +288,12 @@ interface FakeBrowserWindow {
   destroyed: boolean;
   shown: number;
   focused: number;
+  focusedNow: boolean;
   menuSet: boolean;
   menuBarVisible: boolean | undefined;
   emit(event: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
+  isFocused(): boolean;
   close(): void;
   show(): void;
   focus(): void;
@@ -326,6 +328,7 @@ interface FakeElectronHarness {
   appEvent(): { sender: Record<string, unknown>; senderFrame: unknown };
   appInvoke(channel: string): unknown;
   setNativeTheme(dark: boolean): void;
+  emitCookieChange(cookie: Record<string, unknown>, removed?: boolean): void;
 }
 
 function createFakeElectron(): FakeElectronHarness {
@@ -343,6 +346,10 @@ function createFakeElectron(): FakeElectronHarness {
   const protocolHandlers = new Map<string, (request: unknown) => unknown>();
   const cookieKey = (domain: string, pathValue: string, name: string): string =>
     `${domain}\u0000${pathValue}\u0000${name}`;
+  const cookieListeners = new Set<(...args: unknown[]) => void>();
+  const emitCookieChange = (cookie: Record<string, unknown>, removed = false): void => {
+    for (const listener of [...cookieListeners]) listener({}, cookie, 'explicit', removed);
+  };
   const cookies = {
     get: () => Promise.resolve([...cookieJar.values()].map((cookie) => ({ ...cookie }))),
     set: (details: {
@@ -385,6 +392,12 @@ function createFakeElectron(): FakeElectronHarness {
       return Promise.resolve();
     },
     flushStore: () => Promise.resolve(),
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event === 'changed') cookieListeners.add(listener);
+    },
+    removeListener(event: string, listener: (...args: unknown[]) => void) {
+      if (event === 'changed') cookieListeners.delete(listener);
+    },
   };
   let nextWindowId = 100;
 
@@ -397,6 +410,7 @@ function createFakeElectron(): FakeElectronHarness {
     destroyed = false;
     shown = 0;
     focused = 0;
+    focusedNow = false;
     menuSet = false;
     menuBarVisible: boolean | undefined = undefined;
     constructor(options: Record<string, unknown>) {
@@ -411,6 +425,9 @@ function createFakeElectron(): FakeElectronHarness {
     }
     isDestroyed(): boolean {
       return this.destroyed;
+    }
+    isFocused(): boolean {
+      return this.focusedNow;
     }
     close(): void {
       if (this.destroyed) return;
@@ -597,6 +614,7 @@ function createFakeElectron(): FakeElectronHarness {
     appEvent,
     appInvoke,
     setNativeTheme,
+    emitCookieChange,
   };
 }
 
@@ -1266,6 +1284,170 @@ describe('env-browser launcher mode', () => {
     expect(wrapper).toContain('if (!linked && !fs.existsSync(privateCookies)) {');
     expect(wrapper).not.toContain('/tmp/zcode-fake-userdata');
     expect(wrapper).not.toContain('app.setPath(\'sessionData\', "/tmp/zcode-fake-session")');
+  });
+
+  it('syncs shared browser cookies both ways and reloads matching built-in pages', async () => {
+    const setup = setupLauncher({
+      enabled: false,
+      openOnStartup: false,
+      kill: () => {},
+      pidAlive: (pid) => pid === 12345,
+    });
+    const { harness, controller, stateDir } = setup;
+    const listeners = new Set<(...args: unknown[]) => void>();
+    const setCalls: Array<Record<string, unknown>> = [];
+    const removeCalls: Array<{ url: string; name: string }> = [];
+    const cookies = {
+      on(event: string, listener: (...args: unknown[]) => void) {
+        if (event === 'changed') listeners.add(listener);
+      },
+      removeListener(event: string, listener: (...args: unknown[]) => void) {
+        if (event === 'changed') listeners.delete(listener);
+      },
+      set(details: Record<string, unknown>) {
+        setCalls.push(details);
+        return Promise.resolve();
+      },
+      remove(url: string, name: string) {
+        removeCalls.push({ url, name });
+        return Promise.resolve();
+      },
+      flushStore() {
+        return Promise.resolve();
+      },
+    };
+    const session = { cookies };
+    const reloads: string[] = [];
+    const pages = [
+      { session, getURL: () => 'https://github.com/climashscape', reload: () => reloads.push('github') },
+      { session: {}, getURL: () => 'https://github.com/other-session', reload: () => reloads.push('other') },
+      { session, getURL: () => 'https://example.com/', reload: () => reloads.push('example') },
+    ];
+    harness.electron.session = {
+      fromPartition: (partition: string) => (partition === 'persist:zcode-embedded-browser' ? session : null),
+    };
+    harness.electron.webContents = { getAllWebContents: () => pages };
+    const BrowserWindowCtor = harness.electron.BrowserWindow as Record<string, unknown>;
+    let focused = false;
+    BrowserWindowCtor.getFocusedWindow = () => (focused ? { isFocused: () => true } : null);
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stateDir, 'browser.pid'), '12345\n');
+
+    setup.runtimeApi.apply(computeState({ [UNIT]: true }, {}, CATALOG));
+    await controller.ready;
+
+    const emit = (cookie: Record<string, unknown>, removed = false): void => {
+      for (const listener of [...listeners]) listener({}, cookie, 'explicit', removed);
+    };
+    emit({
+      name: 'user_session',
+      value: 'abc',
+      domain: '.github.com',
+      hostOnly: false,
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      session: false,
+      expirationDate: 1900000000,
+    });
+    const zcodeSpool = join(stateDir, 'cookie-sync', 'zcode.json');
+    await waitFor(() => existsSync(zcodeSpool), 3000);
+    const localMessage = JSON.parse(readFileSync(zcodeSpool, 'utf8')) as {
+      changes: Array<{ cookie: { name: string } }>;
+    };
+    expect(localMessage.changes[0]!.cookie.name).toBe('user_session');
+
+    mkdirSync(join(stateDir, 'cookie-sync'), { recursive: true });
+    writeFileSync(
+      join(stateDir, 'cookie-sync', 'standalone.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: Date.now(),
+        changes: [
+          {
+            removed: false,
+            cookie: {
+              name: 'user_session',
+              value: 'xyz',
+              domain: '.github.com',
+              hostOnly: false,
+              path: '/',
+              secure: true,
+              httpOnly: true,
+              session: false,
+              expirationDate: 1900000000,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => setCalls.length === 1, 3000);
+    const standaloneSpool = join(stateDir, 'cookie-sync', 'standalone.json');
+    const standaloneClaim = join(stateDir, 'cookie-sync', 'standalone.claim.json');
+    await waitFor(() => !existsSync(standaloneSpool) && !existsSync(standaloneClaim), 3000);
+    expect(reloads).toEqual([]);
+    focused = true;
+    harness.appEmit('browser-window-focus');
+    await waitFor(() => reloads.includes('github'), 3000);
+    expect(setCalls[0]).toMatchObject({
+      name: 'user_session',
+      value: 'xyz',
+      domain: '.github.com',
+      url: 'https://github.com/',
+    });
+    expect(reloads).toEqual(['github']);
+
+    writeFileSync(
+      standaloneSpool,
+      JSON.stringify({
+        schemaVersion: 1,
+        version: Date.now() + 1000,
+        changes: [
+          {
+            removed: false,
+            cookie: {
+              name: 'dotcom_user',
+              value: 'climashscape',
+              domain: '.github.com',
+              hostOnly: false,
+              path: '/',
+              secure: true,
+              httpOnly: true,
+              session: true,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => setCalls.length === 2, 3000);
+    await waitFor(() => reloads.length === 2, 3000);
+    expect(reloads).toEqual(['github', 'github']);
+
+    emit(
+      {
+        name: 'user_session',
+        value: '',
+        domain: '.github.com',
+        hostOnly: false,
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        session: false,
+        expirationDate: 1900000000,
+      },
+      true,
+    );
+    await waitFor(() => {
+      if (!existsSync(zcodeSpool)) return false;
+      const message = JSON.parse(readFileSync(zcodeSpool, 'utf8')) as {
+        changes: Array<{ removed: boolean }>;
+      };
+      return message.changes.some((change) => change.removed);
+    }, 3000);
+
+    harness.appEmit('will-quit');
+    expect(existsSync(join(stateDir, 'cookie-sync', 'zcode-main.pid'))).toBe(false);
+    expect(removeCalls).toEqual([]);
   });
 
   it('stays idle while off, then materializes and spawns when switched on', async () => {
@@ -2580,6 +2762,110 @@ describe('env-browser main payload lifecycle', () => {
 
     expect(wc.windowOpenHandler).toBeTruthy();
     expect(wc.windowOpenHandler?.({ url: 'https://example.com/' })).toEqual({ action: 'deny' });
+  });
+
+  it('syncs shared cookies in standalone mode and reloads focused matching guests', async () => {
+    const { harness, controller, stateDir } = setup({ enabled: true, standalone: true });
+    await controller.ready;
+    await waitFor(() => harness.windows.length > 0);
+    const win = harness.windows[0]!;
+    const guest = createFakeWebContents(641);
+    guest.url = 'https://github.com/climashscape';
+    const other = createFakeWebContents(642);
+    other.url = 'https://example.com/';
+    harness.webContentsById.set(641, guest);
+    harness.webContentsById.set(642, other);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+    win.webContents.emit('did-attach-webview', {}, other, {});
+    const syncDir = join(stateDir, 'cookie-sync');
+    mkdirSync(syncDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(syncDir, 'zcode-main.pid'), `${process.pid}\n`, { mode: 0o600 });
+
+    harness.emitCookieChange({
+      name: 'local_login',
+      value: '1',
+      domain: 'example.com',
+      hostOnly: true,
+      path: '/',
+      secure: true,
+      httpOnly: false,
+      session: true,
+    });
+    const ownSpool = join(syncDir, 'standalone.json');
+    await waitFor(() => existsSync(ownSpool), 3000);
+    const ownMessage = JSON.parse(readFileSync(ownSpool, 'utf8')) as {
+      changes: Array<{ cookie: { name: string } }>;
+    };
+    expect(ownMessage.changes[0]!.cookie.name).toBe('local_login');
+
+    const peerSpool = join(syncDir, 'zcode.json');
+    const peerClaim = join(syncDir, 'zcode.claim.json');
+    writeFileSync(
+      peerSpool,
+      JSON.stringify({
+        schemaVersion: 1,
+        version: Date.now(),
+        changes: [
+          {
+            removed: false,
+            cookie: {
+              name: 'user_session',
+              value: 'abc',
+              domain: '.github.com',
+              hostOnly: false,
+              path: '/',
+              secure: true,
+              httpOnly: true,
+              session: false,
+              expirationDate: 1900000000,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(
+      () => harness.cookieJar.size === 1 && !existsSync(peerSpool) && !existsSync(peerClaim),
+      3000,
+    );
+    expect([...harness.cookieJar.values()][0]).toMatchObject({
+      name: 'user_session',
+      value: 'abc',
+      domain: '.github.com',
+    });
+    expect(guest.reloadCount).toBe(0);
+    expect(other.reloadCount).toBe(0);
+
+    win.focusedNow = true;
+    win.emit('focus');
+    await waitFor(() => guest.reloadCount === 1, 3000);
+    expect(other.reloadCount).toBe(0);
+
+    writeFileSync(
+      peerSpool,
+      JSON.stringify({
+        schemaVersion: 1,
+        version: Date.now() + 1000,
+        changes: [
+          {
+            removed: false,
+            cookie: {
+              name: 'dotcom_user',
+              value: 'climashscape',
+              domain: 'github.com',
+              hostOnly: true,
+              path: '/',
+              secure: true,
+              httpOnly: true,
+              session: true,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => harness.cookieJar.size === 2, 3000);
+    await waitFor(() => guest.reloadCount === 2, 3000);
+    expect(other.reloadCount).toBe(0);
+    harness.appEmit('will-quit');
   });
 
   it('rejects untrusted senders for the browser and app bridges', async () => {

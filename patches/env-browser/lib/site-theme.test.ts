@@ -8,6 +8,18 @@ import {
   normalizeSiteTheme,
 } from './site-theme.js';
 
+const happySettings = (
+  window as unknown as {
+    happyDOM?: {
+      settings?: { disableCSSFileLoading?: boolean; handleDisabledFileLoadingAsSuccess?: boolean };
+    };
+  }
+).happyDOM?.settings;
+if (happySettings) {
+  happySettings.disableCSSFileLoading = true;
+  happySettings.handleDisabledFileLoadingAsSuccess = true;
+}
+
 function memoryStorage(): Storage {
   const data = new Map<string, string>();
   return {
@@ -64,6 +76,7 @@ function resetDocument(): void {
   document.body.removeAttribute('class');
   document.body.innerHTML = '';
   document.head.querySelectorAll('style').forEach((node) => node.remove());
+  document.head.querySelectorAll('link[rel]').forEach((node) => node.remove());
   document.head.querySelectorAll('meta[name="color-scheme"]').forEach((meta) => meta.remove());
   try {
     window.localStorage.clear();
@@ -286,6 +299,73 @@ describe('site theme sync helpers', () => {
     controller.setTheme('light');
     expect(document.documentElement.classList.contains('bili_dark')).toBe(false);
     expect(document.body.classList.contains('b_dark')).toBe(false);
+    controller.dispose();
+  });
+
+  it('swaps server-rendered light and dark stylesheet links without touching other links', () => {
+    const addLink = (attrs: Record<string, string>): HTMLLinkElement => {
+      const link = document.createElement('link');
+      for (const [name, value] of Object.entries(attrs)) link.setAttribute(name, value);
+      document.head.appendChild(link);
+      return link;
+    };
+    const palette = addLink({
+      id: '__css-map__',
+      rel: 'stylesheet',
+      href: 'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/light.css?v=1',
+    });
+    const themed = addLink({ rel: 'stylesheet', href: 'https://cdn.example/assets/theme-light.css' });
+    const syntax = addLink({ rel: 'stylesheet', href: 'https://cdn.example/assets/prism-light.css' });
+    const component = addLink({ rel: 'stylesheet', href: 'https://cdn.example/assets/style-dark.css' });
+    const conditional = addLink({
+      rel: 'stylesheet',
+      href: 'https://cdn.example/assets/dark.css',
+      media: '(prefers-color-scheme: dark)',
+    });
+    const alternate = addLink({
+      rel: 'alternate stylesheet',
+      href: 'https://cdn.example/assets/light.css',
+    });
+
+    applySiteThemeToDocument(document, window, 'dark');
+
+    expect(palette.getAttribute('href')).toBe(
+      'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/dark.css?v=1',
+    );
+    expect(themed.getAttribute('href')).toBe('https://cdn.example/assets/theme-dark.css');
+    expect(syntax.getAttribute('href')).toBe('https://cdn.example/assets/prism-light.css');
+    expect(component.getAttribute('href')).toBe('https://cdn.example/assets/style-dark.css');
+    expect(conditional.getAttribute('href')).toBe('https://cdn.example/assets/dark.css');
+    expect(alternate.getAttribute('href')).toBe('https://cdn.example/assets/light.css');
+
+    applySiteThemeToDocument(document, window, 'light');
+
+    expect(palette.getAttribute('href')).toBe(
+      'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/light.css?v=1',
+    );
+    expect(themed.getAttribute('href')).toBe('https://cdn.example/assets/theme-light.css');
+    expect(component.getAttribute('href')).toBe('https://cdn.example/assets/style-dark.css');
+  });
+
+  it('switches a Bilibili-style stylesheet link on the first load and writes the theme cookie', () => {
+    const link = document.createElement('link');
+    link.id = '__css-map__';
+    link.setAttribute('rel', 'stylesheet');
+    link.setAttribute('href', 'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/light.css');
+    document.head.appendChild(link);
+    document.cookie = 'theme_style=light; path=/';
+
+    const controller = installSiteThemeSync(document, window, 'dark');
+
+    expect(link.getAttribute('href')).toBe('https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/dark.css');
+    expect(document.cookie).toContain('theme_style=dark');
+
+    controller.setTheme('light');
+
+    expect(link.getAttribute('href')).toBe(
+      'https://s1.hdslb.com/bfs/seed/jinkela/short/bili-theme/light.css',
+    );
+    expect(document.cookie).toContain('theme_style=light');
     controller.dispose();
   });
 

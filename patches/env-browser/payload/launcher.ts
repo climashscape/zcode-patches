@@ -28,6 +28,11 @@ import {
   ENV_BROWSER_UNIT,
   type EnvBrowserOpenSessionHandoff,
 } from './protocol.js';
+import {
+  installCookieSyncBridge,
+  urlMatchesCookieDomains,
+  type CookieSyncBridge,
+} from '../lib/cookie-sync.js';
 
 export interface LauncherData {
   uiAssets?: unknown;
@@ -227,10 +232,24 @@ interface LauncherIpcMainLike {
   on?(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): unknown;
 }
 
+interface LauncherCookiesLike {
+  set(details: Record<string, unknown>): unknown;
+  remove(url: string, name: string): unknown;
+  flushStore?(): unknown;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+interface LauncherSessionLike {
+  cookies?: LauncherCookiesLike;
+}
+
 interface LauncherElectronLike {
   app?: LauncherAppLike;
   ipcMain?: LauncherIpcMainLike;
-  BrowserWindow?: { getAllWindows?(): unknown[] };
+  BrowserWindow?: { getAllWindows?(): unknown[]; getFocusedWindow?(): unknown };
+  session?: { fromPartition?(partition: string): LauncherSessionLike };
+  webContents?: { getAllWebContents?(): unknown[] };
 }
 
 export interface MaterializeRuntimeOptions {
@@ -742,6 +761,110 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
   let startupOpened = false;
   let defaultBrowserAttempted = false;
   let lastDesktopSignature = '';
+  let cookieSyncBridge: CookieSyncBridge | null = null;
+  let sharedCookieSession: LauncherSessionLike | null = null;
+  const pendingCookieSyncDomains = new Set<string>();
+
+  function hasFocusedAppWindow(): boolean {
+    try {
+      if (electron?.BrowserWindow?.getFocusedWindow?.()) return true;
+      const windows = electron?.BrowserWindow?.getAllWindows?.();
+      if (Array.isArray(windows)) {
+        for (const window of windows) {
+          const record = readRecord(window);
+          if (
+            record &&
+            typeof record.isFocused === 'function' &&
+            (record.isFocused as () => unknown).call(window) === true
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Missing window enumeration falls through to the focus event.
+    }
+    return false;
+  }
+
+  function reloadEmbeddedBrowserPages(): void {
+    if (pendingCookieSyncDomains.size === 0 || !hasFocusedAppWindow()) return;
+    const contents = electron?.webContents?.getAllWebContents?.();
+    if (!Array.isArray(contents)) return;
+    const domains = [...pendingCookieSyncDomains];
+    pendingCookieSyncDomains.clear();
+    for (const raw of contents) {
+      const contentsRecord = readRecord(raw);
+      if (!contentsRecord) continue;
+      if (sharedCookieSession && contentsRecord.session && contentsRecord.session !== sharedCookieSession) {
+        continue;
+      }
+      const url =
+        typeof contentsRecord.getURL === 'function' ? (contentsRecord.getURL as () => unknown).call(raw) : '';
+      if (typeof url !== 'string' || !urlMatchesCookieDomains(url, domains)) continue;
+      try {
+        if (typeof contentsRecord.reload === 'function') {
+          (contentsRecord.reload as () => unknown).call(raw);
+        }
+      } catch {
+        // One built-in browser page failing to reload must not block the rest.
+      }
+    }
+  }
+
+  function scheduleCookieSyncReload(domains: string[]): void {
+    // Remember affected domains and refresh only while a ZCode window has
+    // focus; reload-driven cookie churn cannot ping-pong between browsers.
+    for (const domain of domains) {
+      if (domain) pendingCookieSyncDomains.add(domain);
+    }
+    if (pendingCookieSyncDomains.size > 0) reloadEmbeddedBrowserPages();
+  }
+
+  function removeCookieSyncPidFile(): void {
+    try {
+      const pidPath = join(stateDir, 'cookie-sync', 'zcode-main.pid');
+      if (fs.existsSync(pidPath)) fs.rmSync(pidPath, { force: true });
+    } catch {
+      // Best-effort cleanup on quit.
+    }
+  }
+
+  function installLauncherCookieSync(): void {
+    if (cookieSyncBridge) return;
+    try {
+      const sessionApi = electron?.session?.fromPartition?.('persist:zcode-embedded-browser');
+      const cookies = sessionApi?.cookies;
+      if (
+        !sessionApi ||
+        !cookies ||
+        typeof cookies.set !== 'function' ||
+        typeof cookies.remove !== 'function'
+      ) {
+        return;
+      }
+      sharedCookieSession = sessionApi;
+      try {
+        const syncDir = join(stateDir, 'cookie-sync');
+        ensurePrivateDir(fs, syncDir);
+        writeFileAtomic(fs, join(syncDir, 'zcode-main.pid'), `${process.pid}\n`, 0o600);
+      } catch (error) {
+        log(`cookie sync pid write failed: ${errorMessage(error)}`);
+      }
+      cookieSyncBridge = installCookieSyncBridge({
+        fs,
+        path: { join },
+        stateDir,
+        cookies,
+        role: 'zcode',
+        peerRunning: () => livePid() !== null,
+        onRemoteChanges: scheduleCookieSyncReload,
+        log: (message) => log(`cookie sync: ${message}`),
+      });
+    } catch (error) {
+      log(`cookie sync setup failed: ${errorMessage(error)}`);
+    }
+  }
 
   // Workspace/session handoff from the standalone browser. The official
   // --open-workspace flow only opens a draft, so this path delivers a
@@ -848,6 +971,13 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
         });
       } catch {
         // Second-instance listening is required for the running-app path.
+      }
+      try {
+        app.on('browser-window-focus', () => {
+          if (pendingCookieSyncDomains.size > 0) reloadEmbeddedBrowserPages();
+        });
+      } catch {
+        // Focus events are optional.
       }
     }
     try {
@@ -1129,6 +1259,7 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     if (next === enabled) return;
     enabled = next;
     if (enabled) {
+      installLauncherCookieSync();
       if (appReady) {
         const layout = ensureRuntime();
         if (layout) spawnWithLayout(layout, pendingUrl);
@@ -1138,6 +1269,11 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     } else {
       pendingOpen = false;
       pendingUrl = null;
+      cookieSyncBridge?.flush();
+      cookieSyncBridge?.dispose();
+      cookieSyncBridge = null;
+      pendingCookieSyncDomains.clear();
+      removeCookieSyncPidFile();
       closeWindow();
     }
   }
@@ -1283,6 +1419,16 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
     } catch (error) {
       log(`register second-instance listener failed: ${errorMessage(error)}`);
     }
+    try {
+      app.on('will-quit', () => {
+        cookieSyncBridge?.flush();
+        cookieSyncBridge?.dispose();
+        cookieSyncBridge = null;
+        removeCookieSyncPidFile();
+      });
+    } catch (error) {
+      log(`register will-quit listener failed: ${errorMessage(error)}`);
+    }
   }
 
   connectRuntime();
@@ -1298,6 +1444,7 @@ export function launcherPayload(host: PayloadHost, data: LauncherData = {}): Lau
       connectRuntime();
       enabled = flag(ENV_BROWSER_UNIT, false);
       if (enabled) {
+        installLauncherCookieSync();
         const layout = ensureRuntime();
         if (layout) {
           const openOnStartup = value('env-browser.openOnStartup', true);

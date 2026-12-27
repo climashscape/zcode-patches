@@ -82,6 +82,20 @@ const THEME_CONTROL_SELECTOR = [
   'label',
 ].join(',');
 const SITE_THEME_OVERRIDE_KEY = '__zp_site_theme_override';
+/** Companion words allowed beside a light/dark token in a theme stylesheet name. */
+const THEME_LINK_STEM_PARTS = new Set([
+  'theme',
+  'themes',
+  'mode',
+  'color',
+  'colour',
+  'colors',
+  'colours',
+  'scheme',
+  'appearance',
+  'skin',
+  'min',
+]);
 const NATIVE_THEME_CONTROL_RE =
   /(?:^|[-_\s])(?:theme|dark|light|night|day|mode|scheme|appearance)(?=$|[-_\s])|(?:toggle|switch)[-_]?theme|theme[-_]?(?:toggle|switch)|(?:dark|night|light)[-_]?mode|夜间|日间|深色|浅色|暗色|明亮/i;
 const NATIVE_THEME_CONTROL_SELECTOR = [
@@ -397,6 +411,98 @@ function syncMetaColorScheme(document: Document, theme: SiteTheme): boolean {
     if (content === theme || kind === theme) continue;
     meta.setAttribute('content', theme);
     changed = true;
+  }
+  return changed;
+}
+
+function themeWordKind(token: string): SiteTheme | null {
+  const lower = token.toLowerCase();
+  if (DARK_WORDS.has(lower)) return 'dark';
+  if (LIGHT_WORDS.has(lower)) return 'light';
+  return null;
+}
+
+/**
+ * Map a theme stylesheet link such as `light.css` to `dark.css` while leaving
+ * syntax-highlighting or conditional media links alone. Sites that render the
+ * whole palette server-side (Bilibili's `bili-theme/light.css`) only expose a
+ * cookie to the next request, so swapping the link is what makes the current
+ * document follow the browser theme without a manual refresh.
+ */
+export function mapThemeStylesheetHref(rawHref: string, baseHref: string, theme: SiteTheme): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawHref, baseHref);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  const pathname = url.pathname;
+  const slash = pathname.lastIndexOf('/');
+  const dir = pathname.slice(0, slash + 1);
+  const file = pathname.slice(slash + 1);
+  if (!/\.css$/i.test(file)) return null;
+  const ext = file.slice(-4);
+  const stem = file.slice(0, -4);
+  if (!stem) return null;
+  const pieces = stem.split(/([._-]+)/);
+  let themeTokens = 0;
+  let mappedStem = '';
+  for (let index = 0; index < pieces.length; index += 2) {
+    const part = pieces[index] ?? '';
+    const separator = pieces[index + 1] ?? '';
+    if (!part) {
+      mappedStem += separator;
+      continue;
+    }
+    const kind = themeWordKind(part);
+    if (kind) {
+      themeTokens += 1;
+      if (themeTokens > 1) return null;
+      mappedStem += kind === theme ? part : replacementForWord(part, theme);
+    } else {
+      if (!THEME_LINK_STEM_PARTS.has(part.toLowerCase())) return null;
+      mappedStem += part;
+    }
+    mappedStem += separator;
+  }
+  if (themeTokens !== 1 || mappedStem === stem) return null;
+  try {
+    url.pathname = `${dir}${mappedStem}${ext}`;
+  } catch {
+    return null;
+  }
+  return url.href;
+}
+
+/** Swap active stylesheet links between a site's light and dark palette files. */
+export function syncThemeStylesheetLinks(document: Document, view: Window, theme: SiteTheme): boolean {
+  let links: Element[];
+  let baseHref = '';
+  try {
+    links = Array.from(document.querySelectorAll('link[rel][href]'));
+    baseHref = view.location.href;
+  } catch {
+    return false;
+  }
+  if (!baseHref) return false;
+  let changed = false;
+  for (const link of links) {
+    const rels = (link.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+    if (!rels.includes('stylesheet') || rels.includes('alternate')) continue;
+    if (link.hasAttribute('disabled')) continue;
+    const media = (link.getAttribute('media') || '').trim();
+    if (media && media.toLowerCase() !== 'all') continue;
+    const rawHref = link.getAttribute('href') || '';
+    if (!rawHref) continue;
+    const nextHref = mapThemeStylesheetHref(rawHref, baseHref, theme);
+    if (!nextHref || nextHref === rawHref) continue;
+    try {
+      link.setAttribute('href', nextHref);
+      changed = true;
+    } catch {
+      // A link that rejects attribute changes is left as-is.
+    }
   }
   return changed;
 }
@@ -851,6 +957,8 @@ export interface ApplySiteThemeOptions {
   cookies?: boolean;
   /** Rewrite theme attributes on nested elements (default true). */
   nested?: boolean;
+  /** Swap theme stylesheet link files (default true). */
+  stylesheets?: boolean;
 }
 
 export function applySiteThemeToDocument(
@@ -860,6 +968,9 @@ export function applySiteThemeToDocument(
   options: ApplySiteThemeOptions = {},
 ): boolean {
   let changed = false;
+  if (options.stylesheets !== false && syncThemeStylesheetLinks(document, view, theme)) {
+    changed = true;
+  }
   const root = document.documentElement;
   if (root) {
     const elements: Element[] = [root];
@@ -2206,13 +2317,16 @@ export function installSiteThemeSync(
       }
       const root = document.documentElement;
       const detected = full && root ? detectDocumentTheme(root, document.body, view) : null;
+      const stylesheetsChanged = syncThemeStylesheetLinks(document, view, activeTheme);
       applySiteThemeToDocument(document, view, activeTheme, {
         storage: full,
         cookies: full,
         nested: full || nested,
+        stylesheets: false,
       });
       applyDiscoveredClasses(activeTheme);
       syncScrollbarTheme(document, view, activeTheme);
+      if (stylesheetsChanged) scheduleScrollbarRefresh([200, 600, 1500]);
       observeTarget(root);
       observeTarget(document.body);
       observeTree();

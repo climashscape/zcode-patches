@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `env-browser` swaps a site's server-rendered light/dark theme stylesheet link on the first page load (for example Bilibili's `bili-theme/light.css` to `dark.css`), so pages follow the browser theme immediately instead of staying light until a manual refresh.
+- The standalone ZCode Browser and ZCode's built-in browser now synchronize cookie changes both ways through a private spool in the browser state directory, applying remote cookies live with retry on failed applies and refreshing matching pages only while their window has focus, so a login or logout made in one browser appears in the other instead of waiting for a network-service restart or bouncing reloads between the two.
+- `git-workbench` commit history shows every ref badge on a commit instead of folding refs beyond three into a `+N` counter.
+
 ## [0.4.1] - 2026-12-27
 
 ### Added

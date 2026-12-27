@@ -441,7 +441,7 @@ export function createHistoryComponent(host: WorkbenchHost): unknown {
         : e(
             'span',
             { className: 'zp-gw-refs' },
-            commit.refs.slice(0, 3).map((ref) =>
+            commit.refs.map((ref) =>
               e(
                 'span',
                 {
@@ -453,13 +453,6 @@ export function createHistoryComponent(host: WorkbenchHost): unknown {
                 ref.name,
               ),
             ),
-            commit.refs.length > 3
-              ? e(
-                  'span',
-                  { key: `${commit.hash}:more`, className: 'zp-gw-ref-more' },
-                  `+${commit.refs.length - 3}`,
-                )
-              : null,
           );
 
     const rows = layout.rows.map((row) => {

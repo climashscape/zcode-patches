@@ -50,6 +50,12 @@ import {
 } from '../lib/bookmarks.js';
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
 import {
+  installCookieSyncBridge,
+  urlMatchesCookieDomains,
+  type CookieSyncBridge,
+  type SyncCookieStore,
+} from '../lib/cookie-sync.js';
+import {
   BROWSER_IPC_STALE_MS,
   MAX_BROWSER_IPC_REQUEST_BYTES,
   browserIpcChildPath,
@@ -216,6 +222,7 @@ interface BrowserWindowLike {
   loadFile?(path: string, options?: unknown): unknown;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   isDestroyed?(): boolean;
+  isFocused?(): boolean;
   close?(): void;
   destroy?(): void;
   show?(): void;
@@ -272,6 +279,8 @@ interface ElectronCookiesLike {
   set(details: ElectronCookieSetDetails): Promise<unknown>;
   remove(url: string, name: string): Promise<unknown>;
   flushStore?(): Promise<unknown>;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 interface ElectronWebRequestLike {
@@ -1426,6 +1435,78 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   let browserIpcPollTimer: ReturnType<typeof setInterval> | null = null;
   let sessionTabsPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastSessionTabsRaw: string | null = null;
+  let cookieSyncBridge: CookieSyncBridge | null = null;
+  const pendingCookieSyncDomains = new Set<string>();
+
+  function zcodeHostProcessRunning(): boolean {
+    try {
+      const pidFile = join(stateDir, 'cookie-sync', 'zcode-main.pid');
+      if (!fs.existsSync(pidFile)) return false;
+      const raw = fs.readFileSync(pidFile, 'utf8').trim();
+      if (!/^\d+$/.test(raw)) return false;
+      const pid = Number(raw);
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        const record = readObject(error);
+        return record !== null && record.code === 'EPERM';
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  function reloadGuestsForCookieDomains(): void {
+    const domains = [...pendingCookieSyncDomains];
+    pendingCookieSyncDomains.clear();
+    if (domains.length === 0) return;
+    for (const guest of guests.values()) {
+      try {
+        if (guest.isDestroyed?.()) continue;
+        const url = typeof guest.getURL === 'function' ? (guest.getURL() ?? '') : '';
+        if (!url || !urlMatchesCookieDomains(url, domains)) continue;
+        guest.reload?.();
+      } catch {
+        // One guest failing to reload must not block the remaining tabs.
+      }
+    }
+  }
+
+  function scheduleCookieSyncReload(domains: string[]): void {
+    // Only remember affected domains and refresh only while the window has
+    // focus; reload-driven cookie churn cannot ping-pong between browsers.
+    for (const domain of domains) {
+      if (domain) pendingCookieSyncDomains.add(domain);
+    }
+    if (pendingCookieSyncDomains.size > 0 && win && win.isFocused?.() === true) {
+      reloadGuestsForCookieDomains();
+    }
+  }
+
+  function installStandaloneCookieSync(): void {
+    if (cookieSyncBridge || data.standalone !== true) return;
+    try {
+      const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+      const cookies = sessionApi?.cookies;
+      if (!cookies || typeof cookies.set !== 'function' || typeof cookies.remove !== 'function') {
+        return;
+      }
+      cookieSyncBridge = installCookieSyncBridge({
+        fs,
+        path: { join },
+        stateDir,
+        cookies: cookies as unknown as SyncCookieStore,
+        role: 'standalone',
+        peerRunning: zcodeHostProcessRunning,
+        onRemoteChanges: scheduleCookieSyncReload,
+        log: (message) => logBrowser(`cookie sync: ${message}`),
+      });
+    } catch (error) {
+      logBrowser(`cookie sync setup failed: ${errorMessage(error)}`);
+    }
+  }
 
   // Capability bridge grants: the host issues a random token per injected entry
   // (or per action run) and keeps it inside the injected closure. Page scripts
@@ -5762,7 +5843,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
       if (typeof browserWin.on === 'function') {
         browserWin.on('close', () => {
+          cookieSyncBridge?.flush();
           persistTabs();
+        });
+        browserWin.on('focus', () => {
+          if (pendingCookieSyncDomains.size > 0) reloadGuestsForCookieDomains();
         });
         browserWin.on('closed', () => {
           stopCapabilityReloadPolling();
@@ -5856,6 +5941,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (next === enabled) return;
     enabled = next;
     if (enabled) {
+      installStandaloneCookieSync();
       if (appReady) {
         openWindowInternal();
         startAllBackgrounds();
@@ -5865,6 +5951,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     } else {
       pendingOpen = false;
       stopAllBackgrounds();
+      cookieSyncBridge?.flush();
+      cookieSyncBridge?.dispose();
+      cookieSyncBridge = null;
+      pendingCookieSyncDomains.clear();
       closeWindow();
     }
   }
@@ -5993,6 +6083,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
     try {
       app.on('will-quit', () => {
+        cookieSyncBridge?.flush();
+        cookieSyncBridge?.dispose();
+        cookieSyncBridge = null;
         stopCapabilityReloadPolling();
         stopBrowserIpcPolling();
         stopSessionTabsPolling();
@@ -7493,6 +7586,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       enabled = flag(ENV_BROWSER_UNIT, false);
       tryAutoUnlockVault();
       if (enabled) {
+        installStandaloneCookieSync();
         maybeRegisterDefaultBrowser();
         const openOnStartup = value('env-browser.openOnStartup', true);
         if (pendingOpen || initialLaunch.request || (openOnStartup && !startupOpened)) {
@@ -7514,7 +7608,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       registerCapabilitySchemeHandler();
       connectRuntime();
       tryAutoUnlockVault();
-      if (enabled) startAllBackgrounds();
+      if (enabled) {
+        installStandaloneCookieSync();
+        startAllBackgrounds();
+      }
       if (resolveReady) {
         resolveReady();
         resolveReady = null;
