@@ -2053,14 +2053,21 @@
   function syncWebviews() {
     if (!els.webviewHost) return;
     const wanted = new Set();
+    const active = activeTab();
+    const activeKey = active ? String(active.id) : null;
     for (const tab of state.tabs) {
       if (internalPanelForUrl(tab.url) || !isSafePageUrl(tab.url)) {
         removeWebview(tab.id);
         continue;
       }
       const key = String(tab.id);
+      const existing = state.webviews.get(key);
+      // Restored and background tabs stay unloaded until first activation:
+      // creating every webview up front starts every tab's page (and stream)
+      // at once, starving the foreground tab and the rest of the machine.
+      if (!existing && key !== activeKey) continue;
       wanted.add(key);
-      let webview = state.webviews.get(key);
+      let webview = existing;
       if (!webview) {
         webview = document.createElement('webview');
         webview.setAttribute('partition', STORAGE_PARTITION);

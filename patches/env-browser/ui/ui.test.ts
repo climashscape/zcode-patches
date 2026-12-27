@@ -933,14 +933,16 @@ describe('独立浏览器界面', () => {
     expect(document.querySelector('#drawer-backdrop')).toBeNull();
 
     const webviews = qa('webview');
-    expect(webviews.length).toBe(4);
+    expect(webviews.length).toBe(1);
     const first = q<HTMLElement>('webview[data-tab-id="u1"]');
     expect(first.getAttribute('partition')).toBe('persist:zcode-embedded-browser');
     expect(first.hasAttribute('allowpopups')).toBe(true);
     expect(first.hasAttribute('nodeintegrationinsubframes')).toBe(true);
     expect(first.getAttribute('src')).toBe('https://alpha.example/');
     expect(first.classList.contains('is-active')).toBe(true);
-    expect(q('webview[data-tab-id="u2"]').classList.contains('is-active')).toBe(false);
+    expect(document.querySelector('webview[data-tab-id="u2"]')).toBeNull();
+    expect(document.querySelector('webview[data-tab-id="s1"]')).toBeNull();
+    expect(document.querySelector('webview[data-tab-id="s2"]')).toBeNull();
 
     expect(qa('.session-group').length).toBe(1);
     expect(q('.session-group-title').textContent).toContain('会话甲');
@@ -954,14 +956,21 @@ describe('独立浏览器界面', () => {
     expect(lastCall(state, 'tabs', 'activate')?.args[0]).toBe('s1');
     expect(q('#session-stack').classList.contains('is-dismissed')).toBe(true);
     expect(q<HTMLInputElement>('#address-input').value).toBe('https://session.example/one');
-    expect(q('webview[data-tab-id="s1"]').classList.contains('is-active')).toBe(true);
+    const sessionWebview = q<HTMLElement>('webview[data-tab-id="s1"]');
+    expect(sessionWebview.getAttribute('src')).toBe('https://session.example/one');
+    expect(sessionWebview.classList.contains('is-active')).toBe(true);
+    expect(first.classList.contains('is-active')).toBe(false);
     expect(q('.session-chip.is-active')).toBeTruthy();
 
     click(q('[data-tab-id="u2"]'));
     await settle();
-    expect(q('webview[data-tab-id="u2"]').classList.contains('is-active')).toBe(true);
+    const second = q<HTMLElement>('webview[data-tab-id="u2"]');
+    expect(second.getAttribute('src')).toBe('https://beta.example/');
+    expect(second.classList.contains('is-active')).toBe(true);
     expect(q('webview[data-tab-id="u1"]')).toBe(first);
-    expect(qa('webview').length).toBe(4);
+    expect(first.classList.contains('is-active')).toBe(false);
+    expect(qa('webview').length).toBe(3);
+    expect(document.querySelector('webview[data-tab-id="s2"]')).toBeNull();
   });
 
   it('会话标签超过三个时显示 +N 堆叠且仍可展开选择', async () => {
