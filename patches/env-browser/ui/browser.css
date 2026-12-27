@@ -1126,6 +1126,10 @@ button:disabled {
   max-width: min(340px, calc(100vw - 16px));
 }
 
+.bookmark-popover-child {
+  z-index: 92;
+}
+
 .popover-heading {
   padding: 4px 8px 6px;
   color: var(--text-muted);
@@ -1165,6 +1169,19 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.bookmark-menu-folder-link .bookmark-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bookmark-menu-folder-link .bookmark-menu-chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--text-faint);
+  overflow: visible;
 }
 
 /* 提示条 */

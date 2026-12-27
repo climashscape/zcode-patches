@@ -1659,6 +1659,79 @@ describe('独立浏览器界面', () => {
     expect(tree.children.map((node) => node.id)).toEqual(['b2', 'b4', 'b1', 'b3']);
   });
 
+  it('书签文件夹弹窗逐级展开且父级弹窗保持可见', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [
+          {
+            id: 'f1',
+            title: '资料',
+            children: [
+              { id: 'b1', title: 'First', url: 'https://first.example/' },
+              {
+                id: 'f2',
+                title: '子目录',
+                children: [
+                  { id: 'b2', title: 'Deep', url: 'https://deep.example/' },
+                  {
+                    id: 'f3',
+                    title: '更深',
+                    children: [{ id: 'b3', title: 'Deeper', url: 'https://deeper.example/' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('.bookmark-bar-item.is-folder'));
+    const root = q<HTMLElement>('#bookmark-popover');
+    expect(root.hidden).toBe(false);
+    expect(root.textContent).toContain('First');
+    expect(root.textContent).toContain('子目录');
+    expect(root.textContent).not.toContain('Deep');
+
+    click(q<HTMLElement>('#bookmark-popover [data-bookmark-id="f2"]'));
+    await settle();
+    expect(root.hidden).toBe(false);
+    expect(root.textContent).toContain('First');
+    const level2 = q<HTMLElement>('.bookmark-popover-child');
+    expect(level2.hidden).toBe(false);
+    expect(level2.textContent).toContain('Deep');
+    expect(level2.textContent).toContain('更深');
+    expect(level2.textContent).not.toContain('Deeper');
+
+    click(level2.querySelector<HTMLElement>('[data-bookmark-id="f3"]')!);
+    await settle();
+    const levels = qa<HTMLElement>('.bookmark-popover-child');
+    expect(levels.length).toBe(2);
+    expect(levels[0]?.hidden).toBe(false);
+    expect(levels[0]?.textContent).toContain('Deep');
+    expect(levels[1]?.hidden).toBe(false);
+    expect(levels[1]?.textContent).toContain('Deeper');
+    expect(root.hidden).toBe(false);
+
+    click(levels[1]!.querySelector<HTMLElement>('.bookmark-menu-link')!);
+    await settle();
+    expect(lastCall(state, 'tabs', 'navigate')?.args[1]).toBe('https://deeper.example/');
+    expect(root.hidden).toBe(true);
+    expect(qa('.bookmark-popover-child').length).toBe(0);
+
+    click(q('.bookmark-bar-item.is-folder'));
+    click(q<HTMLElement>('#bookmark-popover [data-bookmark-id="f2"]'));
+    expect(qa('.bookmark-popover-child').length).toBe(1);
+    click(q('#content'));
+    expect(root.hidden).toBe(true);
+    expect(qa('.bookmark-popover-child').length).toBe(0);
+  });
+
   it('书签栏放不下时收起尾部书签并显示更多菜单', async () => {
     const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
@@ -1721,11 +1794,13 @@ describe('独立浏览器界面', () => {
     click(folder);
     await settle();
     expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
-    expect(q('#bookmark-popover').textContent).toContain('资料');
-    expect(q('#bookmark-popover').textContent).toContain('Four');
+    expect(q('#bookmark-popover').textContent).toContain('Two');
+    expect(q('#bookmark-popover').textContent).toContain('Three');
+    const child = q<HTMLElement>('.bookmark-popover-child');
+    expect(child.hidden).toBe(false);
+    expect(child.textContent).toContain('资料');
+    expect(child.textContent).toContain('Four');
 
-    click(overflow);
-    expect(q<HTMLElement>('#bookmark-popover').hidden).toBe(false);
     const two = q<HTMLElement>('#bookmark-popover [data-bookmark-id="b2"]');
     const three = q<HTMLElement>('#bookmark-popover [data-bookmark-id="b3"]');
     expect(two.getAttribute('draggable')).toBe('true');

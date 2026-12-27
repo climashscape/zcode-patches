@@ -62,6 +62,7 @@
     bookmarkPopoverFolderId: null,
     bookmarkPopoverOverflow: false,
     bookmarkPopoverAnchor: null,
+    bookmarkPopoverChildren: [],
     bookmarkBarEntries: [],
     bookmarkOverflowButton: null,
     bookmarkOverflowNodes: [],
@@ -1718,6 +1719,7 @@
 
   function closeBookmarkPopover() {
     if (!els.bookmarkPopover) return;
+    closeBookmarkChildPopovers(0);
     els.bookmarkPopover.hidden = true;
     els.bookmarkPopover.replaceChildren();
     state.bookmarkPopoverFolderId = null;
@@ -1726,31 +1728,52 @@
     syncPopoverDismissLayer();
   }
 
-  function buildBookmarkMenuChildren(folder, depth) {
+  function closeBookmarkChildPopovers(fromIndex = 0) {
+    const start = Math.max(0, Math.floor(Number(fromIndex) || 0));
+    while (state.bookmarkPopoverChildren.length > start) {
+      const child = state.bookmarkPopoverChildren.pop();
+      if (child && child.el && child.el.parentNode) child.el.parentNode.removeChild(child.el);
+    }
+  }
+
+  function bookmarkPopoverContains(node) {
+    if (!node || typeof node.nodeType !== 'number') return false;
+    if (els.bookmarkPopover && els.bookmarkPopover.contains(node)) return true;
+    return state.bookmarkPopoverChildren.some((child) => child && child.el && child.el.contains(node));
+  }
+
+  function buildBookmarkMenuChildren(folder) {
     const children = folder && Array.isArray(folder.children) ? folder.children : [];
     const wrap = el('div', { class: 'bookmark-menu-children' });
     let rendered = 0;
     for (const child of children) {
       if (isFolderNode(child)) {
-        wrap.append(
-          el('div', {
-            class: 'bookmark-menu-folder',
-            text: nodeTitle(child, '未命名文件夹'),
-            styles: { paddingLeft: `${8 + depth * 12}px` },
-          }),
+        const title = nodeTitle(child, '未命名文件夹');
+        const button = el('button', {
+          type: 'button',
+          class: 'menu-item bookmark-menu-folder-link',
+          title,
+          dataset: { bookmarkId: String(child.id) },
+          attrs: { 'aria-haspopup': 'menu' },
+        });
+        button.append(
+          el('span', { class: 'icon' }, makeIcon('folder', 13)),
+          el('span', { class: 'bookmark-menu-label', text: title }),
+          el('span', { class: 'bookmark-menu-chevron' }, makeIcon('chevron', 12)),
         );
-        const nested = buildBookmarkMenuChildren(child, depth + 1);
-        if (nested) {
-          wrap.append(nested);
-          rendered += 1;
-        }
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openBookmarkChildPopover(child, button);
+        });
+        wrap.append(button);
+        rendered += 1;
       } else if (isBookmarkNode(child)) {
         const url = child.url.trim();
         const link = el('button', {
           type: 'button',
           class: 'menu-item bookmark-menu-link',
           title: url,
-          styles: { paddingLeft: `${8 + depth * 12}px` },
+          dataset: { bookmarkId: String(child.id) },
         });
         link.append(bookmarkFavicon(url, 13), el('span', { text: nodeTitle(child, url) }));
         link.addEventListener('click', () => {
@@ -1768,6 +1791,86 @@
     return rendered ? wrap : null;
   }
 
+  function renderBookmarkLevel(popover, folder) {
+    if (!popover) return;
+    const nodes = [el('div', { class: 'popover-heading', text: nodeTitle(folder, '未命名文件夹') })];
+    const list = buildBookmarkMenuChildren(folder);
+    if (list) nodes.push(list);
+    else nodes.push(el('div', { class: 'empty-state', text: '空文件夹' }));
+    popover.replaceChildren(...nodes);
+  }
+
+  function createBookmarkChildPopover() {
+    const popover = document.createElement('div');
+    popover.className = 'popover bookmark-popover bookmark-popover-child';
+    popover.setAttribute('role', 'menu');
+    popover.hidden = true;
+    const host = (els.bookmarkPopover && els.bookmarkPopover.parentNode) || document.body;
+    host.appendChild(popover);
+    return popover;
+  }
+
+  function positionBookmarkChildPopover(popover, anchorEl, parentEl) {
+    if (!popover) return;
+    const root = document.documentElement;
+    const viewportWidth = (root && root.clientWidth) || window.innerWidth || 1024;
+    const viewportHeight = (root && root.clientHeight) || window.innerHeight || 768;
+    const margin = 8;
+    const measured =
+      typeof popover.getBoundingClientRect === 'function' ? popover.getBoundingClientRect() : null;
+    const popWidth = measured && Number.isFinite(measured.width) && measured.width > 0 ? measured.width : 240;
+    const popHeight =
+      measured && Number.isFinite(measured.height) && measured.height > 0 ? measured.height : 0;
+    const parentRect =
+      parentEl && typeof parentEl.getBoundingClientRect === 'function'
+        ? parentEl.getBoundingClientRect()
+        : null;
+    const anchorRect =
+      anchorEl && typeof anchorEl.getBoundingClientRect === 'function'
+        ? anchorEl.getBoundingClientRect()
+        : parentRect;
+    const parentLeft = parentRect ? parentRect.left : 0;
+    const parentRight = parentRect ? parentRect.right : 0;
+    const maxLeft = Math.max(margin, viewportWidth - popWidth - margin);
+    let left = parentRight + 4;
+    if (left > maxLeft) {
+      const leftSide = parentLeft - popWidth - 4;
+      left = leftSide >= margin ? leftSide : maxLeft;
+    }
+    left = Math.max(margin, Math.min(left, maxLeft));
+    let top = anchorRect ? anchorRect.top : margin;
+    if (popHeight > 0) top = Math.min(top, viewportHeight - popHeight - margin);
+    top = Math.max(margin, Math.min(top, Math.max(margin, viewportHeight - margin)));
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  }
+
+  function openBookmarkChildPopover(folder, anchorEl) {
+    if (!els.bookmarkPopover || els.bookmarkPopover.hidden) return;
+    const parentIndex = state.bookmarkPopoverChildren.findIndex(
+      (child) => child && child.el && child.el.contains(anchorEl),
+    );
+    const levelIndex = parentIndex + 1;
+    const existing = state.bookmarkPopoverChildren[levelIndex];
+    if (existing && sameId(existing.folder.id, folder.id) && !existing.el.hidden) {
+      closeBookmarkChildPopovers(levelIndex);
+      return;
+    }
+    closeBookmarkChildPopovers(levelIndex);
+    const parentEl = parentIndex >= 0 ? state.bookmarkPopoverChildren[parentIndex].el : els.bookmarkPopover;
+    const popover = createBookmarkChildPopover();
+    renderBookmarkLevel(popover, folder);
+    state.bookmarkPopoverChildren.splice(levelIndex, 0, {
+      folder,
+      el: popover,
+      anchorEl,
+      parentEl,
+    });
+    popover.hidden = false;
+    positionBookmarkChildPopover(popover, anchorEl, parentEl);
+    syncPopoverDismissLayer();
+  }
+
   function openBookmarkPopover(folder, anchor) {
     if (!els.bookmarkPopover) return;
     if (
@@ -1778,15 +1881,12 @@
       closeBookmarkPopover();
       return;
     }
+    closeBookmarkChildPopovers(0);
     closeMenuPopover();
     state.bookmarkPopoverFolderId = folder.id;
     state.bookmarkPopoverOverflow = false;
     state.bookmarkPopoverAnchor = anchor;
-    const nodes = [el('div', { class: 'popover-heading', text: nodeTitle(folder, '未命名文件夹') })];
-    const list = buildBookmarkMenuChildren(folder, 0);
-    if (list) nodes.push(list);
-    else nodes.push(el('div', { class: 'empty-state', text: '空文件夹' }));
-    els.bookmarkPopover.replaceChildren(...nodes);
+    renderBookmarkLevel(els.bookmarkPopover, folder);
     els.bookmarkPopover.hidden = false;
     positionPopover(els.bookmarkPopover, anchor, 280);
     syncPopoverDismissLayer();
@@ -1794,6 +1894,7 @@
 
   function renderBookmarkOverflowPopover(anchor) {
     if (!els.bookmarkPopover) return;
+    closeBookmarkChildPopovers(0);
     const root = state.bookmarks;
     const rootId = root && root.id !== undefined ? String(root.id) : 'root';
     const nodes = [el('div', { class: 'popover-heading', text: '更多书签' })];
@@ -1812,7 +1913,7 @@
         button.append(el('span', { class: 'icon' }, makeIcon('folder', 13)), el('span', { text: title }));
         button.addEventListener('click', (event) => {
           event.stopPropagation();
-          openBookmarkPopover(node, state.bookmarkOverflowButton || anchor);
+          openBookmarkChildPopover(node, button);
         });
         bindBookmarkDragSource(button, nodeId);
         bindBookmarkPositionDrop(button, rootId, nodeId);
@@ -1855,6 +1956,7 @@
       return;
     }
     closeMenuPopover();
+    closeBookmarkChildPopovers(0);
     state.bookmarkPopoverFolderId = null;
     state.bookmarkPopoverOverflow = true;
     state.bookmarkPopoverAnchor = anchor;
@@ -1864,6 +1966,17 @@
   function refreshOpenBookmarkOverflowPopover() {
     if (!state.bookmarkPopoverOverflow || !els.bookmarkPopover || els.bookmarkPopover.hidden) return;
     renderBookmarkOverflowPopover(state.bookmarkOverflowButton || els.bookmarksBar);
+  }
+
+  function repositionBookmarkPopovers() {
+    if (!els.bookmarkPopover || els.bookmarkPopover.hidden) return;
+    if (state.bookmarkPopoverAnchor) {
+      positionPopover(els.bookmarkPopover, state.bookmarkPopoverAnchor, 280);
+    }
+    for (const child of state.bookmarkPopoverChildren) {
+      if (!child || !child.el || child.el.hidden) continue;
+      positionBookmarkChildPopover(child.el, child.anchorEl, child.parentEl);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2808,7 +2921,7 @@
       if (
         !target ||
         typeof target.nodeType !== 'number' ||
-        (!els.bookmarkPopover.contains(target) && !insideBookmarkButton)
+        (!bookmarkPopoverContains(target) && !insideBookmarkButton)
       ) {
         closeBookmarkPopover();
       }
@@ -5817,8 +5930,8 @@
         if (els.menuPopover && !els.menuPopover.hidden && els.menuBtn) {
           positionPopover(els.menuPopover, els.menuBtn, 360);
         }
-        if (els.bookmarkPopover && !els.bookmarkPopover.hidden && state.bookmarkPopoverAnchor) {
-          positionPopover(els.bookmarkPopover, state.bookmarkPopoverAnchor, 280);
+        if (els.bookmarkPopover && !els.bookmarkPopover.hidden) {
+          repositionBookmarkPopovers();
         }
       },
       { signal },
@@ -6061,6 +6174,9 @@
     }
     state.webviews.clear();
     state.navState.clear();
+    if (els.bookmarkPopover) {
+      closeBookmarkPopover();
+    }
     if (els.modalRoot) {
       els.modalRoot.hidden = true;
       els.modalRoot.replaceChildren();
