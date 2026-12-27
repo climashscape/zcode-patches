@@ -59,6 +59,7 @@ const TOP_LEVEL_FIELDS = new Set([
   'ui',
   'permissions',
   'hosts',
+  'protocols',
   'settings',
   'secrets',
   'toolbar',
@@ -109,6 +110,7 @@ const CONTEXT_MENU_CONTEXTS: readonly CapabilityContextMenuContext[] = [
 const CONTEXT_MENU_CONTEXT_VALUES: ReadonlySet<string> = new Set<string>(CONTEXT_MENU_CONTEXTS);
 const SETTING_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const PROTOCOL_PATTERN = /^[a-z][a-z0-9+.-]*$/;
 // file: patterns may leave the host empty (file:///*), matching the runtime matcher.
 const DOCUMENT_URL_PATTERN = /^(?:(?:\*|https?|wss?|ftp):\/\/[^\s/]+\/\S*|file:\/\/[^\s/]*\/\S*)$/;
 const ALL_URLS_PATTERN = '<all_urls>';
@@ -236,6 +238,27 @@ function validateHosts(value: unknown, issues: string[]): string[] | undefined {
     }
   }
   return hosts;
+}
+
+function validateProtocols(value: unknown, issues: string[]): string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push('protocols: must be a non-empty array');
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const protocols: string[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const protocol: unknown = value[index];
+    if (typeof protocol !== 'string' || !PROTOCOL_PATTERN.test(protocol)) {
+      issues.push(`protocols[${index}]: must be a lowercase URL scheme without ":"`);
+    } else if (seen.has(protocol)) {
+      issues.push(`protocols[${index}]: duplicate protocol "${protocol}"`);
+    } else {
+      seen.add(protocol);
+      protocols.push(protocol);
+    }
+  }
+  return protocols;
 }
 
 function validateDocumentUrlPatterns(value: unknown, path: string, issues: string[]): string[] | undefined {
@@ -782,6 +805,16 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
     }
   }
 
+  let protocols: string[] | undefined;
+  if (raw.protocols !== undefined) {
+    protocols = validateProtocols(raw.protocols, issues);
+    if (protocols !== undefined && permissions?.includes('open-external') !== true) {
+      issues.push('protocols: requires the "open-external" permission');
+    }
+  } else if (permissions?.includes('open-external') === true) {
+    issues.push('permissions: "open-external" requires "protocols"');
+  }
+
   let settings: CapabilitySetting[] | undefined;
   let secrets: CapabilitySecret[] | undefined;
   const seenKeys = new Set<string>();
@@ -823,6 +856,7 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
   if (ui !== undefined) manifest.ui = ui;
   if (permissions !== undefined) manifest.permissions = permissions;
   if (hosts !== undefined) manifest.hosts = hosts;
+  if (protocols !== undefined) manifest.protocols = protocols;
   if (settings !== undefined) manifest.settings = settings;
   if (secrets !== undefined) manifest.secrets = secrets;
   if (toolbar !== undefined) manifest.toolbar = toolbar;

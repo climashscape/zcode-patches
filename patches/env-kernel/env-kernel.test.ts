@@ -123,8 +123,9 @@ describe('capability manifest validation', () => {
           allFrames: true,
         },
       ],
-      permissions: ['net', 'ai', 'main-world'],
+      permissions: ['net', 'ai', 'main-world', 'open-external'],
       hosts: ['api.example.com', '*.example.com'],
+      protocols: ['baiduyunguanjia'],
       actions: [actionEntry],
       settings: [
         { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
@@ -172,8 +173,9 @@ describe('capability manifest validation', () => {
     const manifest = result.manifest;
     expect(manifest.id).toBe('demo.cap');
     expect(manifest.version).toBe('1.0.0');
-    expect(manifest.permissions).toEqual(['net', 'ai', 'main-world']);
+    expect(manifest.permissions).toEqual(['net', 'ai', 'main-world', 'open-external']);
     expect(manifest.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(manifest.protocols).toEqual(['baiduyunguanjia']);
     expect(manifest.page?.[0]?.allFrames).toBe(true);
     expect(manifest.settings).toEqual([
       { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
@@ -214,7 +216,9 @@ describe('capability manifest validation', () => {
 
   it('accepts every permission in the enum', () => {
     const all = [...CAPABILITY_PERMISSIONS];
-    const result = validateCapabilityManifest(sampleManifest({ permissions: all }));
+    const result = validateCapabilityManifest(
+      sampleManifest({ permissions: all, protocols: ['baiduyunguanjia'] }),
+    );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.permissions).toEqual(all);
@@ -238,7 +242,7 @@ describe('capability manifest validation', () => {
       js: 'content.js',
       css: 'style.css',
     });
-    for (const field of ['hosts', 'settings', 'secrets', 'toolbar', 'contextMenus']) {
+    for (const field of ['hosts', 'protocols', 'settings', 'secrets', 'toolbar', 'contextMenus']) {
       expect(Object.keys(result.manifest)).not.toContain(field);
     }
   });
@@ -279,6 +283,26 @@ describe('capability manifest validation', () => {
       [
         sampleManifest({ hosts: ['*.example.com', '*.example.com'] }),
         /hosts\[1\]: duplicate host "\*\.example\.com"/,
+      ],
+      [
+        sampleManifest({ permissions: ['open-external'] }),
+        /permissions: "open-external" requires "protocols"/,
+      ],
+      [
+        sampleManifest({ permissions: ['storage'], protocols: ['baiduyunguanjia'] }),
+        /protocols: requires the "open-external" permission/,
+      ],
+      [
+        sampleManifest({ permissions: ['open-external'], protocols: ['Baidu://'] }),
+        /protocols\[0\]: must be a lowercase URL scheme/,
+      ],
+      [
+        sampleManifest({ permissions: ['open-external'], protocols: ['baiduyunguanjia', 'baiduyunguanjia'] }),
+        /protocols\[1\]: duplicate protocol "baiduyunguanjia"/,
+      ],
+      [
+        sampleManifest({ permissions: ['open-external'], protocols: [] }),
+        /protocols: must be a non-empty array/,
       ],
       [sampleManifest({ settings: [] }), /settings: must be a non-empty array/],
       [sampleManifest({ settings: ['theme'] }), /settings\[0\]: must be an object/],
@@ -593,6 +617,7 @@ describe('capability manifest validation', () => {
     if (!installed.ok) return;
     const manifest = installed.capability.manifest;
     expect(manifest.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(manifest.protocols).toEqual(['baiduyunguanjia']);
     expect(manifest.settings).toHaveLength(5);
     expect(manifest.secrets).toHaveLength(1);
     expect(manifest.toolbar?.[0]?.icon).toBe('icons/ping.svg');
@@ -602,6 +627,7 @@ describe('capability manifest validation', () => {
       readFileSync(paths.capabilityManifestFile('browser', 'demo.cap', '1.0.0'), 'utf8'),
     ) as Record<string, unknown>;
     expect(persisted.hosts).toEqual(['api.example.com', '*.example.com']);
+    expect(persisted.protocols).toEqual(['baiduyunguanjia']);
     expect(persisted.toolbar).toEqual(manifest.toolbar);
     expect(persisted.contextMenus).toEqual(manifest.contextMenus);
     expect(persisted.settings).toEqual(manifest.settings);

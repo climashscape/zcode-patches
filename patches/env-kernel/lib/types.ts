@@ -181,7 +181,8 @@ export interface CapabilityPageEntry {
  * downloads → cap.downloads.save, downloads-handoff → cap.downloads.handoff,
  * net → cap.net.request (limited to the manifest `hosts`), ai → cap.ai.complete,
  * assets → cap.assets.url, main-world → page[].world = "main",
- * bookmarks → cap.bookmarks.*, history → cap.history.*.
+ * bookmarks → cap.bookmarks.*, history → cap.history.*,
+ * open-external → cap.openExternal (limited to the manifest `protocols`).
  */
 export const CAPABILITY_PERMISSIONS = [
   'storage',
@@ -197,6 +198,7 @@ export const CAPABILITY_PERMISSIONS = [
   'main-world',
   'bookmarks',
   'history',
+  'open-external',
 ] as const;
 
 export type CapabilityPermission = (typeof CAPABILITY_PERMISSIONS)[number];
@@ -289,6 +291,8 @@ export interface CapabilityManifest {
   permissions?: string[];
   /** Host allow list for the `net` permission. */
   hosts?: string[];
+  /** URL scheme allow list for the `open-external` permission, lowercase and without ":". */
+  protocols?: string[];
   settings?: CapabilitySetting[];
   secrets?: CapabilitySecret[];
   toolbar?: CapabilityToolbarButton[];
