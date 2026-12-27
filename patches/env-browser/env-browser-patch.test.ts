@@ -37,7 +37,7 @@ import { runtime } from '../runtime/patch.js';
 import { envBrowser } from './patch.js';
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from './lib/bootstrap.js';
 import type { FirefoxRunner } from './lib/firefox-profile.js';
-import guestPreloadPayload from './payload/guestPreload.js';
+import guestPreloadPayload, { shouldDisableGuestWebRtc } from './payload/guestPreload.js';
 import {
   buildDesktopEntryContent,
   escapeDesktopExecArg,
@@ -2023,6 +2023,68 @@ describe('env-browser preload payloads', () => {
       else scope.location = previousLocation;
       if (previousRan === undefined) delete scope.__bootstrapRan;
       else scope.__bootstrapRan = previousRan;
+    }
+  });
+
+  it('disables WebRTC on live Bilibili pages before site bootstrap scripts', () => {
+    const scope = globalThis as unknown as {
+      location?: unknown;
+      RTCPeerConnection?: unknown;
+      webkitRTCPeerConnection?: unknown;
+    };
+    const previousLocation = scope.location;
+    const previousRtc = Object.getOwnPropertyDescriptor(scope, 'RTCPeerConnection');
+    const previousWebkit = Object.getOwnPropertyDescriptor(scope, 'webkitRTCPeerConnection');
+    scope.location = { href: 'https://live.bilibili.com/10617862' };
+    Object.defineProperty(scope, 'RTCPeerConnection', {
+      value: () => undefined,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(scope, 'webkitRTCPeerConnection', {
+      value: () => undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(shouldDisableGuestWebRtc('https://live.bilibili.com/10617862')).toBe(true);
+      expect(shouldDisableGuestWebRtc('https://sub.live.bilibili.com/')).toBe(true);
+      expect(shouldDisableGuestWebRtc('https://www.bilibili.com/video/BV1')).toBe(false);
+      expect(shouldDisableGuestWebRtc('https://example.com/')).toBe(false);
+      const executed: Array<{ func: (...args: unknown[]) => unknown; args?: unknown[] }> = [];
+      guestPreloadPayload({
+        electron: {
+          contextBridge: {
+            exposeInMainWorld() {},
+            executeInMainWorld(details: { func: (...args: unknown[]) => unknown; args?: unknown[] }) {
+              executed.push(details);
+            },
+          },
+          ipcRenderer: {
+            invoke() {
+              return Promise.resolve({ ok: true });
+            },
+            sendSync() {
+              return { scripts: [], mainScripts: [] };
+            },
+          },
+        },
+      });
+      expect(executed).toHaveLength(1);
+      expect(executed[0]!.args?.[0]).toContain('RTCPeerConnection');
+      executed[0]!.func(...(executed[0]!.args ?? []));
+      expect('RTCPeerConnection' in scope).toBe(false);
+      expect('webkitRTCPeerConnection' in scope).toBe(false);
+    } finally {
+      if (previousLocation === undefined) delete scope.location;
+      else scope.location = previousLocation;
+      for (const [name, previous] of [
+        ['RTCPeerConnection', previousRtc],
+        ['webkitRTCPeerConnection', previousWebkit],
+      ] as const) {
+        if (previous) Object.defineProperty(scope, name, previous);
+        else delete scope[name];
+      }
     }
   });
 

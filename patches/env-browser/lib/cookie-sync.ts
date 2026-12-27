@@ -203,23 +203,27 @@ export function parseCookieSyncMessage(rawText: string): CookieSyncMessage | nul
   return { schemaVersion: 1, version, changes };
 }
 
-function parseChangedEvent(args: unknown[]): { cookie: SyncCookie; removed: boolean } | null {
+function parseChangedEvent(args: unknown[]): { cookie: SyncCookie; removed: boolean; cause: string } | null {
   // Electron: (event, cookie, cause, removed). Tests may use (cookie, removed).
   let rawCookie: unknown = args[0];
   let removed = false;
+  let cause = '';
   if (args.length >= 4) {
     rawCookie = args[1];
+    cause = typeof args[2] === 'string' ? args[2] : '';
     removed = args[3] === true;
+  } else if (args.length === 3 && typeof args[2] === 'boolean') {
+    cause = typeof args[1] === 'string' ? args[1] : '';
+    removed = args[2];
   } else if (args.length === 2 && typeof args[1] === 'boolean') {
     removed = args[1];
   } else if (args.length >= 2 && isRecord(args[1]) && typeof args[1].name === 'string') {
     rawCookie = args[1];
+    cause = typeof args[2] === 'string' ? args[2] : '';
     removed = args[3] === true;
-  } else if (args.length >= 3 && typeof args[2] === 'boolean') {
-    removed = args[2];
   }
   const cookie = normalizeSyncCookie(rawCookie);
-  return cookie ? { cookie, removed } : null;
+  return cookie ? { cookie, removed, cause } : null;
 }
 
 export function installCookieSyncBridge(options: CookieSyncBridgeOptions): CookieSyncBridge {
@@ -444,6 +448,10 @@ export function installCookieSyncBridge(options: CookieSyncBridgeOptions): Cooki
     if (disposed) return;
     const parsed = parseChangedEvent(args);
     if (!parsed) return;
+    // Replacing a cookie emits a transient removal of the old value (cause
+    // "overwrite") right before the inserted/updated event. It is not a
+    // logout and must never be mirrored back to the other process.
+    if (parsed.removed && parsed.cause === 'overwrite') return;
     const key = cookieKey(parsed.cookie);
     const expected = echoKeys.get(key);
     if (expected) {

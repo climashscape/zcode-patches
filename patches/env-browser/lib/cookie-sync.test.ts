@@ -88,21 +88,9 @@ class FakeCookies implements SyncCookieStore {
       const pathValue = typeof details.path === 'string' ? details.path : '/';
       const key = `${domain}\u0000${pathValue}\u0000${name}`;
       const existing = this.stored.get(key);
+      if (!existing) return Promise.resolve();
       this.stored.delete(key);
-      this.emitChange(
-        existing
-          ? { ...existing, value: '' }
-          : {
-              name: details.name,
-              value: '',
-              domain,
-              path: pathValue,
-              secure: details.secure === true,
-              httpOnly: details.httpOnly === true,
-              session: false,
-            },
-        true,
-      );
+      this.emitChange({ ...existing }, true, 'expired-overwrite');
       return Promise.resolve();
     }
     this.sets.push(details);
@@ -117,11 +105,11 @@ class FakeCookies implements SyncCookieStore {
     };
     if (details.expirationDate !== undefined) cookie.expirationDate = details.expirationDate;
     if (details.sameSite !== undefined) cookie.sameSite = details.sameSite;
-    this.stored.set(
-      `${String(cookie.domain)}\u0000${String(cookie.path)}\u0000${String(cookie.name)}`,
-      cookie,
-    );
-    this.emitChange(cookie, false);
+    const key = `${String(cookie.domain)}\u0000${String(cookie.path)}\u0000${String(cookie.name)}`;
+    const existing = this.stored.get(key);
+    if (existing) this.emitChange({ ...existing }, true, 'overwrite');
+    this.stored.set(key, cookie);
+    this.emitChange(cookie, false, existing ? 'inserted-no-change-overwrite' : 'inserted');
     return Promise.resolve();
   }
 
@@ -164,9 +152,9 @@ class FakeCookies implements SyncCookieStore {
     return Promise.resolve();
   }
 
-  emitChange(cookie: Record<string, unknown>, removed = false): void {
+  emitChange(cookie: Record<string, unknown>, removed = false, cause = 'explicit'): void {
     for (const listener of [...this.listeners]) {
-      listener({}, cookie, removed ? 'explicit' : 'explicit', removed);
+      listener({}, cookie, cause, removed);
     }
   }
 }
@@ -458,6 +446,67 @@ describe('cookie sync bridge', () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(existsSync(join(stateDir, 'cookie-sync', 'standalone.json'))).toBe(false);
     expect(standalone.sets).toHaveLength(0);
+  });
+
+  it('does not echo transient overwrite removals back to the peer', async () => {
+    const stateDir = tempDir();
+    const standalone = new FakeCookies();
+    const zcode = new FakeCookies();
+    const standaloneBridge = installCookieSyncBridge({
+      fs: syncFs,
+      path: { join },
+      stateDir,
+      cookies: standalone,
+      role: 'standalone',
+      peerRunning: () => true,
+      debounceMs: 10,
+      pollIntervalMs: 20,
+    });
+    const zcodeBridge = installCookieSyncBridge({
+      fs: syncFs,
+      path: { join },
+      stateDir,
+      cookies: zcode,
+      role: 'zcode',
+      peerRunning: () => true,
+      debounceMs: 10,
+      pollIntervalMs: 20,
+    });
+    bridges.push(standaloneBridge, zcodeBridge);
+    const syncDir = join(stateDir, 'cookie-sync');
+    mkdirSync(syncDir, { recursive: true });
+    const peerSpool = join(syncDir, 'standalone.json');
+    const peerClaim = join(syncDir, 'standalone.claim.json');
+    const message = (value: string): string =>
+      JSON.stringify({
+        schemaVersion: 1,
+        version: Date.now(),
+        changes: [
+          {
+            removed: false,
+            cookie: {
+              name: 'user_session',
+              value,
+              domain: '.bilibili.com',
+              hostOnly: false,
+              path: '/',
+              secure: false,
+              httpOnly: false,
+              session: false,
+              expirationDate: 1900000000,
+            },
+          },
+        ],
+      });
+    writeFileSync(peerSpool, message('v1'));
+    await waitFor(() => zcode.sets.length === 1 && !existsSync(peerClaim), 3000);
+    writeFileSync(peerSpool, message('v2'));
+    await waitFor(() => zcode.sets.length === 2 && !existsSync(peerClaim), 3000);
+    expect(zcode.sets.map((item) => item.value)).toEqual(['v1', 'v2']);
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(existsSync(join(syncDir, 'zcode.json'))).toBe(false);
+    expect(existsSync(join(syncDir, 'zcode.claim.json'))).toBe(false);
+    expect(standalone.expiredSets).toHaveLength(0);
   });
 
   it('ignores the peer spool version seen at startup', async () => {

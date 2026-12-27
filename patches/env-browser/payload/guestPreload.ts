@@ -85,6 +85,25 @@ function isUsableBootstrapUrl(url: string): boolean {
   return trimmed.length > 0 && trimmed.toLowerCase() !== 'about:blank';
 }
 
+/**
+ * Bilibili live pages start their P2P/WebRTC player on load; with the clustered
+ * STUN hostnames unreachable, Chromium opens hundreds of UDP sockets in a burst
+ * and stalls the whole machine's network. The HLS fallback streams fine, so
+ * disable the WebRTC constructors only on those live pages before site scripts
+ * run.
+ */
+export function shouldDisableGuestWebRtc(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.$/u, '');
+    return host === 'live.bilibili.com' || host.endsWith('.live.bilibili.com');
+  } catch {
+    return false;
+  }
+}
+
+const DISABLE_GUEST_WEBRTC_SCRIPT =
+  "(() => { for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) { try { if (delete globalThis[name]) continue; } catch {} try { Object.defineProperty(globalThis, name, { value: undefined, configurable: true, writable: true }); } catch {} } })();";
+
 interface AutofillEntry {
   id: string;
   origin: string;
@@ -831,6 +850,7 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
     if (bootstrapDone) return true;
     const url = currentLocationHref();
     if (!isUsableBootstrapUrl(url)) return false;
+    if (shouldDisableGuestWebRtc(url)) executeInMainWorld(DISABLE_GUEST_WEBRTC_SCRIPT);
     bootstrapDone = true;
     let response: unknown;
     try {
