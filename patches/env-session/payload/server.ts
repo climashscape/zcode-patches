@@ -234,6 +234,8 @@ function buildCapabilityGuide(root: string, installedText: string): string {
     `环境根目录（envRoot）: ${root}`,
     `当前已装浏览器能力: ${installedText}`,
     '',
+    '0. 先按本指南在本地目录写能力包，再用 env_install_capability 安装、env_reload_capability 重新加载并实测。现有权限或 API 不足以完成需求时，先向用户说明缺哪项能力，再按用户决定处理。',
+    '',
     '1. 先在本地创建一个绝对路径目录（工作区或临时目录均可），例如 /tmp/my-capability/：',
     '   my-capability/',
     '     manifest.json',
@@ -257,8 +259,9 @@ function buildCapabilityGuide(root: string, installedText: string): string {
     '   - actions?: 动作数组，显示在浏览器菜单；每项字段：',
     '       id: 动作唯一标识；label: 菜单名称；description?: 描述；js: 安全相对路径（动作脚本）',
     '   - permissions?: 权限枚举数组，只能取以下值：',
-    '       storage、notify、messages、page-fetch、page-capture、downloads、downloads-handoff、net、ai、assets、main-world、bookmarks、history',
+    '       storage、notify、messages、page-fetch、page-capture、downloads、downloads-handoff、net、ai、assets、main-world、bookmarks、history、open-external',
     '   - hosts?: string[]（net 权限的主机白名单，如 ["api.example.com", "*.example.com"]）',
+    '   - protocols?: string[]（open-external 权限的协议白名单，小写且不带冒号，如 ["baiduyunguanjia"]）',
     '   - settings?: 设置项数组，每项 { key, type, label, description?, default?, options?, min?, max?, step? }；',
     '       type 可取 "boolean" | "string" | "number" | "select"（需 options）| "ai-channel"（AI 渠道选择）',
     '   - secrets?: 密钥项数组，每项 { key, label, description? }；密钥只在主进程使用，页面只能读到是否已设置',
@@ -295,6 +298,7 @@ function buildCapabilityGuide(root: string, installedText: string): string {
     '     cap.assets.load(path)（需 assets）：按需加载包内 JS 文件并在同一世界以 cap 执行。',
     '   - cap.net.request({ url, method?, headers?, body? })（需 net）：经主进程发请求，只允许 hosts 内主机，不带 Cookie，',
     '     返回 { status, ok, contentType, text | base64 }。',
+    '   - cap.openExternal(url)（需 open-external）：交给系统默认处理器打开 URL，协议必须在 manifest 的 protocols 白名单内。',
     '   - cap.ai.complete({ messages, model?, maxTokens?, temperature?, channel? })（需 ai）：经所选 ZCode 渠道补全，',
     '     返回 { text, model, channel }；渠道来自请求参数或设置里的 ai-channel 项，Start Plan 渠道被排除。',
     '   - 动作脚本（actions[].js）以 async 函数体执行，cap.action 给出触发来源：',
@@ -753,7 +757,8 @@ const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'env_install_capability',
-    description: 'Install a capability package from an absolute source directory into an app.',
+    description:
+      'Install a browser capability package (manifest.json + scripts) from an absolute source directory.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -865,7 +870,7 @@ const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: 'env_capability_guide',
     description:
-      'Show a concise guide for writing and installing browser capabilities, with envRoot and installed capabilities.',
+      'Show the browser capability authoring guide (manifest fields, permissions, cap bridge), envRoot and installed capabilities. Start here for any browser capability request: write the package in a local directory, then install with env_install_capability and reload with env_reload_capability.',
     inputSchema: { type: 'object', properties: {} },
     run: async (_args, context) => {
       let installedText = '（暂无）';
