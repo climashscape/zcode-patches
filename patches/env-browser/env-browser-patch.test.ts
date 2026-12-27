@@ -3311,6 +3311,25 @@ describe('env-browser tabs, guests and capabilities', () => {
       { 'page.js': 'void 0;' },
     );
     activateCapability(envRoot, 'granted', '1.0.0');
+    writeCapability(
+      envRoot,
+      'opener',
+      '1.0.0',
+      {
+        permissions: ['open-external'],
+        protocols: ['baiduyunguanjia'],
+        page: [
+          {
+            matches: ['https://example.com/*'],
+            runAt: 'document-start',
+            world: 'isolated',
+            js: 'page.js',
+          },
+        ],
+      },
+      { 'page.js': 'void 0;' },
+    );
+    activateCapability(envRoot, 'opener', '1.0.0');
     const guest = createFakeWebContents(611);
     guest.url = 'https://example.com/page';
     harness.webContentsById.set(611, guest);
@@ -3344,6 +3363,24 @@ describe('env-browser tabs, guests and capabilities', () => {
     expect(capCall('limited', 'sendMessage', { message: 'hello' })).toEqual({
       ok: false,
       error: { code: 'not-permitted', message: 'capability lacks permission: messages' },
+    });
+    expect(
+      capCall('limited', 'openExternal', { url: 'baiduyunguanjia://evoked-sharelink/?param=x' }),
+    ).toEqual({
+      ok: false,
+      error: { code: 'not-permitted', message: 'capability lacks permission: open-external' },
+    });
+
+    const externalUrl = 'baiduyunguanjia://evoked-sharelink/?param=eyJ1cmwiOiJ4In0%3D';
+    expect(capCall('opener', 'openExternal', { url: externalUrl })).toEqual({ ok: true });
+    expect(harness.openedExternal).toContain(externalUrl);
+    expect(capCall('opener', 'openExternal', { url: 'https://example.com/' })).toEqual({
+      ok: false,
+      error: { code: 'not-permitted', message: 'openExternal 协议未在 protocols 中声明：https' },
+    });
+    expect(capCall('opener', 'openExternal', { url: 'not a url' })).toEqual({
+      ok: false,
+      error: { code: 'invalid-params', message: 'openExternal 需要合法的 URL' },
     });
 
     expect(capCall('granted', 'storage.set', { key: 'k', value: { n: 1 } })).toEqual({ ok: true });

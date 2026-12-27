@@ -507,6 +507,9 @@ function buildCapabilityBridgeLines(config: RuntimeConfig): string[] {
     '    sendMessage: function (message, options, callback) {',
     '      var args = __options(options, callback);',
     "      return __settle(__request('sendMessage', { message: message, options: args.options }), args.callback);",
+    '    },',
+    '    openExternal: function (url, callback) {',
+    "      return __settle(__request('openExternal', { url: String(url == null ? '' : url) }), callback);",
     '    }',
     '  });',
   ];

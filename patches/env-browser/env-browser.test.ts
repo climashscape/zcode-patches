@@ -728,6 +728,7 @@ describe('capability runtime', () => {
       };
       notify(message: unknown, options?: unknown): Promise<unknown> | undefined;
       sendMessage(message: unknown, options?: unknown): Promise<unknown> | undefined;
+      openExternal(url: unknown, callback?: unknown): Promise<unknown> | undefined;
     }
     const calls: HostRequest[] = [];
     const subscriptions: Array<{ token: unknown; event: string; listener: (payload: unknown) => void }> = [];
@@ -790,6 +791,11 @@ describe('capability runtime', () => {
     expect(calls.at(-1)).toMatchObject({
       channel: 'sendMessage',
       payload: { message: { ping: 1 }, options: { timeout: 10 } },
+    });
+    await expect(cap.openExternal('baiduyunguanjia://evoked-sharelink/?param=x')).resolves.toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      channel: 'openExternal',
+      payload: { url: 'baiduyunguanjia://evoked-sharelink/?param=x' },
     });
     expect(injection.javascript).toContain('globalThis.__envCapHost');
     expect(injection.javascript).not.toContain('__envBrowserHost');

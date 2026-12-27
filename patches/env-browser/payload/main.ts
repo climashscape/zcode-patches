@@ -408,6 +408,7 @@ const CAPABILITY_CHANNEL_PERMISSIONS: Readonly<Record<string, string>> = Object.
   'ai.complete': 'ai',
   'assets.url': 'assets',
   'assets.source': 'assets',
+  openExternal: 'open-external',
 });
 const SCREENSHOT_METRICS_SCRIPT = String.raw`(function () {
   var docEl = document.documentElement;
@@ -3718,6 +3719,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     if (Array.isArray(cap.manifest.hosts) && cap.manifest.hosts.length > 0) {
       view.hosts = [...cap.manifest.hosts];
     }
+    if (Array.isArray(cap.manifest.protocols) && cap.manifest.protocols.length > 0) {
+      view.protocols = [...cap.manifest.protocols];
+    }
     return view;
   }
 
@@ -5257,6 +5261,46 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true, saved: true, id: added.id };
   }
 
+  function normalizeCapabilityProtocol(rawUrl: unknown): { url: string; protocol: string } | null {
+    if (typeof rawUrl !== 'string') return null;
+    const url = rawUrl.trim();
+    if (!url) return null;
+    try {
+      const parsed = new URL(url);
+      return { url, protocol: parsed.protocol.replace(/:$/, '').toLowerCase() };
+    } catch {
+      return null;
+    }
+  }
+
+  function capabilityProtocolAllowed(capability: CapabilityRecord, protocol: string): boolean {
+    const protocols = Array.isArray(capability.manifest.protocols) ? capability.manifest.protocols : [];
+    return protocols.some((item) => typeof item === 'string' && item.toLowerCase() === protocol);
+  }
+
+  function openCapabilityExternalUrl(
+    capability: CapabilityRecord,
+    rawUrl: unknown,
+  ): EnvBrowserCapabilityResponse {
+    const target = normalizeCapabilityProtocol(rawUrl);
+    if (!target) return capabilityFailure('invalid-params', 'openExternal 需要合法的 URL');
+    if (!capabilityProtocolAllowed(capability, target.protocol)) {
+      return capabilityFailure('not-permitted', `openExternal 协议未在 protocols 中声明：${target.protocol}`);
+    }
+    const shell = electron?.shell;
+    if (!shell || typeof shell.openExternal !== 'function') {
+      return capabilityFailure('unsupported', 'shell.openExternal is unavailable');
+    }
+    const result = shell.openExternal(target.url);
+    if (result && typeof (result as Promise<unknown>).catch === 'function') {
+      void (result as Promise<unknown>).catch((error: unknown) => {
+        logCapability(`openExternal failed capability=${capability.id}: ${errorMessage(error)}`);
+      });
+    }
+    logCapability(`openExternal capability=${capability.id} protocol=${target.protocol}`);
+    return { ok: true };
+  }
+
   function handleCapabilityRequest(
     event: unknown,
     rawRequest: unknown,
@@ -5403,6 +5447,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           return handleCapabilityPageCapture(event, payload);
         case 'downloads.save':
           return handleCapabilityDownloadsSave(payload);
+        case 'openExternal':
+          return openCapabilityExternalUrl(capability, payload.url);
         default:
           return capabilityFailure('unsupported', `unsupported capability channel: ${channel}`);
       }
@@ -5533,6 +5579,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }),
     });
 
+    const openExternal = guarded('open-external', (...args: unknown[]) => {
+      const result = openCapabilityExternalUrl(cap, args[0]);
+      if (!result.ok) throw codedError(result.error.code, result.error.message);
+      return true;
+    });
+
     const log = (...args: unknown[]): void => {
       logCapability(
         `background capability=${cap.id} version=${cap.version} log: [background:${cap.id}] ${args.map(formatBackgroundValue).join(' ')}`,
@@ -5557,6 +5609,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       sendMessage,
       bookmarks,
       history,
+      openExternal,
     });
   }
 
