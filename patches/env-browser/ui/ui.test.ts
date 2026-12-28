@@ -105,6 +105,9 @@ interface MockBridge {
     reload(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     pageCommand?(id: string, command: string): Promise<unknown>;
+    translatePage?(id: string, enabled: boolean): Promise<unknown>;
+    translateSelection?(id: string): Promise<unknown>;
+    onTranslateState?(listener: (state: unknown) => void): () => void;
     onChanged(cb: (payload: { tabs: MockTab[]; activeTabId: string | null }) => void): () => void;
     updateState?: (id: string, patch: Record<string, unknown>) => Promise<void>;
   };
@@ -297,6 +300,10 @@ function createMockBridge(options: MockOptions = {}) {
   const emitCapabilityUi = (event: unknown): void => {
     for (const listener of [...capabilityUiListeners]) listener(event);
   };
+  const translateStateListeners = new Set<(state: unknown) => void>();
+  const emitTranslateState = (state: unknown): void => {
+    for (const listener of [...translateStateListeners]) listener(state);
+  };
   let faviconCalls = 0;
   let cookieTotal = 0;
   let cookieSites: Array<{ domain: string; count: number }> = [];
@@ -367,6 +374,20 @@ function createMockBridge(options: MockOptions = {}) {
       pageCommand: (id, command) => {
         record('tabs', 'pageCommand', id, command);
         return Promise.resolve({ ok: true });
+      },
+      translatePage: (id, enabled) => {
+        record('tabs', 'translatePage', id, enabled);
+        return Promise.resolve({ ok: true, enabled });
+      },
+      translateSelection: (id) => {
+        record('tabs', 'translateSelection', id);
+        return Promise.resolve({ ok: true });
+      },
+      onTranslateState: (listener) => {
+        translateStateListeners.add(listener);
+        return () => {
+          translateStateListeners.delete(listener);
+        };
       },
       onChanged: (cb) => {
         state.listeners.add(cb);
@@ -771,7 +792,7 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
   };
-  return { bridge, state, emitTheme, emitPageMenu, emitCapabilityUi };
+  return { bridge, state, emitTheme, emitPageMenu, emitCapabilityUi, emitTranslateState };
 }
 
 const uiDir = join(process.cwd(), 'patches/env-browser/ui');
@@ -2868,5 +2889,62 @@ describe('能力界面槽位', () => {
     await settle();
     expect(lastCall(state, 'capabilities', 'clearSecret')?.args).toEqual(['translate', 'apiKey']);
     expect(secretInput.getAttribute('placeholder')).toBe('尚未设置');
+  });
+
+  it('地址栏整页翻译按钮切换状态，选区右键菜单调用翻译', async () => {
+    const { bridge, state, emitTranslateState, emitPageMenu } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://example.com/a', title: 'A', owner: 'user' }],
+      activeTabId: 'u1',
+    });
+    startBrowser(bridge);
+    await settle();
+
+    const button = q<HTMLButtonElement>('#translate-btn');
+    expect(button.disabled).toBe(false);
+    expect(button.classList.contains('is-active')).toBe(false);
+    click(button);
+    await settle();
+    expect(lastCall(state, 'tabs', 'translatePage')?.args).toEqual(['u1', true]);
+    expect(button.classList.contains('is-translating')).toBe(true);
+    expect(button.title).toBe('正在翻译页面…');
+
+    emitTranslateState({ tabId: 'u1', state: 'translated', progress: 2, total: 2 });
+    await settle();
+    expect(button.classList.contains('is-active')).toBe(true);
+    expect(button.classList.contains('is-translating')).toBe(false);
+    expect(button.title).toBe('显示原文');
+
+    click(button);
+    await settle();
+    expect(lastCall(state, 'tabs', 'translatePage')?.args).toEqual(['u1', false]);
+
+    emitTranslateState({ tabId: 'u1', state: 'error', error: '模型不可用' });
+    await settle();
+    expect(button.classList.contains('is-error')).toBe(true);
+    expect(q('#toast').textContent).toBe('翻译失败：模型不可用');
+
+    emitPageMenu({
+      tabId: 'u1',
+      webContentsId: 1,
+      x: 10,
+      y: 10,
+      contextType: 'selection',
+      pageUrl: 'https://example.com/a',
+      frameUrl: '',
+      linkUrl: '',
+      linkText: '',
+      srcUrl: '',
+      mediaType: '',
+      selectionText: 'Highlighted text',
+      isEditable: false,
+    });
+    await settle();
+    const translateItem = Array.from(q('#page-menu').querySelectorAll('.page-menu-item')).find(
+      (node) => node.textContent === '翻译所选内容',
+    );
+    expect(translateItem).toBeTruthy();
+    click(translateItem!);
+    await settle();
+    expect(lastCall(state, 'tabs', 'translateSelection')?.args).toEqual(['u1']);
   });
 });

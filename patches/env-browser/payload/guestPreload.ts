@@ -1,4 +1,5 @@
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
+import { installTranslation } from '../lib/page-translation.js';
 import {
   installSiteThemeSync,
   normalizeSiteTheme,
@@ -26,6 +27,7 @@ export interface GuestPreloadElectronLike {
   ipcRenderer: {
     invoke(channel: string, ...args: unknown[]): Promise<unknown>;
     sendSync?(channel: string, ...args: unknown[]): unknown;
+    send?(channel: string, ...args: unknown[]): void;
     on?(channel: string, listener: (...args: unknown[]) => void): unknown;
   };
   webFrame?: GuestPreloadWebFrameLike;
@@ -796,6 +798,26 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
   // sign-in widgets live there); only the site-theme listener is top-frame
   // scoped because theme sync never runs in sub-frames.
   installPasswordAutofill(ipcRenderer);
+
+  // Selection translation works in every frame; full-page translation only
+  // runs in the top document and is started by the browser toolbar.
+  const translationGlobal = globalThis as {
+    __zcodeEnvBrowserTranslationDispose?: () => void;
+  };
+  try {
+    translationGlobal.__zcodeEnvBrowserTranslationDispose?.();
+  } catch {
+    // A stale controller from a previous preload load must not block this one.
+  }
+  const translation = installTranslation(ipcRenderer, {
+    channels: {
+      request: ENV_BROWSER_IPC.guestTranslate,
+      event: ENV_BROWSER_IPC.guestTranslateEvent,
+      page: ENV_BROWSER_IPC.pageTranslate,
+    },
+    topFrame,
+  });
+  translationGlobal.__zcodeEnvBrowserTranslationDispose = () => translation.dispose();
 
   const executeInMainWorld = (code: string): void => {
     try {

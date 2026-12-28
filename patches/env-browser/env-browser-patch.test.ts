@@ -1166,6 +1166,26 @@ describe('env-browser build wiring', () => {
     });
     expect(defaultBrowser?.description?.zh).toContain('zcode-env-browser.desktop');
     expect(defaultBrowser?.description?.en).toContain('xdg-mime');
+    const translationProvider = ENV_BROWSER_SETTINGS.find(
+      (item) => item.key === 'env-browser.translateProviderId',
+    );
+    expect(translationProvider).toMatchObject({
+      kind: 'select',
+      optionsFrom: 'model-provider',
+      default: '',
+    });
+    const translationModel = ENV_BROWSER_SETTINGS.find((item) => item.key === 'env-browser.translateModelId');
+    expect(translationModel).toMatchObject({
+      kind: 'select',
+      optionsFrom: 'model',
+      dependsOn: ['env-browser.translateProviderId'],
+      default: '',
+    });
+    const translationTarget = ENV_BROWSER_SETTINGS.find(
+      (item) => item.key === 'env-browser.translateTargetLanguage',
+    );
+    expect(translationTarget).toMatchObject({ kind: 'select', default: 'zh-CN' });
+    expect(translationTarget?.options?.map((option) => option.value)).toContain('ja');
   });
 });
 
@@ -1863,6 +1883,9 @@ describe('env-browser preload payloads', () => {
     const modules = ['tabs', 'bookmarks', 'history', 'passwords', 'capabilities', 'ui'] as const;
     for (const moduleName of modules) expect(typeof bridge[moduleName]).toBe('object');
     expect(typeof bridge.tabs.attachGuest).toBe('function');
+    expect(typeof bridge.tabs.translatePage).toBe('function');
+    expect(typeof bridge.tabs.translateSelection).toBe('function');
+    expect(typeof bridge.tabs.onTranslateState).toBe('function');
     expect(typeof bridge.tabs.onChanged).toBe('function');
     expect(typeof bridge.ui.openExternal).toBe('function');
     expect(typeof bridge.ui.onThemeChanged).toBe('function');
@@ -1885,6 +1908,16 @@ describe('env-browser preload payloads', () => {
       channel: ENV_BROWSER_IPC.call,
       args: [{ module: 'tabs', method: 'list', args: [] }],
     });
+    await bridge.tabs.translatePage('tab-1', true);
+    expect(invokes.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.call,
+      args: [{ module: 'tabs', method: 'translatePage', args: ['tab-1', true] }],
+    });
+    await bridge.tabs.translateSelection('tab-1');
+    expect(invokes.at(-1)).toEqual({
+      channel: ENV_BROWSER_IPC.call,
+      args: [{ module: 'tabs', method: 'translateSelection', args: ['tab-1'] }],
+    });
     await bridge.capabilities.setEnabled('demo', false);
     expect(invokes.at(-1)).toEqual({
       channel: ENV_BROWSER_IPC.call,
@@ -1904,6 +1937,15 @@ describe('env-browser preload payloads', () => {
     expect(received).toEqual([{ tabs: [], activeTabId: null }]);
     unsubscribe();
     expect(listeners.get(ENV_BROWSER_IPC.tabsChanged)).toHaveLength(0);
+
+    const translationStates: unknown[] = [];
+    const offTranslation = bridge.tabs.onTranslateState((state) => translationStates.push(state));
+    const translationHandlers = listeners.get(ENV_BROWSER_IPC.translateState) ?? [];
+    expect(translationHandlers).toHaveLength(1);
+    translationHandlers[0]!({}, { tabId: 'tab-1', state: 'translated', progress: 3, total: 3 });
+    expect(translationStates).toEqual([{ tabId: 'tab-1', state: 'translated', progress: 3, total: 3 }]);
+    offTranslation();
+    expect(listeners.get(ENV_BROWSER_IPC.translateState)).toHaveLength(0);
 
     const themes: unknown[] = [];
     const offTheme = bridge.ui.onThemeChanged((theme) => themes.push(theme));
@@ -5666,6 +5708,178 @@ describe('env-browser Firefox local import', () => {
       ),
     );
     expect(denied).toMatchObject({ ok: false, error: { code: 'not-permitted' } });
+  });
+
+  it('translates selections and page batches with the configured ZCode model', async () => {
+    const aiDir = tempDir();
+    const builtinPath = join(tempDir(), 'builtin.json');
+    writeFileSync(builtinPath, JSON.stringify({}));
+    const apiKey = `probe-translate-${globalThis.crypto.randomUUID()}`;
+    writeFileSync(
+      join(aiDir, 'provider_config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerOrder: ['cmd-goat'],
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'cmd-goat',
+                providerName: 'Command GOAT',
+                enabled: true,
+                config: {
+                  api: { type: 'openai-chat-completions', baseUrl: 'https://api.commandcode.ai/v1' },
+                  access: { apiKey },
+                },
+              },
+            ],
+          },
+          modelConfigRules: {
+            providerModelRules: [
+              { providerId: 'cmd-goat', modelId: 'deepseek/deepseek-v4.1-flash', config: {} },
+            ],
+            manualProviderModelRules: [],
+          },
+        },
+      }),
+    );
+    const { harness, dataDir, controller } = setup({
+      enabled: true,
+      aiConfigDir: aiDir,
+      builtinProviderConfig: builtinPath,
+    });
+    await controller.ready;
+    mkdirSync(join(dataDir, 'zcode-patches'), { recursive: true, mode: 0o700 });
+    const settingsFile = join(dataDir, 'zcode-patches', 'settings.json');
+    writeFileSync(
+      settingsFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        units: { 'env-browser': true },
+        values: {
+          'env-browser.translateProviderId': 'cmd-goat',
+          'env-browser.translateModelId': 'deepseek/deepseek-v4.1-flash',
+          'env-browser.translateTargetLanguage': 'zh-CN',
+        },
+      }),
+    );
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    harness.sessionFetch.handler = (url, init) => {
+      const initRecord = init as { body?: unknown } | undefined;
+      const rawBody = typeof initRecord?.body === 'string' ? initRecord.body : '{}';
+      const body = JSON.parse(rawBody) as Record<string, unknown>;
+      requests.push({ url, body });
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const last = messages[messages.length - 1] as { content?: unknown } | undefined;
+      const user = typeof last?.content === 'string' ? last.content : '';
+      let answer = '';
+      if (user.includes('<source>')) {
+        answer = '你好，世界';
+      } else {
+        const match = user.match(/<segments>\n([\s\S]*?)\n<\/segments>/);
+        const segments = match ? (JSON.parse(match[1]!) as Array<{ id: string; text: string }>) : [];
+        answer = JSON.stringify({
+          translations: segments.map((segment) => ({ id: segment.id, text: `译:${segment.text}` })),
+        });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { role: 'assistant', content: answer } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(731);
+    guest.url = 'https://example.com/article';
+    harness.webContentsById.set(731, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    await harness.call('tabs', 'attachGuest', [tab.id, 731]);
+    const translate = harness.handlers.get(ENV_BROWSER_IPC.guestTranslate);
+    expect(translate).toBeDefined();
+
+    const selection = await translate!({ sender: guest }, { kind: 'selection', text: 'Hello world' });
+    expect(selection).toEqual({
+      ok: true,
+      text: '你好，世界',
+      model: 'deepseek/deepseek-v4.1-flash',
+      channel: 'cmd-goat',
+    });
+    const chatRequest = requests.find((item) => item.url.endsWith('/chat/completions'))!;
+    expect(chatRequest.url).toBe('https://api.commandcode.ai/v1/chat/completions');
+    const selectionBody = chatRequest.body as {
+      model?: string;
+      max_tokens?: number;
+      temperature?: number;
+      reasoning_effort?: string;
+      messages?: Array<{ content?: string }>;
+    };
+    expect(selectionBody).toMatchObject({
+      model: 'deepseek/deepseek-v4.1-flash',
+      temperature: 0.2,
+      reasoning_effort: 'off',
+    });
+    expect(selectionBody.messages?.[0]?.content).toContain('翻译腔');
+    expect(selectionBody.messages?.[1]?.content).toContain('Simplified Chinese');
+
+    const pageResult = await translate!(
+      { sender: guest },
+      {
+        kind: 'page',
+        pageUrl: 'https://example.com/article',
+        segments: [
+          { id: 's1', text: 'First' },
+          { id: 's2', text: 'Second' },
+        ],
+      },
+    );
+    expect(pageResult).toEqual({
+      ok: true,
+      translations: [
+        { id: 's1', text: '译:First' },
+        { id: 's2', text: '译:Second' },
+      ],
+      model: 'deepseek/deepseek-v4.1-flash',
+      channel: 'cmd-goat',
+    });
+    expect(requests.filter((item) => item.url.endsWith('/chat/completions'))).toHaveLength(2);
+
+    const stateHandler = harness.syncHandlers.get(ENV_BROWSER_IPC.guestTranslateEvent);
+    expect(stateHandler).toBeDefined();
+    stateHandler!({ sender: guest }, { state: 'translated', progress: 2, total: 2 });
+    const stateMessage = harness.windows[0]!.webContents.sent.filter(
+      (item) => item.channel === ENV_BROWSER_IPC.translateState,
+    ).at(-1);
+    expect(stateMessage?.payload).toEqual({
+      tabId: tab.id,
+      state: 'translated',
+      progress: 2,
+      total: 2,
+    });
+
+    expect(await harness.call('tabs', 'translatePage', [tab.id, true])).toEqual({
+      ok: true,
+      enabled: true,
+    });
+    expect(
+      guest.sent.filter((item) => item.channel === ENV_BROWSER_IPC.pageTranslate).at(-1)?.payload,
+    ).toEqual({ enabled: true });
+    const pageStateMessage = harness.windows[0]!.webContents.sent.filter(
+      (item) => item.channel === ENV_BROWSER_IPC.translateState,
+    ).at(-1);
+    expect(pageStateMessage?.payload).toEqual({ tabId: tab.id, state: 'translating' });
+
+    expect(await harness.call('tabs', 'translateSelection', [tab.id])).toEqual({ ok: true });
+    expect(
+      guest.sent.filter((item) => item.channel === ENV_BROWSER_IPC.pageTranslate).at(-1)?.payload,
+    ).toEqual({ kind: 'selection' });
+
+    rmSync(settingsFile);
+    const missing = await translate!({ sender: guest }, { kind: 'selection', text: 'No model' });
+    expect(missing).toMatchObject({ ok: false, error: { code: 'not-configured' } });
+    const untrusted = await translate!({ sender: { id: 9999 } }, { kind: 'selection', text: 'x' });
+    expect(untrusted).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
   });
 
   it('deduplicates repeated guest console warnings before writing browser.log', async () => {

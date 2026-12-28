@@ -95,6 +95,8 @@
     capabilityUiUnsubscribe: null,
     capabilityNotifyUnsubscribe: null,
     capToolbar: { ...readToolbarChoice(), states: new Map(), signature: null },
+    translationStates: new Map(),
+    translateUnsubscribe: null,
     aiChannels: null,
     webviews: new Map(),
     navState: new Map(),
@@ -136,6 +138,7 @@
     els.indicatorGlobe = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-globe') : null;
     els.indicatorLock = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-lock') : null;
     els.starBtn = document.getElementById('star-btn');
+    els.translateBtn = document.getElementById('translate-btn');
     els.capToolbar = document.getElementById('cap-toolbar');
     els.menuBtn = document.getElementById('menu-btn');
     els.sessionHereBtn = null;
@@ -1161,6 +1164,66 @@
     els.sessionStack.replaceChildren(trigger, panel);
   }
 
+  function translationStateOf(tabId) {
+    const key = String(tabId);
+    return state.translationStates.get(key) || null;
+  }
+
+  function setTranslationStateLocal(tabId, next) {
+    const key = String(tabId);
+    if (!next || next.state === 'idle') state.translationStates.delete(key);
+    else state.translationStates.set(key, { ...next });
+    if (sameId(state.activeTabId, tabId)) renderToolbar();
+  }
+
+  function applyTranslationState(rawState) {
+    if (!rawState || typeof rawState !== 'object') return;
+    const tabId = rawState.tabId;
+    if (typeof tabId !== 'string' || !tabId) return;
+    const stateName =
+      rawState.state === 'translating' || rawState.state === 'translated' || rawState.state === 'error'
+        ? rawState.state
+        : 'idle';
+    const next = {
+      state: stateName,
+      ...(typeof rawState.progress === 'number' ? { progress: rawState.progress } : {}),
+      ...(typeof rawState.total === 'number' ? { total: rawState.total } : {}),
+      ...(typeof rawState.error === 'string' && rawState.error ? { error: rawState.error } : {}),
+    };
+    setTranslationStateLocal(tabId, next);
+    if (stateName === 'error') {
+      const message = typeof next.error === 'string' && next.error ? next.error : '翻译失败';
+      showToast(`翻译失败：${message}`, 'error');
+    }
+  }
+
+  function translateFailureText(reason) {
+    if (reason === 'internal-page') return '内部页面无需翻译';
+    if (reason === 'guest-unavailable') return '页面尚未就绪，请稍后再试';
+    return reason || '无法启动翻译';
+  }
+
+  function togglePageTranslation() {
+    const active = activeTab();
+    if (!active) return;
+    const status = translationStateOf(active.id)?.state || 'idle';
+    const enabled = status === 'idle';
+    setTranslationStateLocal(active.id, enabled ? { state: 'translating' } : null);
+    void callBridge('tabs', 'translatePage', active.id, enabled)
+      .then((result) => {
+        if (result && typeof result === 'object' && result.ok === false) {
+          const message = translateFailureText(result.reason);
+          setTranslationStateLocal(active.id, null);
+          showToast(`翻译失败：${message}`, 'error');
+        }
+      })
+      .catch((error) => {
+        const message = errorText(error);
+        setTranslationStateLocal(active.id, null);
+        showToast(`翻译失败：${message}`, 'error');
+      });
+  }
+
   function renderToolbar() {
     if (!els.backBtn) return;
     const active = activeTab();
@@ -1175,6 +1238,34 @@
     els.reloadBtn.disabled = !connected || !hasPage || internal;
     if (els.addressInput) els.addressInput.disabled = !connected;
     els.starBtn.disabled = !connected || !hasPage || internal;
+    const translatable = !!active && hasPage && !internal && isSafePageUrl(active.url);
+    const translationState = active ? translationStateOf(active.id) : null;
+    const translationStatus = translationState ? translationState.state : 'idle';
+    if (els.translateBtn) {
+      els.translateBtn.disabled = !connected || !translatable;
+      els.translateBtn.classList.toggle(
+        'is-active',
+        translationStatus === 'translating' ||
+          translationStatus === 'translated' ||
+          translationStatus === 'error',
+      );
+      els.translateBtn.classList.toggle('is-translating', translationStatus === 'translating');
+      els.translateBtn.classList.toggle('is-error', translationStatus === 'error');
+      const translateTitle =
+        translationStatus === 'translating'
+          ? '正在翻译页面…'
+          : translationStatus === 'translated'
+            ? '显示原文'
+            : translationStatus === 'error'
+              ? '翻译中断，点击还原页面'
+              : '翻译页面';
+      els.translateBtn.title = translateTitle;
+      els.translateBtn.setAttribute('aria-label', translateTitle);
+      els.translateBtn.setAttribute(
+        'aria-pressed',
+        String(translationStatus === 'translating' || translationStatus === 'translated'),
+      );
+    }
     els.menuBtn.disabled = !connected;
     if (els.sessionHereBtn) els.sessionHereBtn.disabled = !connected;
 
@@ -2027,6 +2118,8 @@
       } else {
         applyTabPatch(tabId, { loading: false }, true);
       }
+      state.translationStates.delete(String(tabId));
+      if (sameId(state.activeTabId, tabId)) renderToolbar();
       updateNavState(tabId, webview);
     });
     webview.addEventListener('did-navigate-in-page', (event) => {
@@ -2817,6 +2910,15 @@
       );
     }
     if (selectionText && mediaType !== 'image') {
+      if (menu.isEditable !== true) {
+        fragment.append(
+          pageMenuItem('翻译所选内容', () =>
+            callBridge('tabs', 'translateSelection', tabId).catch((error) =>
+              showToast(`翻译失败：${errorText(error)}`, 'error'),
+            ),
+          ),
+        );
+      }
       fragment.append(pageMenuItem('复制', runCommand('copy')));
     }
     if (menu.isEditable === true) {
@@ -5566,6 +5668,10 @@
         class: 'form-hint',
         text: 'ZCode Browser 与 ZCode 侧栏浏览器共用同一用户级实例；会话标签堆叠在标签栏最左侧，悬停展开后选择，不提供关闭操作。',
       }),
+      el('p', {
+        class: 'form-hint',
+        text: '整页翻译用地址栏右侧按钮；翻译模型、目标语言在 ZCode「设置 → 补丁设置 → ZCode Browser」中选择。选区翻译默认快捷键 Alt+T。',
+      }),
     );
     const shortcutCard = el('section', { class: 'card about-card' });
     shortcutCard.append(el('h2', { text: '快捷键' }));
@@ -5576,6 +5682,7 @@
       ['Ctrl+W', '关闭当前用户标签页'],
       ['Ctrl+Tab / Ctrl+Shift+Tab', '切换标签页'],
       ['Ctrl+R', '刷新当前页'],
+      ['Alt+T', '翻译选中的文本；再按一次用粒子合拢还原'],
       ['Esc', '关闭弹层、面板或还原地址栏'],
     ];
     for (const [key, desc] of shortcuts) list.append(el('dt', { text: key }), el('dd', { text: desc }));
@@ -6038,6 +6145,9 @@
       { signal },
     );
     els.starBtn.addEventListener('click', () => void runSafe(toggleStar, '收藏操作失败'), { signal });
+    if (els.translateBtn) {
+      els.translateBtn.addEventListener('click', () => runSafe(togglePageTranslation), { signal });
+    }
     if (els.sessionHereBtn) {
       els.sessionHereBtn.addEventListener('click', () => void runSafe(openSessionHere, '打开会话失败'), {
         signal,
@@ -6157,6 +6267,7 @@
       'pageMenuUnsubscribe',
       'capabilityUiUnsubscribe',
       'capabilityNotifyUnsubscribe',
+      'translateUnsubscribe',
     ]) {
       const unsubscribe = state[key];
       if (typeof unsubscribe === 'function') {
@@ -6204,6 +6315,7 @@
     }
     state.webviews.clear();
     state.navState.clear();
+    state.translationStates.clear();
     if (els.bookmarkPopover) {
       closeBookmarkPopover();
     }
@@ -6238,6 +6350,14 @@
         state.unsubscribeTabs = typeof unsubscribe === 'function' ? unsubscribe : null;
       } catch {
         // Subscription is optional; fall back to explicit refreshes.
+      }
+    }
+    if (bridge.tabs && typeof bridge.tabs.onTranslateState === 'function') {
+      try {
+        const unsubscribe = bridge.tabs.onTranslateState((payload) => applyTranslationState(payload));
+        state.translateUnsubscribe = typeof unsubscribe === 'function' ? unsubscribe : null;
+      } catch {
+        state.translateUnsubscribe = null;
       }
     }
     subscribeUiEvent('onPageContextMenu', 'pageMenuUnsubscribe', (payload) => openPageMenu(payload));

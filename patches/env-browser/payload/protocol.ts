@@ -32,6 +32,14 @@ export const ENV_BROWSER_IPC = {
   capabilityNotify: 'zp:env-browser:capability-notify',
   /** Main → guest preload: an event for one capability grant (theme, storage). */
   capEvent: 'zp:env-browser:cap-event',
+  /** Guest preload → main: translation request (selection or page batch). */
+  guestTranslate: 'zp:env-browser:guest-translate',
+  /** Guest preload → main: translation progress/state reports. */
+  guestTranslateEvent: 'zp:env-browser:guest-translate-event',
+  /** Main → guest preload: start or restore full-page translation. */
+  pageTranslate: 'zp:env-browser:page-translate',
+  /** Main → window: translation state for a tab. */
+  translateState: 'zp:env-browser:translate-state',
 } as const;
 
 /** Arg passed to the ZCode executable to open a workspace/session from the browser. */
@@ -122,6 +130,33 @@ export interface EnvBrowserCapabilityNotification {
 export const PAGE_EDIT_COMMANDS = ['cut', 'copy', 'paste', 'selectAll'] as const;
 export type PageEditCommand = (typeof PAGE_EDIT_COMMANDS)[number];
 
+export type TranslationTabStatus = 'idle' | 'translating' | 'translated' | 'error';
+
+/** Translation state the window uses for the address-bar button. */
+export interface EnvBrowserTranslationState {
+  tabId: string;
+  state: TranslationTabStatus;
+  progress?: number;
+  total?: number;
+  error?: string;
+}
+
+/** Guest preload → main translation result payloads. */
+export interface EnvBrowserTranslationSuccess {
+  ok: true;
+  text?: string;
+  translations?: Array<{ id: string; text: string }>;
+  model?: string;
+  channel?: string;
+}
+
+export interface EnvBrowserTranslationFailure {
+  ok: false;
+  error: { code: string; message: string };
+}
+
+export type EnvBrowserTranslationResponse = EnvBrowserTranslationSuccess | EnvBrowserTranslationFailure;
+
 /** Third argument of `capabilities.execute`; tells the action which UI slot started it. */
 export interface EnvBrowserActionTrigger {
   source: 'menu' | 'toolbar' | 'context-menu';
@@ -145,6 +180,12 @@ export interface EnvBrowserBridge {
     attachGuest(id: string, webContentsId: number): Promise<unknown>;
     /** Run an edit command (cut/copy/paste/selectAll) inside the guest page. */
     pageCommand(id: string, command: PageEditCommand): Promise<unknown>;
+    /** Start or restore full-page translation in a guest page. */
+    translatePage(id: string, enabled: boolean): Promise<unknown>;
+    /** Ask a guest page to translate its current text selection. */
+    translateSelection(id: string): Promise<unknown>;
+    /** Translation progress, completion and failure events for tabs. */
+    onTranslateState(listener: (state: EnvBrowserTranslationState) => void): () => void;
     onChanged(listener: (payload: unknown) => void): () => void;
   };
   bookmarks: {

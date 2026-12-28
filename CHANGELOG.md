@@ -5,6 +5,7 @@
 ### Added
 
 - New experimental `queue-send-now-steer` CLI unit: pressing “send now” on a plain text queued message converts that item in place into a guide steer input for the running turn, so it is injected after the next tool call instead of stopping the executing turn; attachments, goal/compact items, highspeed items and idle queues keep the official send-now promotion path.
+- ZCode Browser gains model-backed translation: select text and press `Alt+T` to reveal its translation with a particle scatter, then press again to reassemble the particles and restore the page; the address-bar button translates full pages, follows dynamically loaded content, skips code, form controls and password/payment forms, and restores originals when toggled off. The patch settings select the translation provider, model and target language from enabled ZCode models; the built-in prompt preserves claims, hedges and technical tokens while removing translationese.
 - New experimental `event-tasks` unit: adds an Event tasks tab beside Scheduled tasks in the Automations page. Event sources are not preset: each task carries its own source module (inline ESM script or local module path) that decides what counts as an event; each fired event opens a new conversation with the configured prompt, workspace, model and permission mode, remembers seen events, supports debounce, busy merge/queue/drop and an hourly cap, records run history and counts, and exposes `event_tasks` MCP tools plus a source-module guide so tasks can be created or edited from chat.
 
 ### Changed

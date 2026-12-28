@@ -1,5 +1,6 @@
 import { isAppWindow } from '../../../src/payload-kit/bridge.js';
 import { flag, value } from '../../../src/payload-kit/flags.js';
+import { buildModelCatalog } from '../../../src/payload-kit/model-catalog.js';
 import { createCapabilityManager } from '../../env-kernel/lib/capability.js';
 import {
   envPaths,
@@ -93,6 +94,19 @@ import {
   serializeHistory,
   type HistoryEntry,
 } from '../lib/history.js';
+import {
+  buildPageBatchMessages,
+  buildSelectionMessages,
+  MAX_SELECTION_CHARS,
+  MAX_TRANSLATION_BATCH_CHARS,
+  MAX_TRANSLATION_SEGMENT_CHARS,
+  MAX_TRANSLATION_SEGMENTS,
+  maxTokensForTranslation,
+  parsePageBatchResponse,
+  parseSelectionResponse,
+  parseTranslationSettings,
+  type TranslationSegment,
+} from '../lib/translation.js';
 import { importFirefoxPasswords } from '../lib/firefox-import.js';
 import {
   findFirefoxProfiles,
@@ -136,7 +150,10 @@ import {
   type EnvBrowserPageContextMenu,
   type EnvBrowserTabInfo,
   type EnvBrowserTabsPayload,
+  type EnvBrowserTranslationResponse,
+  type EnvBrowserTranslationState,
   type PageMenuContextType,
+  type TranslationTabStatus,
 } from './protocol.js';
 import {
   createBackgroundManager,
@@ -333,6 +350,8 @@ export interface MainPayloadData {
   stateDir?: unknown;
   aiConfigDir?: unknown;
   builtinProviderConfig?: unknown;
+  zcodeDataDir?: unknown;
+  translationSettingsFile?: unknown;
   launcher?: unknown;
   browserMainCode?: unknown;
   runtimeSourceDir?: unknown;
@@ -955,22 +974,11 @@ function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknow
   const config = objRecord(objRecord(providerConfigRaw)?.config);
   if (!config) return channels;
   const modelsByProvider = new Map<string, string[]>();
-  const modelRules = objRecord(config.modelConfigRules);
-  for (const bucket of ['providerModelRules', 'manualProviderModelRules']) {
-    const list = modelRules?.[bucket];
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
-      const record = objRecord(item);
-      if (!record) continue;
-      const providerId = textOf(record.providerId);
-      const modelId = textOf(record.modelId);
-      if (!providerId || !modelId) continue;
-      const modelConfig = objRecord(record.config);
-      if (modelConfig && modelConfig.enabled === false) continue;
-      const models = modelsByProvider.get(providerId) ?? [];
-      if (!models.includes(modelId)) models.push(modelId);
-      modelsByProvider.set(providerId, models);
-    }
+  for (const provider of buildModelCatalog(providerConfigRaw).providers) {
+    modelsByProvider.set(
+      provider.providerId,
+      provider.models.map((model) => model.modelId),
+    );
   }
   const providerRules = objRecord(config.providerConfigRules)?.providerRules;
   if (!Array.isArray(providerRules)) return channels;
@@ -1766,6 +1774,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       wcToTab.delete(wcId);
     }
     guestByTab.delete(id);
+    translationStates.delete(id);
     if (activeTabId === id) {
       const next = tabs[Math.min(index, tabs.length - 1)] ?? tabs[index - 1] ?? null;
       activeTabId = next ? next.id : null;
@@ -1875,6 +1884,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function clearGuestMaps(): void {
+    translationStates.clear();
     tabToWc.clear();
     wcToTab.clear();
     guests.clear();
@@ -1972,6 +1982,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       guestEmulatedTheme.delete(guest);
       const nextUrl = currentUrl(event, url);
       const tabId = tabIdFor();
+      if (tabId) resetTranslationState(tabId);
       if (tabId && nextUrl) {
         updateTab(tabId, { url: nextUrl, loading: false });
         recordHistoryVisit(nextUrl, findTab(tabId)?.title);
@@ -4739,18 +4750,53 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
+  function resolveZcodeDataDir(): string {
+    if (typeof data.zcodeDataDir === 'string' && isSafeAbsolutePath(data.zcodeDataDir.trim())) {
+      return data.zcodeDataDir.trim();
+    }
+    const env = readProcessEnv();
+    const envDir = typeof env.ZCODE_DATA_DIR === 'string' ? env.ZCODE_DATA_DIR.trim() : '';
+    if (envDir && isSafeAbsolutePath(envDir)) return envDir;
+    try {
+      const os = host.require('node:os') as { homedir?(): string };
+      const home = typeof os.homedir === 'function' ? os.homedir() : '';
+      if (home && isSafeAbsolutePath(home)) return join(home, '.zcode');
+    } catch {
+      // Missing os module leaves no data directory.
+    }
+    return '';
+  }
+
   function aiConfigDir(): string {
     if (typeof data.aiConfigDir === 'string' && isSafeAbsolutePath(data.aiConfigDir)) {
       return data.aiConfigDir;
     }
-    try {
-      const os = host.require('node:os') as { homedir?(): string };
-      const home = typeof os.homedir === 'function' ? os.homedir() : '';
-      if (home && isSafeAbsolutePath(home)) return join(home, '.zcode', 'v2');
-    } catch {
-      // Missing os module leaves no config directory.
+    const base = resolveZcodeDataDir();
+    return base ? join(base, 'v2') : '';
+  }
+
+  function translationSettingsFile(): string {
+    if (
+      typeof data.translationSettingsFile === 'string' &&
+      isSafeAbsolutePath(data.translationSettingsFile.trim())
+    ) {
+      return data.translationSettingsFile.trim();
     }
-    return '';
+    const base = resolveZcodeDataDir();
+    return base ? join(base, 'zcode-patches', 'settings.json') : '';
+  }
+
+  function readTranslationSettings(): ReturnType<typeof parseTranslationSettings> {
+    const file = translationSettingsFile();
+    if (file) {
+      try {
+        if (fs.existsSync(file)) return parseTranslationSettings(JSON.parse(fs.readFileSync(file, 'utf8')));
+      } catch {
+        // Fall through to the in-process runtime values when the file is unreadable.
+      }
+    }
+    const runtime = (globalThis as { __zcodePatches?: { values?: unknown } }).__zcodePatches;
+    return parseTranslationSettings({ values: runtime?.values ?? {} });
   }
 
   function builtinProviderConfigPath(): string {
@@ -5037,6 +5083,252 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     } catch (error) {
       return capabilityFailure(errorCode(error), errorMessage(error));
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Translation: selection and full-page translation through the chosen model
+  // -------------------------------------------------------------------------
+
+  const translationStates = new Map<string, Omit<EnvBrowserTranslationState, 'tabId'>>();
+
+  function setTranslationState(
+    tabId: string,
+    state: TranslationTabStatus,
+    extra: { progress?: number; total?: number; error?: string } = {},
+  ): void {
+    if (!tabId) return;
+    const previous = translationStates.get(tabId);
+    const next: Omit<EnvBrowserTranslationState, 'tabId'> = { state };
+    if (typeof extra.progress === 'number' && Number.isFinite(extra.progress)) {
+      next.progress = Math.max(0, Math.floor(extra.progress));
+    } else if (
+      state === 'translating' &&
+      previous?.state === 'translating' &&
+      previous.progress !== undefined
+    ) {
+      next.progress = previous.progress;
+    }
+    if (typeof extra.total === 'number' && Number.isFinite(extra.total)) {
+      next.total = Math.max(0, Math.floor(extra.total));
+    } else if (state === 'translating' && previous?.state === 'translating' && previous.total !== undefined) {
+      next.total = previous.total;
+    }
+    if (extra.error) next.error = extra.error.slice(0, 500);
+    if (state === 'idle') {
+      translationStates.delete(tabId);
+    } else {
+      translationStates.set(tabId, next);
+    }
+    const contents =
+      win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) ? win.webContents : null;
+    if (contents && typeof contents.send === 'function') {
+      try {
+        contents.send(ENV_BROWSER_IPC.translateState, {
+          tabId,
+          ...next,
+        } satisfies EnvBrowserTranslationState);
+      } catch {
+        // A closing window drops state updates.
+      }
+    }
+  }
+
+  function resetTranslationState(tabId: string): void {
+    if (!tabId) return;
+    if (!translationStates.has(tabId)) return;
+    setTranslationState(tabId, 'idle');
+  }
+
+  function guestSender(event: unknown): { wcId: number; tabId?: string } | null {
+    const wcId = senderIdOf(event);
+    if (wcId === undefined) return null;
+    if (!knownGuestIds.has(wcId) && !guests.has(wcId)) return null;
+    return { wcId, tabId: wcToTab.get(wcId) };
+  }
+
+  function translationFailure(error: unknown): EnvBrowserTranslationResponse {
+    return { ok: false, error: { code: errorCode(error), message: errorMessage(error) } };
+  }
+
+  async function resolveTranslationModel(): Promise<{
+    channel: AiChannel;
+    model: string;
+    settings: ReturnType<typeof parseTranslationSettings>;
+  }> {
+    const settings = readTranslationSettings();
+    if (!settings.providerId || !settings.modelId) {
+      throw codedError(
+        'not-configured',
+        '请先在 ZCode「补丁设置 → ZCode Browser」里选择翻译模型的供应商与模型',
+      );
+    }
+    const channels = await discoverAiChannels();
+    const channel = channels.find((item) => item.id === settings.providerId);
+    if (!channel) {
+      throw codedError('channel-unavailable', '翻译渠道不可用，请在补丁设置中重新选择翻译模型');
+    }
+    if (!channel.models.includes(settings.modelId)) {
+      throw codedError('channel-unavailable', '所选翻译模型不在该渠道当前启用的模型列表中');
+    }
+    return { channel, model: settings.modelId, settings };
+  }
+
+  async function requestTranslationText(
+    channel: AiChannel,
+    model: string,
+    messages: Array<{ role: 'system' | 'user'; content: string }>,
+    maxTokens: number,
+  ): Promise<string> {
+    const request = buildAiRequest(channel, model, messages, maxTokens, 0.2);
+    const doFetch = resolveFetchWithInit();
+    if (!doFetch) throw codedError('network-unavailable', '网络请求不可用');
+    const response = await withTimeout(
+      doFetch(request.url, {
+        method: 'POST',
+        headers: request.headers,
+        body: JSON.stringify(request.body),
+        credentials: 'omit',
+      }),
+      AI_REQUEST_TIMEOUT_MS,
+      '翻译请求超时',
+    );
+    const info = response as { ok?: boolean; status?: number } | null;
+    const status = typeof info?.status === 'number' ? info.status : 0;
+    if (!info || info.ok === false || status >= 400) {
+      logBrowser(`translation upstream error channel=${channel.id} status=${status}`);
+      throw codedError('upstream-error', `翻译服务返回 HTTP ${status}`);
+    }
+    const text = extractAiText(channel.apiType, await readResponseJson(response));
+    if (text === null) throw codedError('upstream-error', '翻译服务响应无法解析');
+    return text;
+  }
+
+  function readPageTranslationSegments(raw: unknown): TranslationSegment[] {
+    const list = Array.isArray(raw) ? raw : [];
+    const segments: TranslationSegment[] = [];
+    let total = 0;
+    for (const item of list.slice(0, MAX_TRANSLATION_SEGMENTS)) {
+      const record = readObject(item);
+      if (!record) continue;
+      const id = typeof record.id === 'string' ? record.id.trim() : '';
+      const text = typeof record.text === 'string' ? record.text : '';
+      if (!id || id.length > 96 || !text.trim()) continue;
+      const clipped = text.slice(0, MAX_TRANSLATION_SEGMENT_CHARS);
+      if (segments.length > 0 && total + clipped.length > MAX_TRANSLATION_BATCH_CHARS) break;
+      const context = typeof record.context === 'string' ? record.context.slice(0, 800) : '';
+      segments.push({ id, text: clipped, ...(context ? { context } : {}) });
+      total += clipped.length;
+    }
+    return segments;
+  }
+
+  async function handleGuestTranslate(
+    event: unknown,
+    rawPayload: unknown,
+  ): Promise<EnvBrowserTranslationResponse> {
+    const sender = guestSender(event);
+    if (!sender) return { ok: false, error: { code: 'unauthorized', message: '未授权的页面翻译请求' } };
+    const payload = readObject(rawPayload) ?? {};
+    try {
+      if (payload.kind === 'selection') {
+        const text = typeof payload.text === 'string' ? payload.text : '';
+        if (!text.trim()) throw codedError('invalid-params', '没有可翻译的选中文本');
+        if (text.length > MAX_SELECTION_CHARS) {
+          throw codedError('invalid-params', '选中文本过长，请分段翻译');
+        }
+        const context = typeof payload.context === 'string' ? payload.context.slice(0, 1200) : '';
+        const { channel, model, settings } = await resolveTranslationModel();
+        const messages = buildSelectionMessages(text, settings.targetLanguage, context);
+        const raw = await requestTranslationText(
+          channel,
+          model,
+          messages,
+          maxTokensForTranslation(text.length, false),
+        );
+        return {
+          ok: true,
+          text: parseSelectionResponse(raw),
+          model,
+          channel: channel.id,
+        };
+      }
+      if (payload.kind === 'page') {
+        const segments = readPageTranslationSegments(payload.segments);
+        if (segments.length === 0) throw codedError('invalid-params', '没有可翻译的页面文本');
+        const pageUrl = typeof payload.pageUrl === 'string' ? payload.pageUrl.slice(0, 300) : '';
+        const { channel, model, settings } = await resolveTranslationModel();
+        const messages = buildPageBatchMessages(segments, settings.targetLanguage, pageUrl);
+        const totalChars = segments.reduce((sum, segment) => sum + segment.text.length, 0);
+        const raw = await requestTranslationText(
+          channel,
+          model,
+          messages,
+          maxTokensForTranslation(totalChars, true),
+        );
+        const map = parsePageBatchResponse(
+          raw,
+          segments.map((segment) => segment.id),
+        );
+        const translations = segments
+          .filter((segment) => map.has(segment.id))
+          .map((segment) => ({ id: segment.id, text: map.get(segment.id)! }));
+        if (translations.length === 0) {
+          throw codedError('invalid-response', '模型没有返回对应段落的译文');
+        }
+        return { ok: true, translations, model, channel: channel.id };
+      }
+      throw codedError('invalid-params', '不支持的翻译请求类型');
+    } catch (error) {
+      logBrowser(`translation failed code=${errorCode(error)}`);
+      return translationFailure(error);
+    }
+  }
+
+  function handleGuestTranslateEvent(event: unknown, rawPayload: unknown): void {
+    const sender = guestSender(event);
+    if (!sender?.tabId) return;
+    const payload = readObject(rawPayload);
+    if (!payload) return;
+    const stateValue = payload.state;
+    const state: TranslationTabStatus =
+      stateValue === 'translating' || stateValue === 'translated' || stateValue === 'error'
+        ? stateValue
+        : 'idle';
+    const extra: { progress?: number; total?: number; error?: string } = {};
+    if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
+      extra.progress = payload.progress;
+    }
+    if (typeof payload.total === 'number' && Number.isFinite(payload.total)) extra.total = payload.total;
+    if (typeof payload.error === 'string') extra.error = payload.error.slice(0, 500);
+    setTranslationState(sender.tabId, state, extra);
+  }
+
+  function translatePageForTab(id: string, enabled: boolean): unknown {
+    const tab = findTab(id);
+    if (!tab) throw new Error(`env-browser: tab not found: ${id}`);
+    if (isInternalTabUrl(tab.url)) return { ok: false, reason: 'internal-page' };
+    const guest = guestForTab(id);
+    if (!guest || typeof guest.send !== 'function') return { ok: false, reason: 'guest-unavailable' };
+    try {
+      guest.send(ENV_BROWSER_IPC.pageTranslate, { enabled });
+    } catch {
+      return { ok: false, reason: 'guest-unavailable' };
+    }
+    setTranslationState(id, enabled ? 'translating' : 'idle');
+    return { ok: true, enabled };
+  }
+
+  function translateSelectionForTab(id: string): unknown {
+    const tab = findTab(id);
+    if (!tab) throw new Error(`env-browser: tab not found: ${id}`);
+    const guest = guestForTab(id);
+    if (!guest || typeof guest.send !== 'function') return { ok: false, reason: 'guest-unavailable' };
+    try {
+      guest.send(ENV_BROWSER_IPC.pageTranslate, { kind: 'selection' });
+    } catch {
+      return { ok: false, reason: 'guest-unavailable' };
+    }
+    return { ok: true };
   }
 
   function handleCapabilityAssetUrl(cap: CapabilityRecord, payload: AnyRecord): EnvBrowserCapabilityResponse {
@@ -6288,6 +6580,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
       case 'pageCommand':
         return pageCommand(nonEmptyString(args[0], 'tab id'), nonEmptyString(args[1], 'page command'));
+      case 'translatePage': {
+        const id = nonEmptyString(args[0], 'tab id');
+        return translatePageForTab(id, args[1] === true);
+      }
+      case 'translateSelection':
+        return translateSelectionForTab(nonEmptyString(args[0], 'tab id'));
       default:
         throw new Error(`env-browser: unknown tabs method: ${method}`);
     }
@@ -7639,8 +7937,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       assertAppSender(event);
       return statusPayload();
     });
+    ipcMain.handle(ENV_BROWSER_IPC.guestTranslate, (event, payload) => {
+      return handleGuestTranslate(event, payload);
+    });
   }
   if (ipcMain && typeof ipcMain.on === 'function') {
+    ipcMain.on(ENV_BROWSER_IPC.guestTranslateEvent, (event, payload) => {
+      handleGuestTranslateEvent(event, payload);
+    });
     ipcMain.on(ENV_BROWSER_BOOTSTRAP_CHANNEL, (event, payload) => {
       let response: { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark' };
       try {

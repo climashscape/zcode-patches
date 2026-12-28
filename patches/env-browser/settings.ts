@@ -1,5 +1,11 @@
 import type { SettingDef } from '../../src/engine/unit.js';
 
+import {
+  TRANSLATION_SETTING_KEYS,
+  TRANSLATION_TARGET_DEFAULT,
+  translationTargetOptions,
+} from './lib/translation.js';
+
 export const ENV_BROWSER_SETTINGS: SettingDef[] = [
   {
     key: 'env-browser.openOnStartup',
@@ -20,5 +26,42 @@ export const ENV_BROWSER_SETTINGS: SettingDef[] = [
       en: 'When enabled with the unit on, writes zcode-env-browser.desktop under the user applications directory and calls xdg-settings and xdg-mime so http, https and local HTML files open in it; switch back to another browser anytime in system settings.',
     },
     default: true,
+  },
+  {
+    key: TRANSLATION_SETTING_KEYS.providerId,
+    kind: 'select',
+    optionsFrom: 'model-provider',
+    label: { zh: '翻译模型供应商', en: 'Translation model provider' },
+    description: {
+      zh: '从 ZCode 当前启用的模型供应商下拉选择翻译使用的供应商；未选择时选区与整页翻译会提示先完成设置。',
+      en: 'Choose an enabled ZCode model provider for translation; while empty, selection and full-page translation ask you to finish this setting first.',
+    },
+    default: '',
+  },
+  {
+    key: TRANSLATION_SETTING_KEYS.modelId,
+    kind: 'select',
+    optionsFrom: 'model',
+    dependsOn: [TRANSLATION_SETTING_KEYS.providerId],
+    label: { zh: '翻译模型', en: 'Translation model' },
+    description: {
+      zh: '从所选供应商当前启用的模型下拉选择翻译使用的模型；切换供应商会清空这里的模型选择。',
+      en: 'Choose an enabled model of the selected provider; changing providers clears this choice.',
+    },
+    default: '',
+  },
+  {
+    key: TRANSLATION_SETTING_KEYS.targetLanguage,
+    kind: 'select',
+    options: translationTargetOptions().map((option) => ({
+      value: option.value,
+      label: { zh: option.label.zh, en: option.label.en },
+    })),
+    label: { zh: '翻译目标语言', en: 'Translation target language' },
+    description: {
+      zh: '选区翻译与整页翻译统一译成该语言。',
+      en: 'Selection and full-page translations are rendered into this language.',
+    },
+    default: TRANSLATION_TARGET_DEFAULT,
   },
 ];

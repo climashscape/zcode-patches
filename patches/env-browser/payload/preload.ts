@@ -3,6 +3,7 @@ import {
   type EnvBrowserActionTrigger,
   type EnvBrowserCapabilityNotification,
   type EnvBrowserPageContextMenu,
+  type EnvBrowserTranslationState,
   type PageEditCommand,
 } from './protocol.js';
 
@@ -100,6 +101,13 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
         call('tabs', 'attachGuest', id, webContentsId),
       pageCommand: (id: string, command: PageEditCommand): Promise<unknown> =>
         call('tabs', 'pageCommand', id, command),
+      translatePage: (id: string, enabled: boolean): Promise<unknown> =>
+        call('tabs', 'translatePage', id, enabled),
+      translateSelection: (id: string): Promise<unknown> => call('tabs', 'translateSelection', id),
+      onTranslateState: (listener: (state: EnvBrowserTranslationState) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.translateState, (payload) => {
+          listener(payload as EnvBrowserTranslationState);
+        }),
       onChanged: onTabsChanged,
     },
     bookmarks: {
