@@ -283,7 +283,7 @@ function lookup(value) {
 
 const snapshot = collectSnapshot();
 if (!snapshot.html) throw new Error('页面内容为空');
-const baseUrl = /^(https?:|file:)/i.test(snapshot.url) ? snapshot.url : location.href;
+const baseUrl = /^(https?:|file:)/i.test(snapshot.url) ? snapshot.url : document.URL || '';
 const resources = {};
 const targets = snapshot.resources.slice(0, MAX_RESOURCES);
 budget.skipped += Math.max(0, snapshot.resources.length - targets.length);

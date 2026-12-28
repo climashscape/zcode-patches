@@ -7015,14 +7015,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)
           ? payload.temperature
           : undefined;
-      const request = buildAiRequest(channel, model, messages, maxTokens, temperature);
+      const aiRequest = buildAiRequest(channel, model, messages, maxTokens, temperature);
       const doFetch = resolveFetchWithInit();
       if (!doFetch) return capabilityFailure('network-unavailable', '网络请求不可用');
       const response = await withTimeout(
-        doFetch(request.url, {
+        doFetch(aiRequest.url, {
           method: 'POST',
-          headers: request.headers,
-          body: JSON.stringify(request.body),
+          headers: aiRequest.headers,
+          body: JSON.stringify(aiRequest.body),
           credentials: 'omit',
         }),
         AI_REQUEST_TIMEOUT_MS,
@@ -7138,14 +7138,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     messages: Array<{ role: 'system' | 'user'; content: string }>,
     maxTokens: number,
   ): Promise<string> {
-    const request = buildAiRequest(channel, model, messages, maxTokens, 0.2);
+    const aiRequest = buildAiRequest(channel, model, messages, maxTokens, 0.2);
     const doFetch = resolveFetchWithInit();
     if (!doFetch) throw codedError('network-unavailable', '网络请求不可用');
     const response = await withTimeout(
-      doFetch(request.url, {
+      doFetch(aiRequest.url, {
         method: 'POST',
-        headers: request.headers,
-        body: JSON.stringify(request.body),
+        headers: aiRequest.headers,
+        body: JSON.stringify(aiRequest.body),
         credentials: 'omit',
       }),
       AI_REQUEST_TIMEOUT_MS,
