@@ -2360,6 +2360,148 @@ kbd {
   font-size: 11px;
 }
 
+/* 下载 */
+.downloads-btn {
+  position: relative;
+}
+
+.download-badge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 8px;
+  line-height: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.downloads-popover {
+  width: min(380px, calc(100vw - 16px));
+}
+
+.downloads-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 8px;
+}
+
+.downloads-popover-head .muted {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.downloads-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.downloads-popover-empty {
+  padding: 14px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.download-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.download-item:hover {
+  background: var(--surface-2);
+}
+
+.download-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.download-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.download-item-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.download-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.downloads-popover-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 4px 2px;
+}
+
+.downloads-results {
+  margin-top: 10px;
+}
+
+.download-name {
+  display: block;
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.download-status {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 500;
+}
+
+.download-status.is-completed {
+  color: var(--success, #2e7d32);
+}
+
+.download-status.is-failed,
+.download-status.is-interrupted,
+.download-status.is-cancelled {
+  color: var(--danger, #c62828);
+}
+
+.download-progress-cell {
+  min-width: 140px;
+}
+
+.download-progress {
+  height: 4px;
+  margin-bottom: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-2);
+}
+
+.download-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
 @media (max-width: 760px) {
   .manager-layout {
     flex-direction: column;

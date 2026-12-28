@@ -9,12 +9,14 @@
     bookmarkManager: '书签管理',
     bookmarks: '书签',
     history: '历史记录',
+    downloads: '下载',
     passwords: '密码',
     capabilities: '能力',
     about: '设置与关于',
     loading: '加载中…',
     emptyBookmarks: '暂无书签——点击地址栏星标可收藏当前页',
     emptyHistory: '暂无历史记录',
+    emptyDownloads: '暂无下载记录',
     emptyPasswords: '暂无密码条目，点击“新增密码”添加。',
     emptyCapabilities: '暂无已安装能力',
   };
@@ -79,6 +81,21 @@
     newtabLoading: false,
     recentHistory: [],
     history: { query: '', entries: [], page: 0, total: 0, loading: false, error: '' },
+    downloads: {
+      query: '',
+      entries: [],
+      page: 0,
+      total: 0,
+      active: 0,
+      loading: false,
+      error: '',
+      loaded: false,
+      settings: null,
+      settingsError: '',
+      settingsLoaded: false,
+    },
+    downloadsPopoverOpen: false,
+    downloadsUnsubscribe: null,
     passwords: {
       unlocked: false,
       checked: false,
@@ -111,7 +128,7 @@
     themeUnsubscribe: null,
     timers: new Set(),
     toastTimer: null,
-    searchTimers: { history: null, passwords: null },
+    searchTimers: { history: null, downloads: null, passwords: null },
     unsubscribeTabs: null,
     mediaListener: null,
     abortController: null,
@@ -140,6 +157,8 @@
     els.starBtn = document.getElementById('star-btn');
     els.translateBtn = document.getElementById('translate-btn');
     els.capToolbar = document.getElementById('cap-toolbar');
+    els.downloadsBtn = document.getElementById('downloads-btn');
+    els.downloadsBadge = document.getElementById('downloads-badge');
     els.menuBtn = document.getElementById('menu-btn');
     els.sessionHereBtn = null;
     if (els.menuBtn && els.menuBtn.parentNode) {
@@ -166,6 +185,7 @@
     els.themeToggle = document.getElementById('theme-toggle');
     els.themeToggleLabel = document.getElementById('theme-toggle-label');
     els.bookmarkPopover = document.getElementById('bookmark-popover');
+    els.downloadsPopover = document.getElementById('downloads-popover');
     els.pageMenu = document.getElementById('page-menu');
     els.toast = document.getElementById('toast');
     els.modalRoot = document.getElementById('modal-root');
@@ -553,6 +573,7 @@
   const INTERNAL_PANELS = {
     bookmarks: 'bookmarks',
     history: 'history',
+    downloads: 'downloads',
     passwords: 'passwords',
     capabilities: 'capabilities',
     about: 'about',
@@ -561,6 +582,7 @@
   const INTERNAL_PAGE_TITLES = {
     bookmarks: STRINGS.bookmarkManager,
     history: STRINGS.history,
+    downloads: STRINGS.downloads,
     passwords: STRINGS.passwords,
     capabilities: STRINGS.capabilities,
     about: STRINGS.about,
@@ -1266,6 +1288,8 @@
         String(translationStatus === 'translating' || translationStatus === 'translated'),
       );
     }
+    if (els.downloadsBtn) els.downloadsBtn.disabled = !connected;
+    updateDownloadsBadge();
     els.menuBtn.disabled = !connected;
     if (els.sessionHereBtn) els.sessionHereBtn.disabled = !connected;
 
@@ -1830,6 +1854,7 @@
     const open = !!(
       (els.menuPopover && !els.menuPopover.hidden) ||
       (els.bookmarkPopover && !els.bookmarkPopover.hidden) ||
+      (els.downloadsPopover && !els.downloadsPopover.hidden) ||
       (els.pageMenu && !els.pageMenu.hidden)
     );
     els.popoverDismiss.hidden = !open;
@@ -3026,6 +3051,7 @@
   function closePopovers() {
     closeMenuPopover();
     closeBookmarkPopover();
+    closeDownloadsPopover();
     closePageMenu();
   }
 
@@ -3058,6 +3084,15 @@
         closeBookmarkPopover();
       }
     }
+    if (els.downloadsPopover && !els.downloadsPopover.hidden) {
+      const insideDownloadsButton =
+        target &&
+        typeof target.closest === 'function' &&
+        (target.closest('#downloads-btn') || target.closest('#downloads-popover'));
+      if (!target || typeof target.nodeType !== 'number' || !insideDownloadsButton) {
+        closeDownloadsPopover();
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3081,12 +3116,15 @@
       void runSafe(() => refreshBookmarks({ silent: true }), '读取书签失败');
     } else if (panel === 'history') {
       void runSafe(loadHistory, '读取历史记录失败');
+    } else if (panel === 'downloads') {
+      void runSafe(loadDownloadsList, '读取下载记录失败');
     } else if (panel === 'passwords') {
       void runSafe(checkPasswordStatus, '读取密码库状态失败');
     } else if (panel === 'capabilities') {
       void runSafe(loadCapabilities, '读取能力列表失败');
     } else if (panel === 'about') {
       void runSafe(loadCookieStatus, '读取登录状态失败');
+      void loadDownloadSettings();
     }
   }
 
@@ -3106,6 +3144,7 @@
         if (
           desired === 'bookmarks' ||
           desired === 'history' ||
+          desired === 'downloads' ||
           desired === 'passwords' ||
           desired === 'capabilities' ||
           desired === 'about'
@@ -3140,6 +3179,9 @@
         break;
       case 'history':
         content = buildHistoryPanel();
+        break;
+      case 'downloads':
+        content = buildDownloadsPanel();
         break;
       case 'passwords':
         content = buildPasswordsPanel();
@@ -3177,6 +3219,12 @@
       state.history.entries = [];
       state.history.error = '';
       state.history.loading = true;
+    }
+    if (panel === 'downloads') {
+      state.downloads.query = '';
+      state.downloads.page = 0;
+      state.downloads.error = '';
+      state.downloads.loading = true;
     }
     if (panel === 'passwords') {
       state.passwords.query = '';
@@ -4415,6 +4463,522 @@
         showToast('历史记录已清空');
       },
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 下载页与下载弹层
+  // ---------------------------------------------------------------------------
+
+  const DOWNLOAD_STATUS_LABELS = {
+    downloading: '下载中',
+    paused: '已暂停',
+    completed: '已完成',
+    cancelled: '已取消',
+    interrupted: '已中断',
+    failed: '失败',
+    'handed-off': '已交给外部下载',
+  };
+
+  function formatBytes(value) {
+    const bytes = Number(value);
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let size = bytes;
+    let index = 0;
+    while (size >= 1024 && index < units.length - 1) {
+      size /= 1024;
+      index += 1;
+    }
+    return index === 0 ? `${Math.round(size)} B` : `${size.toFixed(size >= 10 ? 1 : 2)} ${units[index]}`;
+  }
+
+  function downloadStatusLabel(status) {
+    const key = status === null || status === undefined ? '' : String(status);
+    return DOWNLOAD_STATUS_LABELS[key] || key || '未知';
+  }
+
+  function downloadProgressText(item) {
+    const total = Number(item && item.totalBytes) || 0;
+    const done = Number(item && item.receivedBytes) || 0;
+    if (total > 0) {
+      const percent = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+      return `${percent}% · ${formatBytes(done)} / ${formatBytes(total)}`;
+    }
+    return formatBytes(done);
+  }
+
+  function downloadCanRetry(item) {
+    if (!item || typeof item.url !== 'string' || !item.url) return false;
+    const status = String(item.status || '');
+    return status !== 'downloading' && status !== 'paused';
+  }
+
+  async function downloadAction(method, id, successMessage) {
+    if (!requireBridgeMethod('downloads', method)) return;
+    try {
+      await callBridge('downloads', method, id);
+      if (successMessage) showToast(successMessage);
+      await loadDownloadsList({ silent: true });
+    } catch (error) {
+      showToast(`下载操作失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  function downloadRowActions(item) {
+    const id = item && item.id !== undefined && item.id !== null ? String(item.id) : '';
+    if (!id) return [];
+    const status = String(item.status || '');
+    const actions = [];
+    if (status === 'downloading') {
+      actions.push(
+        buttonNode('暂停', { kind: 'btn-sm', onClick: () => void downloadAction('pause', id, '已暂停') }),
+      );
+    }
+    if (status === 'paused') {
+      actions.push(
+        buttonNode('继续', { kind: 'btn-sm', onClick: () => void downloadAction('resume', id, '已继续') }),
+      );
+    }
+    if (status === 'downloading' || status === 'paused') {
+      actions.push(
+        buttonNode('取消', {
+          kind: 'btn-sm btn-danger',
+          onClick: () => void downloadAction('cancel', id, '已取消下载'),
+        }),
+      );
+    }
+    if (downloadCanRetry(item)) {
+      actions.push(
+        buttonNode('重试', {
+          kind: 'btn-sm',
+          onClick: () => void downloadAction('retry', id, '已重新发起下载'),
+        }),
+      );
+    }
+    if (item.savePath) {
+      actions.push(
+        buttonNode('打开', { kind: 'btn-sm', onClick: () => void downloadAction('open', id, '') }),
+        buttonNode('所在目录', {
+          kind: 'btn-sm',
+          onClick: () => void downloadAction('reveal', id, ''),
+        }),
+      );
+    }
+    return actions;
+  }
+
+  function buildDownloadsPanel() {
+    const root = pageRoot('downloads');
+    root.append(
+      pageHeader('下载', '浏览器下载与已交给外部下载器的任务记录', [
+        buttonNode('清空记录', { kind: 'btn-danger', onClick: () => confirmClearDownloads() }),
+        buttonNode('刷新', { onClick: () => void loadDownloadsList() }),
+      ]),
+    );
+    const searchWrap = el('form', { class: 'password-search' });
+    const input = el('input', {
+      class: 'input',
+      type: 'search',
+      value: state.downloads.query,
+      placeholder: '搜索文件名、网址或状态',
+      attrs: { 'aria-label': '搜索下载记录' },
+    });
+    searchWrap.append(input);
+    searchWrap.addEventListener('submit', (event) => {
+      event.preventDefault();
+      state.downloads.query = input.value;
+      state.downloads.page = 0;
+      void loadDownloadsList();
+    });
+    input.addEventListener('input', () => {
+      state.downloads.query = input.value;
+      state.downloads.page = 0;
+      if (state.searchTimers.downloads) {
+        clearTimeout(state.searchTimers.downloads);
+        state.timers.delete(state.searchTimers.downloads);
+      }
+      state.searchTimers.downloads = setManagedTimeout(() => {
+        state.searchTimers.downloads = null;
+        void runSafe(loadDownloadsList, '读取下载记录失败');
+      }, 160);
+    });
+    root.append(searchWrap);
+    root.append(el('div', { class: 'downloads-results', dataset: { downloadsResults: '1' } }));
+    renderDownloadsResults();
+    return root;
+  }
+
+  function renderDownloadsResults() {
+    if (state.panelMode !== 'downloads' || !els.internalPanel) return;
+    const container = els.internalPanel.querySelector('[data-downloads-results]');
+    if (!container) return;
+    const d = state.downloads;
+    if (d.loading && !d.entries.length) {
+      container.replaceChildren(emptyText('正在加载下载记录…'));
+      return;
+    }
+    if (d.error) {
+      container.replaceChildren(buildInlineError(d.error, () => void loadDownloadsList()));
+      return;
+    }
+    if (!d.entries.length) {
+      container.replaceChildren(emptyText(d.query ? '没有匹配的下载记录' : STRINGS.emptyDownloads));
+      return;
+    }
+    const table = el('table', { class: 'data-table' });
+    table.append(
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', { text: '文件与网址' }),
+          el('th', { text: '状态' }),
+          el('th', { text: '进度' }),
+          el('th', { text: '开始时间' }),
+          el('th', { text: '操作' }),
+        ),
+      ),
+    );
+    const tbody = el('tbody');
+    for (const item of d.entries) {
+      if (!item || typeof item !== 'object') continue;
+      const id = item.id === undefined || item.id === null ? '' : String(item.id);
+      const url = typeof item.url === 'string' ? item.url : '';
+      const filename =
+        typeof item.filename === 'string' && item.filename.trim() ? item.filename.trim() : url || '下载';
+      const row = el('tr', { dataset: { downloadId: id } });
+      const nameCell = el('td', { class: 'cell-wrap' });
+      nameCell.append(el('span', { class: 'download-name', text: filename }));
+      const detail = typeof item.savePath === 'string' && item.savePath ? item.savePath : url;
+      if (detail) nameCell.append(el('span', { class: 'cell-url', text: detail }));
+      if (item.message || item.error) {
+        nameCell.append(
+          el('span', {
+            class: 'cell-muted',
+            text: String(item.error || item.message),
+          }),
+        );
+      }
+      const statusCell = el('td', { class: 'cell-muted' });
+      statusCell.append(
+        el('span', {
+          class: `download-status is-${String(item.status || 'unknown')}`,
+          text: downloadStatusLabel(item.status),
+        }),
+      );
+      if (item.capabilityId) {
+        statusCell.append(el('span', { class: 'cell-url', text: `来源：${String(item.capabilityId)}` }));
+      }
+      const total = Number(item.totalBytes) || 0;
+      const done = Number(item.receivedBytes) || 0;
+      const percent = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+      const progressCell = el('td', { class: 'download-progress-cell' });
+      const bar = el('div', {
+        class: 'download-progress',
+        attrs: {
+          role: 'progressbar',
+          'aria-valuemin': '0',
+          'aria-valuemax': '100',
+          'aria-valuenow': String(percent),
+        },
+      });
+      const fill = el('span', { class: 'download-progress-fill' });
+      fill.style.width = `${percent}%`;
+      bar.append(fill);
+      progressCell.append(bar, el('span', { class: 'cell-muted', text: downloadProgressText(item) }));
+      const actionCell = el('td', {}, el('div', { class: 'row-actions-cell' }, downloadRowActions(item)));
+      row.append(
+        nameCell,
+        statusCell,
+        progressCell,
+        el('td', { class: 'cell-muted', text: formatTime(item.startedAt) }),
+        actionCell,
+      );
+      tbody.append(row);
+    }
+    table.append(tbody);
+    const pages = Math.max(1, Math.ceil(d.total / LIST_PAGE_SIZE));
+    const fragment = document.createDocumentFragment();
+    fragment.append(el('div', { class: 'table-wrap' }, table));
+    const pager = buildPager({ page: d.page, pages, total: d.total }, (next) => {
+      state.downloads.page = Math.max(0, next);
+      void loadDownloadsList();
+    });
+    if (pager) fragment.append(pager);
+    container.replaceChildren(fragment);
+  }
+
+  async function loadDownloadsList(options = {}) {
+    if (!state.connected) return;
+    const d = state.downloads;
+    if (!options.silent) {
+      d.loading = true;
+      d.error = '';
+    }
+    if (state.panelMode === 'downloads') renderDownloadsResults();
+    try {
+      if (!hasBridgeMethod('downloads', 'list')) throw new Error('当前主进程未提供下载记录接口');
+      const page = Math.max(0, Number.isFinite(d.page) ? Math.floor(d.page) : 0);
+      const result = await callBridge('downloads', 'list', d.query, LIST_PAGE_SIZE, page * LIST_PAGE_SIZE);
+      const record = result && typeof result === 'object' ? result : {};
+      d.entries = Array.isArray(record.downloads) ? record.downloads : [];
+      d.total =
+        typeof record.total === 'number' && Number.isFinite(record.total) ? record.total : d.entries.length;
+      if (typeof record.active === 'number' && Number.isFinite(record.active)) {
+        d.active = record.active;
+      }
+      d.loaded = true;
+      const pages = Math.max(1, Math.ceil(d.total / LIST_PAGE_SIZE));
+      if (page > pages - 1) {
+        d.page = pages - 1;
+        d.loading = false;
+        await loadDownloadsList(options);
+        return;
+      }
+      d.page = page;
+    } catch (error) {
+      if (!options.silent) {
+        d.entries = [];
+        d.error = errorText(error);
+      }
+    } finally {
+      d.loading = false;
+    }
+    updateDownloadsBadge();
+    if (state.panelMode === 'downloads') renderDownloadsResults();
+    if (state.downloadsPopoverOpen) renderDownloadsPopover();
+  }
+
+  async function refreshDownloadsBadge() {
+    if (!state.connected || !hasBridgeMethod('downloads', 'list')) return;
+    try {
+      const result = await callBridge('downloads', 'list', '', 0, 0);
+      const record = result && typeof result === 'object' ? result : {};
+      if (typeof record.active === 'number' && Number.isFinite(record.active)) {
+        state.downloads.active = record.active;
+        updateDownloadsBadge();
+      }
+    } catch {
+      // Badge refresh is best-effort.
+    }
+  }
+
+  function updateDownloadsBadge() {
+    if (!els.downloadsBadge) return;
+    const active = Number(state.downloads.active) || 0;
+    els.downloadsBadge.hidden = active <= 0;
+    els.downloadsBadge.textContent = active > 99 ? '99+' : String(active);
+  }
+
+  function renderDownloadsPopover() {
+    if (!els.downloadsPopover) return;
+    const d = state.downloads;
+    const fragment = document.createDocumentFragment();
+    const head = el('div', { class: 'downloads-popover-head' });
+    head.append(
+      el('strong', { text: '下载' }),
+      el('span', {
+        class: 'muted',
+        text: d.active > 0 ? `${d.active} 个进行中` : '暂无进行中的下载',
+      }),
+    );
+    fragment.append(head);
+    const entries = Array.isArray(d.entries) ? d.entries.slice(0, 6) : [];
+    if (!entries.length) {
+      fragment.append(
+        el('div', {
+          class: 'downloads-popover-empty',
+          text: d.loaded ? '暂无下载记录' : '加载中…',
+        }),
+      );
+    } else {
+      const list = el('div', { class: 'downloads-popover-list' });
+      for (const item of entries) {
+        if (!item || typeof item !== 'object') continue;
+        const row = el('div', {
+          class: 'download-item',
+          dataset: { downloadId: String(item.id ?? '') },
+        });
+        const info = el('div', { class: 'download-item-main' });
+        info.append(
+          el('span', {
+            class: 'download-item-name',
+            title: typeof item.url === 'string' ? item.url : '',
+            text: item.filename || item.url || '下载',
+          }),
+          el('span', {
+            class: 'download-item-meta',
+            text: `${downloadStatusLabel(item.status)} · ${downloadProgressText(item)}`,
+          }),
+        );
+        const actions = el('div', { class: 'download-item-actions' });
+        for (const action of downloadRowActions(item).slice(0, 3)) actions.append(action);
+        row.append(info, actions);
+        list.append(row);
+      }
+      fragment.append(list);
+    }
+    const foot = el('div', { class: 'downloads-popover-foot' });
+    foot.append(
+      buttonNode('查看全部下载', {
+        kind: 'btn-sm',
+        onClick: () => {
+          closeDownloadsPopover();
+          void openInternalPanel('downloads');
+        },
+      }),
+    );
+    fragment.append(foot);
+    els.downloadsPopover.replaceChildren(fragment);
+  }
+
+  function closeDownloadsPopover() {
+    if (!els.downloadsPopover) return;
+    els.downloadsPopover.hidden = true;
+    els.downloadsPopover.replaceChildren();
+    state.downloadsPopoverOpen = false;
+    if (els.downloadsBtn) els.downloadsBtn.setAttribute('aria-expanded', 'false');
+    syncPopoverDismissLayer();
+  }
+
+  async function toggleDownloadsPopover() {
+    if (!els.downloadsPopover) return;
+    if (!els.downloadsPopover.hidden) {
+      closeDownloadsPopover();
+      return;
+    }
+    closePopovers();
+    state.downloads.query = '';
+    state.downloads.page = 0;
+    state.downloadsPopoverOpen = true;
+    els.downloadsPopover.hidden = false;
+    if (els.downloadsBtn) els.downloadsBtn.setAttribute('aria-expanded', 'true');
+    renderDownloadsPopover();
+    positionPopover(els.downloadsPopover, els.downloadsBtn, 380);
+    syncPopoverDismissLayer();
+    await loadDownloadsList({ silent: true });
+  }
+
+  function confirmClearDownloads() {
+    if (!requireBridgeMethod('downloads', 'clearHistory')) return;
+    confirmAction({
+      title: '清空下载记录',
+      message: '确认清空已结束的下载记录？正在下载的任务会保留。',
+      confirmLabel: '清空',
+      onConfirm: async () => {
+        const result = await callBridge('downloads', 'clearHistory');
+        state.downloads.page = 0;
+        await loadDownloadsList({ silent: true });
+        const cleared =
+          result && typeof result === 'object' && typeof result.cleared === 'number' ? result.cleared : 0;
+        showToast(`已清除 ${cleared} 条下载记录`);
+      },
+    });
+  }
+
+  function applyDownloadSettings(settings, toastMessage) {
+    state.downloads.settings = settings && typeof settings === 'object' ? settings : state.downloads.settings;
+    state.downloads.settingsLoaded = true;
+    state.downloads.settingsError = '';
+    if (state.panelMode === 'about') renderInternalPanel();
+    if (toastMessage) showToast(toastMessage);
+  }
+
+  async function loadDownloadSettings() {
+    if (!state.connected || !hasBridgeMethod('downloads', 'getSettings')) return;
+    try {
+      const result = await callBridge('downloads', 'getSettings');
+      state.downloads.settings = result && typeof result === 'object' ? result : null;
+      state.downloads.settingsLoaded = true;
+      state.downloads.settingsError = '';
+    } catch (error) {
+      state.downloads.settings = null;
+      state.downloads.settingsLoaded = true;
+      state.downloads.settingsError = errorText(error);
+    }
+    if (state.panelMode === 'about') renderInternalPanel();
+  }
+
+  async function saveDownloadSaveDir(rawValue) {
+    if (!requireBridgeMethod('downloads', 'setSaveDir')) return;
+    const value = String(rawValue === null || rawValue === undefined ? '' : rawValue).trim();
+    try {
+      const result = await callBridge('downloads', 'setSaveDir', value);
+      applyDownloadSettings(result, '下载保存位置已更新');
+    } catch (error) {
+      showToast(`保存下载位置失败：${errorText(error)}`, 'error');
+      if (state.panelMode === 'about') renderInternalPanel();
+    }
+  }
+
+  async function chooseDownloadSaveDir() {
+    if (!requireBridgeMethod('downloads', 'chooseSaveDir')) return;
+    try {
+      const result = await callBridge('downloads', 'chooseSaveDir');
+      if (result && typeof result === 'object' && result.canceled === true) return;
+      applyDownloadSettings(result, '下载保存位置已更新');
+    } catch (error) {
+      showToast(`选择下载位置失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  function buildDownloadSettingsCard() {
+    const card = el('section', { class: 'card about-card' });
+    card.append(el('h2', { text: '下载' }));
+    const d = state.downloads;
+    if (d.settingsError) {
+      card.append(buildInlineError(d.settingsError, () => void loadDownloadSettings()));
+      return card;
+    }
+    if (!d.settings || typeof d.settings !== 'object') {
+      card.append(el('p', { class: 'form-hint', text: '正在读取下载设置…' }));
+      return card;
+    }
+    const settings = d.settings;
+    const current = typeof settings.saveDir === 'string' ? settings.saveDir : '';
+    const configured = typeof settings.configuredSaveDir === 'string' ? settings.configuredSaveDir : '';
+    const defaultDir = typeof settings.defaultSaveDir === 'string' ? settings.defaultSaveDir : '';
+    const input = el('input', {
+      class: 'input',
+      type: 'text',
+      value: current,
+      placeholder: defaultDir || '默认下载目录',
+      attrs: { 'aria-label': '下载保存位置' },
+    });
+    let timer = null;
+    const commit = () => {
+      if (timer) {
+        clearTimeout(timer);
+        state.timers.delete(timer);
+        timer = null;
+      }
+      void saveDownloadSaveDir(input.value);
+    };
+    input.addEventListener('input', () => {
+      if (timer) {
+        clearTimeout(timer);
+        state.timers.delete(timer);
+      }
+      timer = setManagedTimeout(() => {
+        timer = null;
+        void saveDownloadSaveDir(input.value);
+      }, 600);
+    });
+    input.addEventListener('change', commit);
+    const row = el(
+      'div',
+      { class: 'row-actions' },
+      buttonNode('选择目录…', { kind: 'btn-sm', onClick: () => void chooseDownloadSaveDir() }),
+      buttonNode('恢复默认', {
+        kind: 'btn-sm',
+        disabled: !configured,
+        onClick: () => void saveDownloadSaveDir(''),
+      }),
+    );
+    card.append(formField('保存位置', input, '留空则使用系统下载目录；修改后立即生效。'), row);
+    return card;
   }
 
   // ---------------------------------------------------------------------------
@@ -5687,7 +6251,7 @@
     ];
     for (const [key, desc] of shortcuts) list.append(el('dt', { text: key }), el('dd', { text: desc }));
     shortcutCard.append(list);
-    grid.append(infoCard, shortcutCard);
+    grid.append(infoCard, buildDownloadSettingsCard(), shortcutCard);
     root.append(buildCookieCard(), grid);
     return root;
   }
@@ -6028,6 +6592,10 @@
         closeBookmarkPopover();
         return;
       }
+      if (els.downloadsPopover && !els.downloadsPopover.hidden) {
+        closeDownloadsPopover();
+        return;
+      }
       if (els.sessionStack && els.sessionStack.contains(document.activeElement)) {
         closeSessionStack();
         return;
@@ -6066,6 +6634,9 @@
         updateBookmarksOverflow();
         if (els.menuPopover && !els.menuPopover.hidden && els.menuBtn) {
           positionPopover(els.menuPopover, els.menuBtn, 360);
+        }
+        if (els.downloadsPopover && !els.downloadsPopover.hidden && els.downloadsBtn) {
+          positionPopover(els.downloadsPopover, els.downloadsBtn, 380);
         }
         if (els.bookmarkPopover && !els.bookmarkPopover.hidden) {
           repositionBookmarkPopovers();
@@ -6147,6 +6718,15 @@
     els.starBtn.addEventListener('click', () => void runSafe(toggleStar, '收藏操作失败'), { signal });
     if (els.translateBtn) {
       els.translateBtn.addEventListener('click', () => runSafe(togglePageTranslation), { signal });
+    }
+    if (els.downloadsBtn) {
+      els.downloadsBtn.addEventListener(
+        'click',
+        (event) => {
+          event.stopPropagation();
+          void runSafe(toggleDownloadsPopover, '打开下载列表失败');
+        },
+        { signal },
     }
     if (els.sessionHereBtn) {
       els.sessionHereBtn.addEventListener('click', () => void runSafe(openSessionHere, '打开会话失败'), {
@@ -6264,6 +6844,7 @@
   function cleanup() {
     for (const key of [
       'unsubscribeTabs',
+      'downloadsUnsubscribe',
       'pageMenuUnsubscribe',
       'capabilityUiUnsubscribe',
       'capabilityNotifyUnsubscribe',
@@ -6319,6 +6900,9 @@
     if (els.bookmarkPopover) {
       closeBookmarkPopover();
     }
+    if (els.downloadsPopover) {
+      closeDownloadsPopover();
+    }
     if (els.modalRoot) {
       els.modalRoot.hidden = true;
       els.modalRoot.replaceChildren();
@@ -6360,6 +6944,20 @@
         state.translateUnsubscribe = null;
       }
     }
+    if (bridge.downloads && typeof bridge.downloads.onChanged === 'function') {
+      try {
+        const unsubscribe = bridge.downloads.onChanged(() => {
+          if (state.panelMode === 'downloads' || state.downloadsPopoverOpen) {
+            void loadDownloadsList({ silent: true });
+          } else {
+            void refreshDownloadsBadge();
+          }
+        });
+        state.downloadsUnsubscribe = typeof unsubscribe === 'function' ? unsubscribe : null;
+      } catch {
+        // Download refresh subscription is optional.
+      }
+    }
     subscribeUiEvent('onPageContextMenu', 'pageMenuUnsubscribe', (payload) => openPageMenu(payload));
     subscribeUiEvent('onCapabilityUi', 'capabilityUiUnsubscribe', applyCapabilityUiEvent);
     subscribeUiEvent('onCapabilityNotify', 'capabilityNotifyUnsubscribe', applyCapabilityNotification);
@@ -6367,6 +6965,7 @@
       loadInitialTabs(),
       refreshBookmarks({ silent: true, skipRender: true }),
       loadCapabilities(),
+      refreshDownloadsBadge(),
     ]);
     refreshUi();
   }

@@ -93,6 +93,25 @@ interface MockCapability {
   secrets?: MockCapabilitySecret[];
 }
 
+interface MockDownloadItem {
+  id: string;
+  url: string;
+  filename: string;
+  mime?: string;
+  totalBytes?: number;
+  receivedBytes?: number;
+  savePath?: string;
+  status: string;
+  source?: string;
+  startedAt?: number;
+  updatedAt?: number;
+  finishedAt?: number | null;
+  error?: string | null;
+  message?: string | null;
+  capabilityId?: string | null;
+  handoffId?: string | null;
+}
+
 interface MockBridge {
   tabs: {
     list(): Promise<{ tabs: MockTab[]; activeTabId: string | null }>;
@@ -173,6 +192,20 @@ interface MockBridge {
     clearSecret?(id: string, key: string): Promise<unknown>;
     aiChannels?(): Promise<unknown>;
   };
+  downloads?: {
+    list(query?: string, limit?: number, offset?: number): Promise<unknown>;
+    clearHistory(): Promise<unknown>;
+    pause(id: string): Promise<unknown>;
+    resume(id: string): Promise<unknown>;
+    cancel(id: string): Promise<unknown>;
+    retry(id: string): Promise<unknown>;
+    open(id: string): Promise<unknown>;
+    reveal(id: string): Promise<unknown>;
+    getSettings(): Promise<unknown>;
+    setSaveDir(saveDir: string): Promise<unknown>;
+    chooseSaveDir(): Promise<unknown>;
+    onChanged(listener: (payload: unknown) => void): () => void;
+  };
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
     getThemePreference?(): Promise<'light' | 'dark' | 'system' | null>;
@@ -217,6 +250,8 @@ interface MockOptions {
   passwords?: MockPassword[];
   locked?: boolean;
   capabilities?: MockCapability[];
+  downloads?: MockDownloadItem[];
+  downloadSettings?: { saveDir?: string; configuredSaveDir?: string; defaultSaveDir?: string };
   theme?: 'light' | 'dark';
   themePreference?: 'light' | 'dark' | 'system' | null;
   faviconData?: string | null;
@@ -303,6 +338,16 @@ function createMockBridge(options: MockOptions = {}) {
   const translateStateListeners = new Set<(state: unknown) => void>();
   const emitTranslateState = (state: unknown): void => {
     for (const listener of [...translateStateListeners]) listener(state);
+  };
+  const downloadItems: MockDownloadItem[] = (options.downloads ?? []).map((item) => ({ ...item }));
+  const downloadListeners = new Set<(payload: unknown) => void>();
+  const emitDownloadsChanged = (): void => {
+    for (const listener of [...downloadListeners]) listener({ changed: true });
+  };
+  let downloadSettings = {
+    saveDir: options.downloadSettings?.saveDir ?? '/tmp/downloads',
+    configuredSaveDir: options.downloadSettings?.configuredSaveDir ?? '',
+    defaultSaveDir: options.downloadSettings?.defaultSaveDir ?? '/tmp/downloads',
   };
   let faviconCalls = 0;
   let cookieTotal = 0;
@@ -746,6 +791,103 @@ function createMockBridge(options: MockOptions = {}) {
         return Promise.resolve([]);
       },
     },
+    downloads: {
+      list: (query = '', limit = 50, offset = 0) => {
+        record('downloads', 'list', query, limit, offset);
+        const wanted = String(query ?? '')
+          .trim()
+          .toLowerCase();
+        const filtered = downloadItems.filter(
+          (item) =>
+            !wanted ||
+            item.filename.toLowerCase().includes(wanted) ||
+            item.url.toLowerCase().includes(wanted) ||
+            item.status.toLowerCase().includes(wanted),
+        );
+        const active = downloadItems.filter(
+          (item) => item.status === 'downloading' || item.status === 'paused',
+        ).length;
+        return Promise.resolve({
+          downloads: filtered.slice(offset, offset + limit).map((item) => ({ ...item })),
+          total: filtered.length,
+          active,
+        });
+      },
+      clearHistory: () => {
+        record('downloads', 'clearHistory');
+        const before = downloadItems.length;
+        for (let index = downloadItems.length - 1; index >= 0; index -= 1) {
+          const status = downloadItems[index]!.status;
+          if (status !== 'downloading' && status !== 'paused') downloadItems.splice(index, 1);
+        }
+        emitDownloadsChanged();
+        return Promise.resolve({
+          ok: true,
+          cleared: before - downloadItems.length,
+          remaining: downloadItems.length,
+        });
+      },
+      pause: (id) => {
+        record('downloads', 'pause', id);
+        const item = downloadItems.find((entry) => entry.id === id);
+        if (item) item.status = 'paused';
+        emitDownloadsChanged();
+        return Promise.resolve(item ? { ...item } : { ok: true });
+      },
+      resume: (id) => {
+        record('downloads', 'resume', id);
+        const item = downloadItems.find((entry) => entry.id === id);
+        if (item) item.status = 'downloading';
+        emitDownloadsChanged();
+        return Promise.resolve(item ? { ...item } : { ok: true });
+      },
+      cancel: (id) => {
+        record('downloads', 'cancel', id);
+        const item = downloadItems.find((entry) => entry.id === id);
+        if (item) item.status = 'cancelled';
+        emitDownloadsChanged();
+        return Promise.resolve(item ? { ...item } : { ok: true });
+      },
+      retry: (id) => {
+        record('downloads', 'retry', id);
+        return Promise.resolve({ ok: true });
+      },
+      open: (id) => {
+        record('downloads', 'open', id);
+        return Promise.resolve({ ok: true });
+      },
+      reveal: (id) => {
+        record('downloads', 'reveal', id);
+        return Promise.resolve({ ok: true });
+      },
+      getSettings: () => {
+        record('downloads', 'getSettings');
+        return Promise.resolve({ ...downloadSettings });
+      },
+      setSaveDir: (saveDir) => {
+        record('downloads', 'setSaveDir', saveDir);
+        const configured = String(saveDir || '').trim();
+        downloadSettings = {
+          ...downloadSettings,
+          configuredSaveDir: configured,
+          saveDir: configured || downloadSettings.defaultSaveDir,
+        };
+        return Promise.resolve({ ...downloadSettings });
+      },
+      chooseSaveDir: () => {
+        record('downloads', 'chooseSaveDir');
+        downloadSettings = {
+          ...downloadSettings,
+          saveDir: '/tmp/picked-downloads',
+          configuredSaveDir: '/tmp/picked-downloads',
+        };
+        return Promise.resolve({ canceled: false, ...downloadSettings });
+      },
+      onChanged: (listener) => {
+        downloadListeners.add(listener);
+        return () => downloadListeners.delete(listener);
+      },
+    },
     ui: {
       getTheme: () => {
         record('ui', 'getTheme');
@@ -792,7 +934,15 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
   };
-  return { bridge, state, emitTheme, emitPageMenu, emitCapabilityUi, emitTranslateState };
+  return {
+    bridge,
+    state,
+    emitTheme,
+    emitPageMenu,
+    emitCapabilityUi,
+    emitTranslateState,
+    emitDownloadsChanged,
+  };
 }
 
 const uiDir = join(process.cwd(), 'patches/env-browser/ui');
@@ -918,6 +1068,7 @@ describe('独立浏览器界面', () => {
       'tabstrip',
       'new-tab-btn',
       'address-form',
+      'downloads-btn',
       'session-here-btn',
       'menu-btn',
     ]);
@@ -2443,7 +2594,7 @@ describe('独立浏览器界面', () => {
     expect(q('#menu-capability-actions').classList.contains('menu-grid')).toBe(true);
     expect(q<HTMLElement>('#menu-capability-gap').hidden).toBe(false);
     expect(q('#menu-builtin-actions').classList.contains('menu-grid')).toBe(true);
-    expect(q('#menu-builtin-actions').children).toHaveLength(6);
+    expect(q('#menu-builtin-actions').children).toHaveLength(7);
     expect(Array.from(q('#menu-popover').children).map((node) => node.id)).toEqual([
       'menu-capability-section',
       'menu-capability-gap',
@@ -2946,5 +3097,115 @@ describe('能力界面槽位', () => {
     click(translateItem!);
     await settle();
     expect(lastCall(state, 'tabs', 'translateSelection')?.args).toEqual(['u1']);
+  });
+});
+
+describe('下载界面', () => {
+  it('显示工具栏下载弹层、下载页、搜索、操作与保存位置设置', async () => {
+    const { bridge, state, emitDownloadsChanged } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://example.com/', title: 'Example', owner: 'user' }],
+      activeTabId: 'u1',
+      downloads: [
+        {
+          id: 'd1',
+          url: 'https://cdn.example/file.zip',
+          filename: 'file.zip',
+          totalBytes: 1000,
+          receivedBytes: 400,
+          savePath: '/tmp/downloads/file.zip',
+          status: 'downloading',
+          startedAt: 1_700_000_000_000,
+        },
+        {
+          id: 'd2',
+          url: 'https://cdn.example/report.pdf',
+          filename: 'report.pdf',
+          totalBytes: 2000,
+          receivedBytes: 2000,
+          savePath: '/tmp/downloads/report.pdf',
+          status: 'completed',
+          startedAt: 1_700_000_100_000,
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+
+    expect(q<HTMLButtonElement>('#downloads-btn').disabled).toBe(false);
+    expect(q<HTMLElement>('#downloads-badge').hidden).toBe(false);
+    expect(q('#downloads-badge').textContent).toBe('1');
+
+    click(q('#downloads-btn'));
+    await settle();
+    expect(q<HTMLElement>('#downloads-popover').hidden).toBe(false);
+    expect(q('#downloads-popover').textContent).toContain('file.zip');
+    expect(q('#downloads-popover').textContent).toContain('下载中');
+    expect(q('#downloads-popover').textContent).toContain('40%');
+
+    click(q('#downloads-popover .download-item[data-download-id="d1"] button'));
+    await settle();
+    expect(lastCall(state, 'downloads', 'pause')?.args).toEqual(['d1']);
+
+    click(q('#downloads-popover .downloads-popover-foot button'));
+    await settle();
+    expect(q('.page[data-panel="downloads"]')).toBeTruthy();
+    expect(q('[data-downloads-results]').textContent).toContain('report.pdf');
+    expect(q('[data-downloads-results]').textContent).toContain('已完成');
+
+    const search = q<HTMLInputElement>('.page[data-panel="downloads"] input[type="search"]');
+    setInput(search, 'report');
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await settle();
+    expect(q('[data-downloads-results]').textContent).toContain('report.pdf');
+    expect(q('[data-downloads-results]').textContent).not.toContain('file.zip');
+    expect(lastCall(state, 'downloads', 'list')?.args).toEqual(['report', 50, 0]);
+
+    const actions = Array.from(
+      q('[data-downloads-results] tr[data-download-id="d2"]').querySelectorAll<HTMLButtonElement>('button'),
+    );
+    const openButton = actions.find((node) => node.textContent === '打开');
+    const revealButton = actions.find((node) => node.textContent === '所在目录');
+    expect(openButton).toBeTruthy();
+    expect(revealButton).toBeTruthy();
+    if (openButton) click(openButton);
+    if (revealButton) click(revealButton);
+    await settle();
+    expect(lastCall(state, 'downloads', 'open')?.args).toEqual(['d2']);
+    expect(lastCall(state, 'downloads', 'reveal')?.args).toEqual(['d2']);
+
+    const clearButton = Array.from(
+      q('.page[data-panel="downloads"] .page-actions').querySelectorAll<HTMLButtonElement>('button'),
+    ).find((node) => node.textContent === '清空记录');
+    expect(clearButton).toBeTruthy();
+    if (clearButton) click(clearButton);
+    await settle();
+    const confirm = Array.from(q('.modal-root').querySelectorAll<HTMLButtonElement>('button')).find(
+      (node) => node.textContent === '清空',
+    );
+    expect(confirm).toBeTruthy();
+    if (confirm) click(confirm);
+    await settle();
+    expect(called(state, 'downloads', 'clearHistory')).toBe(true);
+
+    emitDownloadsChanged();
+    await settle();
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="about"]'));
+    await settle();
+    const card = Array.from(document.querySelectorAll<HTMLElement>('.about-card')).find((node) =>
+      node.textContent?.includes('保存位置'),
+    );
+    expect(card).toBeTruthy();
+    const dirInput = card?.querySelector<HTMLInputElement>('input[aria-label="下载保存位置"]');
+    expect(dirInput?.value).toBe('/tmp/downloads');
+    const buttons = Array.from(card?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+    const choose = buttons.find((node) => node.textContent === '选择目录…');
+    expect(choose).toBeTruthy();
+    if (choose) click(choose);
+    await settle();
+    expect(called(state, 'downloads', 'chooseSaveDir')).toBe(true);
+    const nextInput = document.querySelector<HTMLInputElement>('input[aria-label="下载保存位置"]');
+    expect(nextInput?.value).toBe('/tmp/picked-downloads');
   });
 });

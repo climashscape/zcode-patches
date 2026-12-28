@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +32,7 @@ import {
   RENDERER_JS,
   withFile,
 } from '../../test/helpers/client.js';
+import { validateCapabilityManifest } from '../env-kernel/lib/capability.js';
 import type { NodeFsLike } from '../env-kernel/payload/util.js';
 import { envKernel } from '../env-kernel/patch.js';
 import { runtime } from '../runtime/patch.js';
@@ -151,6 +153,7 @@ interface FakeWebContents {
   isolatedExecuted: Array<{ worldId: number; code: string; userGesture?: boolean }>;
   insertedCss: string[];
   loadedUrls: string[];
+  downloadUrls: string[];
   reloadCount: number;
   backCount: number;
   forwardCount: number;
@@ -179,6 +182,7 @@ interface FakeWebContents {
     userGesture?: boolean,
   ): Promise<unknown>;
   insertCSS(css: string): Promise<void>;
+  downloadURL(url: string): void;
   reload(): void;
   goBack(): void;
   goForward(): void;
@@ -198,6 +202,7 @@ function createFakeWebContents(id: number): FakeWebContents {
     isolatedExecuted: [],
     insertedCss: [],
     loadedUrls: [],
+    downloadUrls: [],
     reloadCount: 0,
     backCount: 0,
     forwardCount: 0,
@@ -260,6 +265,9 @@ function createFakeWebContents(id: number): FakeWebContents {
       webContents.insertedCss.push(css);
       return Promise.resolve();
     },
+    downloadURL(url) {
+      webContents.downloadUrls.push(url);
+    },
     reload() {
       webContents.reloadCount += 1;
     },
@@ -308,6 +316,8 @@ interface FakeElectronHarness {
   windows: FakeBrowserWindow[];
   webContentsById: Map<number, FakeWebContents>;
   openedExternal: string[];
+  openedPaths: string[];
+  revealedPaths: string[];
   execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }>;
   cookieJar: Map<string, Record<string, unknown>>;
   cookiePartition: { value: string };
@@ -329,6 +339,7 @@ interface FakeElectronHarness {
   appInvoke(channel: string): unknown;
   setNativeTheme(dark: boolean): void;
   emitCookieChange(cookie: Record<string, unknown>, removed?: boolean): void;
+  emitSession(event: string, ...args: unknown[]): void;
 }
 
 function createFakeElectron(): FakeElectronHarness {
@@ -337,6 +348,9 @@ function createFakeElectron(): FakeElectronHarness {
   const windows: FakeBrowserWindow[] = [];
   const webContentsById = new Map<number, FakeWebContents>();
   const openedExternal: string[] = [];
+  const openedPaths: string[] = [];
+  const revealedPaths: string[] = [];
+  const sessionListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const nativeThemeListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
@@ -490,6 +504,13 @@ function createFakeElectron(): FakeElectronHarness {
         openedExternal.push(url);
         return Promise.resolve();
       },
+      openPath(path: string) {
+        openedPaths.push(path);
+        return Promise.resolve('');
+      },
+      showItemInFolder(path: string) {
+        revealedPaths.push(path);
+      },
     },
     nativeTheme: {
       shouldUseDarkColors: false,
@@ -520,6 +541,19 @@ function createFakeElectron(): FakeElectronHarness {
             if (!sessionFetch.handler) return Promise.reject(new Error('session fetch unavailable'));
             return Promise.resolve(sessionFetch.handler(url, init));
           },
+          on(event: string, listener: (...args: unknown[]) => void) {
+            const list = sessionListeners.get(event) ?? [];
+            list.push(listener);
+            sessionListeners.set(event, list);
+          },
+          removeListener(event: string, listener: (...args: unknown[]) => void) {
+            const list = sessionListeners.get(event) ?? [];
+            sessionListeners.set(
+              event,
+              list.filter((item) => item !== listener),
+            );
+          },
+          getUserAgent: () => 'ZCodeBrowserTest/1.0',
         };
       },
     },
@@ -593,6 +627,9 @@ function createFakeElectron(): FakeElectronHarness {
     (electron.nativeTheme as { shouldUseDarkColors: boolean }).shouldUseDarkColors = dark;
     for (const listener of [...(nativeThemeListeners.get('updated') ?? [])]) listener();
   };
+  const emitSession = (event: string, ...args: unknown[]): void => {
+    for (const listener of [...(sessionListeners.get(event) ?? [])]) listener(...args);
+  };
 
   return {
     electron,
@@ -601,6 +638,8 @@ function createFakeElectron(): FakeElectronHarness {
     windows,
     webContentsById,
     openedExternal,
+    openedPaths,
+    revealedPaths,
     execCalls,
     cookieJar,
     cookiePartition,
@@ -615,6 +654,7 @@ function createFakeElectron(): FakeElectronHarness {
     appInvoke,
     setNativeTheme,
     emitCookieChange,
+    emitSession,
   };
 }
 
@@ -994,6 +1034,89 @@ function activateCapability(
 function capabilityGrantFromSource(source: string): string {
   const match = source.match(/"token":"([^"]+)"/);
   return match ? match[1]! : '';
+}
+
+interface FakeDownloadItem {
+  url: string;
+  filename: string;
+  mime: string;
+  totalBytes: number;
+  receivedBytes: number;
+  savePath: string;
+  paused: boolean;
+  cancelled: boolean;
+  listeners: Map<string, Array<(...args: unknown[]) => void>>;
+  getURL(): string;
+  getFilename(): string;
+  getMimeType(): string;
+  getTotalBytes(): number;
+  getReceivedBytes(): number;
+  setSavePath(path: string): void;
+  isPaused(): boolean;
+  pause(): void;
+  resume(): void;
+  cancel(): void;
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  once(event: string, listener: (...args: unknown[]) => void): void;
+  emit(event: string, ...args: unknown[]): void;
+}
+
+function createFakeDownloadItem(input: {
+  url: string;
+  filename: string;
+  mime?: string;
+  totalBytes?: number;
+}): FakeDownloadItem {
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const item: FakeDownloadItem = {
+    url: input.url,
+    filename: input.filename,
+    mime: input.mime ?? 'application/octet-stream',
+    totalBytes: input.totalBytes ?? 1000,
+    receivedBytes: 0,
+    savePath: '',
+    paused: false,
+    cancelled: false,
+    listeners,
+    getURL: () => item.url,
+    getFilename: () => item.filename,
+    getMimeType: () => item.mime,
+    getTotalBytes: () => item.totalBytes,
+    getReceivedBytes: () => item.receivedBytes,
+    setSavePath(path) {
+      item.savePath = path;
+    },
+    isPaused: () => item.paused,
+    pause() {
+      item.paused = true;
+    },
+    resume() {
+      item.paused = false;
+    },
+    cancel() {
+      item.cancelled = true;
+    },
+    on(event, listener) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    once(event, listener) {
+      const wrapper = (...args: unknown[]): void => {
+        const list = listeners.get(event) ?? [];
+        listeners.set(
+          event,
+          list.filter((entry) => entry !== wrapper),
+        );
+        listener(...args);
+      };
+      item.on(event, wrapper);
+    },
+    emit(event, ...args) {
+      for (const listener of [...(listeners.get(event) ?? [])]) listener(...args);
+    },
+  };
+  return item;
 }
 
 function capabilityTokensByManifest(codes: readonly string[]): Map<string, string> {
@@ -6607,5 +6730,474 @@ describe('env-browser browser IPC bridge', () => {
     writeIpcRequest(second.stateDir, 'after-quit', 'bookmarks.list', {});
     await sleep(80);
     expect(existsSync(secondPaths.responseFile('after-quit'))).toBe(false);
+  }, 30_000);
+});
+
+describe('env-browser downloads and capability handoff', () => {
+  it('manages built-in downloads, settings, search, clear and file actions', async () => {
+    const picked = join(tempDir(), 'picked');
+    mkdirSync(picked, { recursive: true });
+    const { harness, stateDir, temp, controller } = setup({
+      enabled: true,
+      defaultBrowser: false,
+      showOpenDialog: () => Promise.resolve({ canceled: false, filePaths: [picked] }),
+    });
+    await controller.ready;
+    const downloadDir = join(temp, 'downloads');
+    mkdirSync(downloadDir, { recursive: true });
+    writeFileSync(join(downloadDir, 'file.zip'), 'existing');
+
+    const initial = harness.call('downloads', 'getSettings') as {
+      saveDir: string;
+      defaultSaveDir: string;
+      configuredSaveDir: string;
+    };
+    expect(initial.configuredSaveDir).toBe('');
+    expect(initial.defaultSaveDir).toBeTruthy();
+    const saved = harness.call('downloads', 'setSaveDir', [downloadDir]) as {
+      saveDir: string;
+      configuredSaveDir: string;
+    };
+    expect(saved).toMatchObject({ saveDir: downloadDir, configuredSaveDir: downloadDir });
+    expect(() => harness.call('downloads', 'setSaveDir', ['relative/path'])).toThrow(/绝对路径/);
+
+    const event = {
+      prevented: 0,
+      preventDefault() {
+        this.prevented += 1;
+      },
+    };
+    const item = createFakeDownloadItem({
+      url: 'https://example.com/file.zip',
+      filename: 'file.zip',
+      mime: 'application/zip',
+      totalBytes: 1000,
+    });
+    harness.emitSession('will-download', event, item, null);
+    expect(event.prevented).toBe(0);
+    expect(item.savePath).toBe(join(downloadDir, 'file (1).zip'));
+    let listed = harness.call('downloads', 'list', ['', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+      active: number;
+    };
+    expect(listed.total).toBe(1);
+    expect(listed.active).toBe(1);
+    const first = listed.downloads[0]!;
+    expect(first).toMatchObject({
+      url: 'https://example.com/file.zip',
+      filename: 'file.zip',
+      status: 'downloading',
+      savePath: join(downloadDir, 'file (1).zip'),
+    });
+    const firstId = String(first.id);
+
+    item.receivedBytes = 400;
+    item.emit('updated');
+    listed = harness.call('downloads', 'list', ['', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+      active: number;
+    };
+    expect(listed.downloads[0]).toMatchObject({ receivedBytes: 400, status: 'downloading' });
+
+    const paused = harness.call('downloads', 'pause', [firstId]) as Record<string, unknown>;
+    expect(item.paused).toBe(true);
+    expect(paused).toMatchObject({ status: 'paused' });
+    harness.call('downloads', 'resume', [firstId]);
+    expect(item.paused).toBe(false);
+    const cancelled = harness.call('downloads', 'cancel', [firstId]) as Record<string, unknown>;
+    expect(item.cancelled).toBe(true);
+    expect(cancelled).toMatchObject({ status: 'cancelled' });
+
+    const item2 = createFakeDownloadItem({
+      url: 'https://example.com/report.pdf',
+      filename: 'report.pdf',
+      mime: 'application/pdf',
+      totalBytes: 1000,
+    });
+    harness.emitSession('will-download', { preventDefault() {} }, item2, null);
+    listed = harness.call('downloads', 'list', ['report', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+      active: number;
+    };
+    const secondId = String(listed.downloads[0]!.id);
+    item2.receivedBytes = 1000;
+    item2.emit('done', {}, 'completed');
+    listed = harness.call('downloads', 'list', ['report', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+      active: number;
+    };
+    expect(listed.downloads[0]).toMatchObject({ status: 'completed', receivedBytes: 1000 });
+    harness.call('downloads', 'open', [secondId]);
+    harness.call('downloads', 'reveal', [secondId]);
+    expect(harness.openedPaths).toEqual([item2.savePath]);
+    expect(harness.revealedPaths).toEqual([item2.savePath]);
+
+    harness.call('downloads', 'retry', [firstId]);
+    // Retrying re-issues the download on the window webContents.
+    expect(harness.windows[0]!.webContents.downloadUrls).toContain('https://example.com/file.zip');
+
+    const item3 = createFakeDownloadItem({
+      url: 'https://example.com/active.bin',
+      filename: 'active.bin',
+    });
+    harness.emitSession('will-download', { preventDefault() {} }, item3, null);
+    const cleared = harness.call('downloads', 'clearHistory') as {
+      ok: boolean;
+      cleared: number;
+      remaining: number;
+    };
+    expect(cleared.cleared).toBeGreaterThanOrEqual(2);
+    expect(cleared.remaining).toBe(1);
+    const remaining = harness.call('downloads', 'list', ['', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+      active: number;
+    };
+    expect(remaining.downloads[0]).toMatchObject({ url: 'https://example.com/active.bin' });
+
+    const chosen = (await harness.call('downloads', 'chooseSaveDir')) as {
+      canceled: boolean;
+      saveDir: string;
+    };
+    expect(chosen).toMatchObject({ canceled: false, saveDir: picked });
+    expect(existsSync(join(stateDir, 'downloads.json'))).toBe(true);
+    expect(existsSync(join(stateDir, 'browser-settings.json'))).toBe(true);
+  }, 30_000);
+
+  it('hands downloads to a capability through its declared local service without exposing the token', async () => {
+    const backgroundSource = [
+      'let rpcCounter = 0;',
+      "function textOf(value) { return typeof value === 'string' ? value : ''; }",
+      "function hostOf(rawUrl) { try { return new URL(rawUrl).hostname.toLowerCase(); } catch (error) { return ''; } }",
+      'function isExcepted(url, pageUrl, rawRules) {',
+      '  const rules = textOf(rawRules).split(/[\\s,;，；]+/).map(function (rule) {',
+      "    return rule.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\\/\\//, '').replace(/\\/.*$/, '').replace(/^\\*\\./, '').replace(/^\\./, '');",
+      '  }).filter(Boolean);',
+      '  if (!rules.length) return false;',
+      '  const hosts = [];',
+      '  const pageHost = hostOf(pageUrl);',
+      '  if (pageHost) hosts.push(pageHost);',
+      '  const targetHost = hostOf(url);',
+      '  if (targetHost && hosts.indexOf(targetHost) < 0) hosts.push(targetHost);',
+      '  for (let hostIndex = 0; hostIndex < hosts.length; hostIndex += 1) {',
+      '    for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex += 1) {',
+      '      const host = hosts[hostIndex];',
+      '      const rule = rules[ruleIndex];',
+      '      if (host === rule || host.slice(-rule.length - 1) === `.${rule}`) return true;',
+      '    }',
+      '  }',
+      '  return false;',
+      '}',
+      'cap.downloads.onRequest(async function (request) {',
+      "  const info = request && typeof request === 'object' ? request : {};",
+      '  const url = textOf(info.url);',
+      '  if (!/^https?:\\/\\//i.test(url)) return { accept: false, fallback: true };',
+      '  const source = textOf(info.source);',
+      "  if (source === '' || source === 'download') {",
+      "    if ((await cap.settings.get('enabled')) === false) return { accept: false, fallback: true };",
+      "    if (isExcepted(url, textOf(info.pageUrl), textOf(await cap.settings.get('exceptions')))) {",
+      '      return { accept: false, fallback: true };',
+      '    }',
+      '  }',
+      "  const fallback = (await cap.settings.get('fallback')) !== false;",
+      "  const configured = textOf(await cap.settings.get('saveDir')).trim();",
+      '  const saveDir = configured || textOf(info.defaultSaveDir).trim();',
+      "  if (!saveDir || saveDir.charAt(0) !== '/') return { accept: false, fallback, message: '保存目录无效' };",
+      "  const headers = info.headers && typeof info.headers === 'object' ? info.headers : {};",
+      '  const list = [];',
+      "  if (textOf(headers.cookie)) list.push({ name: 'Cookie', value: textOf(headers.cookie) });",
+      "  if (textOf(headers.referer)) list.push({ name: 'Referer', value: textOf(headers.referer) });",
+      "  if (textOf(headers['user-agent'])) list.push({ name: 'User-Agent', value: textOf(headers['user-agent']) });",
+      '  rpcCounter += 1;',
+      "  const payload = JSON.stringify({ jsonrpc: '2.0', id: rpcCounter, method: 'download/add', params: { kind: 'url', saveDir, uris: [url], filename: textOf(info.filename) || 'download', headers: list, idempotencyKey: 'test-' + rpcCounter } });",
+      '  let response;',
+      '  try {',
+      "    response = await cap.services.request('motrix', { path: '/mdxp', method: 'POST', headers: { 'content-type': 'application/json' }, body: payload });",
+      '  } catch (error) {',
+      "    return { accept: false, fallback, message: 'Motrix 连接失败：' + (error && error.message ? error.message : String(error)) };",
+      '  }',
+      "  if (!response || response.status < 200 || response.status >= 300) return { accept: false, fallback, message: 'Motrix 返回 HTTP ' + (response && response.status ? response.status : '?') };",
+      '  let parsed = null;',
+      "  try { parsed = JSON.parse(textOf(response.text) || '{}'); } catch (error) { parsed = null; }",
+      "  if (!parsed || parsed.error) return { accept: false, fallback, message: 'Motrix 拒绝任务' };",
+      "  const task = parsed.result && typeof parsed.result === 'object' ? parsed.result : {};",
+      "  return { accept: true, handoffId: typeof task.id === 'string' ? task.id : '', message: '已交给 Motrix：' + (typeof task.name === 'string' && task.name ? task.name : textOf(info.filename)) };",
+      '});',
+    ].join('\n');
+    const actionSource = "return { message: 'ok' };";
+
+    const requests: Array<{
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk: string) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+        requests.push({
+          method: req.method ?? '',
+          url: req.url ?? '',
+          headers: Object.fromEntries(
+            Object.entries(req.headers).map(([key, value]) => [
+              key,
+              Array.isArray(value) ? value.join(',') : (value ?? ''),
+            ]),
+          ),
+          body: parsed,
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { id: 'task-1', name: 'file.zip' } }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const endpointDir = tempDir();
+    const endpointPath = join(endpointDir, 'endpoint.json');
+    writeFileSync(endpointPath, JSON.stringify({ port, localToken: 'secret-token', pid: process.pid }), {
+      mode: 0o600,
+    });
+
+    try {
+      const { harness, envRoot, stateDir, temp, controller } = setup({
+        enabled: true,
+        defaultBrowser: false,
+      });
+      const manifest = {
+        id: 'motrix-download',
+        version: '1.0.0',
+        app: 'browser',
+        permissions: ['downloads-handoff'],
+        background: 'background.js',
+        services: [
+          {
+            id: 'motrix',
+            file: endpointPath,
+            host: '127.0.0.1',
+            portField: 'port',
+            tokenField: 'localToken',
+            pidField: 'pid',
+            auth: 'bearer',
+          },
+        ],
+        settings: [
+          { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+          { key: 'exceptions', type: 'string', label: 'Exceptions', default: '' },
+          { key: 'saveDir', type: 'string', label: 'Save dir', default: '' },
+          { key: 'fallback', type: 'boolean', label: 'Fallback', default: true },
+        ],
+        actions: [{ id: 'handoff', label: '用 Motrix 下载', js: 'action.js' }],
+        contextMenus: [
+          {
+            id: 'motrix-download-link',
+            label: '用 Motrix 下载',
+            contexts: ['link'],
+            action: 'handoff',
+          },
+        ],
+      };
+      const validation = validateCapabilityManifest(manifest);
+      expect(validation.ok).toBe(true);
+      writeCapability(envRoot, 'motrix-download', '1.0.0', manifest, {
+        'background.js': backgroundSource,
+        'action.js': actionSource,
+      });
+      activateCapability(envRoot, 'motrix-download', '1.0.0');
+      await controller.ready;
+      await waitFor(() =>
+        readCapabilityLog(envRoot).includes('downloads.onRequest registered capability=motrix-download'),
+      );
+      const downloadDir = join(temp, 'motrix-downloads');
+      mkdirSync(downloadDir, { recursive: true });
+      harness.call('downloads', 'setSaveDir', [downloadDir]);
+
+      const tab = (await harness.call('tabs', 'create', [
+        { url: 'https://shop.example.com/item', activate: true },
+      ])) as { id: string };
+      const guest = createFakeWebContents(81);
+      guest.url = 'https://shop.example.com/item';
+      harness.webContentsById.set(81, guest);
+      await harness.call('tabs', 'attachGuest', [tab.id, 81]);
+      harness.cookieJar.set('.example.com\u0000/\u0000sid', {
+        name: 'sid',
+        value: 'abc',
+        domain: '.example.com',
+        path: '/',
+      });
+
+      const waitDownloads = async (
+        predicate: (items: Array<Record<string, unknown>>) => boolean,
+      ): Promise<Array<Record<string, unknown>>> => {
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          const listed = harness.call('downloads', 'list', ['', 50, 0]) as {
+            downloads: Array<Record<string, unknown>>;
+          };
+          if (predicate(listed.downloads)) return listed.downloads;
+          await sleep(10);
+        }
+        throw new Error('timed out waiting for download records');
+      };
+
+      const hit = {
+        prevented: 0,
+        preventDefault() {
+          this.prevented += 1;
+        },
+      };
+      const item = createFakeDownloadItem({
+        url: 'https://cdn.example.com/file.zip',
+        filename: 'file.zip',
+        mime: 'application/zip',
+        totalBytes: 4096,
+      });
+      harness.emitSession('will-download', hit, item, guest);
+      expect(hit.prevented).toBe(1);
+      const handed = await waitDownloads((items) => items.some((entry) => entry.status === 'handed-off'));
+      expect(handed[0]).toMatchObject({
+        url: 'https://cdn.example.com/file.zip',
+        filename: 'file.zip',
+        status: 'handed-off',
+        source: 'handoff',
+        capabilityId: 'motrix-download',
+        handoffId: 'task-1',
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.method).toBe('POST');
+      expect(requests[0]!.url).toBe('/mdxp');
+      expect(requests[0]!.headers.authorization).toBe('Bearer secret-token');
+      expect(requests[0]!.headers['content-type']).toBe('application/json');
+      expect(requests[0]!.body).toMatchObject({
+        jsonrpc: '2.0',
+        method: 'download/add',
+        params: {
+          kind: 'url',
+          saveDir: downloadDir,
+          uris: ['https://cdn.example.com/file.zip'],
+          filename: 'file.zip',
+        },
+      });
+      const params = (requests[0]!.body as { params: Record<string, unknown> }).params;
+      expect(params.headers).toEqual(
+        expect.arrayContaining([
+          { name: 'Cookie', value: 'sid=abc' },
+          { name: 'User-Agent', value: 'ZCodeBrowserTest/1.0' },
+          { name: 'Referer', value: 'https://shop.example.com/item' },
+        ]),
+      );
+
+      harness.call('capabilities', 'setSetting', ['motrix-download', 'enabled', false]);
+      let actionToken = '';
+      let releaseAction: (value: unknown) => void = () => {};
+      guest.executeJavaScript = (code: string) => {
+        guest.executed.push({ code });
+        const token = capabilityGrantFromSource(code);
+        if (token) {
+          actionToken = token;
+          return new Promise((resolve) => {
+            releaseAction = resolve;
+          });
+        }
+        return Promise.resolve();
+      };
+      const actionPromise = harness.call('capabilities', 'execute', [
+        'motrix-download',
+        'handoff',
+        {
+          source: 'context-menu',
+          id: 'motrix-download-link',
+          context: {
+            contextType: 'link',
+            linkUrl: 'https://cdn.example.com/manual.bin',
+            pageUrl: 'https://shop.example.com/item',
+          },
+        },
+      ]) as Promise<unknown>;
+      await waitFor(() => actionToken !== '');
+      const manual = (await Promise.resolve(
+        harness.capRequest(
+          {
+            token: actionToken,
+            capabilityId: 'motrix-download',
+            manifestId: 'motrix-download',
+            entryId: 'action:handoff',
+            channel: 'downloads.handoff',
+            payload: {
+              url: 'https://cdn.example.com/manual.bin',
+              filename: 'manual.bin',
+              source: 'context-menu',
+            },
+          },
+          81,
+        ),
+      )) as { ok: boolean; value?: Record<string, unknown> };
+      expect(manual).toMatchObject({
+        ok: true,
+        value: { accepted: true, handoffId: 'task-1' },
+      });
+      releaseAction({ message: 'done' });
+      await actionPromise;
+      expect(requests).toHaveLength(2);
+      const manualBody = requests[1]!.body as { params: Record<string, unknown> };
+      expect(manualBody.params).toMatchObject({
+        uris: ['https://cdn.example.com/manual.bin'],
+        filename: 'manual.bin',
+      });
+
+      harness.call('capabilities', 'setSetting', ['motrix-download', 'enabled', true]);
+      harness.call('capabilities', 'setSetting', ['motrix-download', 'exceptions', 'example.com']);
+      const skipped = {
+        prevented: 0,
+        preventDefault() {
+          this.prevented += 1;
+        },
+      };
+      const excepted = createFakeDownloadItem({
+        url: 'https://cdn.example.com/second.zip',
+        filename: 'second.zip',
+      });
+      harness.emitSession('will-download', skipped, excepted, guest);
+      expect(skipped.prevented).toBe(1);
+      await waitFor(() => guest.downloadUrls.includes('https://cdn.example.com/second.zip'));
+      expect(requests).toHaveLength(2);
+
+      harness.call('capabilities', 'setSetting', ['motrix-download', 'exceptions', '']);
+      harness.call('capabilities', 'setSetting', ['motrix-download', 'fallback', false]);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const failed = {
+        prevented: 0,
+        preventDefault() {
+          this.prevented += 1;
+        },
+      };
+      const failing = createFakeDownloadItem({
+        url: 'https://cdn.example.com/third.zip',
+        filename: 'third.zip',
+      });
+      harness.emitSession('will-download', failed, failing, guest);
+      const failedRecords = await waitDownloads((items) =>
+        items.some((entry) => entry.url === 'https://cdn.example.com/third.zip' && entry.status === 'failed'),
+      );
+      const failedRecord = failedRecords.find((entry) => entry.url === 'https://cdn.example.com/third.zip');
+      expect(failedRecord).toMatchObject({ status: 'failed', capabilityId: 'motrix-download' });
+      expect(String(failedRecord!.error)).toContain('Motrix 连接失败');
+      expect(guest.downloadUrls).not.toContain('https://cdn.example.com/third.zip');
+      expect(existsSync(join(stateDir, 'downloads.json'))).toBe(true);
+    } finally {
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }, 30_000);
 });

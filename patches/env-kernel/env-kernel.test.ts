@@ -126,6 +126,17 @@ describe('capability manifest validation', () => {
       permissions: ['net', 'ai', 'main-world', 'open-external'],
       hosts: ['api.example.com', '*.example.com'],
       protocols: ['baiduyunguanjia'],
+      services: [
+        {
+          id: 'local-api',
+          file: '~/.config/example/bridge/endpoint.json',
+          host: '127.0.0.1',
+          portField: 'port',
+          tokenField: 'localToken',
+          pidField: 'pid',
+          auth: 'bearer',
+        },
+      ],
       actions: [actionEntry],
       settings: [
         { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
@@ -176,6 +187,17 @@ describe('capability manifest validation', () => {
     expect(manifest.permissions).toEqual(['net', 'ai', 'main-world', 'open-external']);
     expect(manifest.hosts).toEqual(['api.example.com', '*.example.com']);
     expect(manifest.protocols).toEqual(['baiduyunguanjia']);
+    expect(manifest.services).toEqual([
+      {
+        id: 'local-api',
+        file: '~/.config/example/bridge/endpoint.json',
+        host: '127.0.0.1',
+        portField: 'port',
+        tokenField: 'localToken',
+        pidField: 'pid',
+        auth: 'bearer',
+      },
+    ]);
     expect(manifest.page?.[0]?.allFrames).toBe(true);
     expect(manifest.settings).toEqual([
       { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
@@ -242,8 +264,44 @@ describe('capability manifest validation', () => {
       js: 'content.js',
       css: 'style.css',
     });
-    for (const field of ['hosts', 'protocols', 'settings', 'secrets', 'toolbar', 'contextMenus']) {
+    for (const field of [
+      'hosts',
+      'protocols',
+      'services',
+      'settings',
+      'secrets',
+      'toolbar',
+      'contextMenus',
+    ]) {
       expect(Object.keys(result.manifest)).not.toContain(field);
+    }
+  });
+
+  it('validates declared local services', () => {
+    const valid = {
+      id: 'local-api',
+      file: '/tmp/endpoint.json',
+      host: 'localhost',
+      portField: 'port',
+      tokenField: 'token',
+    };
+    const ok = validateCapabilityManifest(sampleManifest({ services: [valid] }));
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.manifest.services?.[0]).toEqual(valid);
+    const cases: Array<[unknown, RegExp]> = [
+      [[], /services: must be a non-empty array/],
+      [[{ ...valid, host: 'example.com' }], /services\[0\]\.host: must be 127\.0\.0\.1, localhost or ::1/],
+      [[{ ...valid, file: 'relative.json' }], /services\[0\]\.file: must be an absolute path/],
+      [[{ ...valid, file: '~/../secret.json' }], /services\[0\]\.file: must be an absolute path/],
+      [[{ ...valid, portField: 'bad field' }], /services\[0\]\.portField: must be a JSON key name/],
+      [[{ ...valid, auth: 'basic' }], /services\[0\]\.auth: must be "bearer"/],
+      [[{ ...valid, extra: true }], /services\[0\]: unknown field "extra"/],
+      [[valid, { ...valid }], /services\[1\]\.id: duplicate service id "local-api"/],
+    ];
+    for (const [services, pattern] of cases) {
+      const result = validateCapabilityManifest(sampleManifest({ services }));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.issues.join('; ')).toMatch(pattern);
     }
   });
 

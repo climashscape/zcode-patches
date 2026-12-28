@@ -181,6 +181,22 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
         call('capabilities', 'clearSecret', id, key),
       aiChannels: (): Promise<unknown> => call('capabilities', 'aiChannels'),
     },
+    downloads: {
+      list: (query?: string, limit?: number, offset?: number): Promise<unknown> =>
+        call('downloads', 'list', query, limit, offset),
+      clearHistory: (): Promise<unknown> => call('downloads', 'clearHistory'),
+      pause: (id: string): Promise<unknown> => call('downloads', 'pause', id),
+      resume: (id: string): Promise<unknown> => call('downloads', 'resume', id),
+      cancel: (id: string): Promise<unknown> => call('downloads', 'cancel', id),
+      retry: (id: string): Promise<unknown> => call('downloads', 'retry', id),
+      open: (id: string): Promise<unknown> => call('downloads', 'open', id),
+      reveal: (id: string): Promise<unknown> => call('downloads', 'reveal', id),
+      getSettings: (): Promise<unknown> => call('downloads', 'getSettings'),
+      setSaveDir: (saveDir: string): Promise<unknown> => call('downloads', 'setSaveDir', saveDir),
+      chooseSaveDir: (): Promise<unknown> => call('downloads', 'chooseSaveDir'),
+      onChanged: (listener: (payload: unknown) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.downloadsChanged, (payload) => listener(payload)),
+    },
     ui: {
       getTheme: (): Promise<unknown> => call('ui', 'getTheme'),
       getThemePreference: (): Promise<unknown> => call('ui', 'getThemePreference'),

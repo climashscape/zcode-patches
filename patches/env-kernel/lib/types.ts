@@ -178,7 +178,8 @@ export interface CapabilityPageEntry {
  * Manifest permissions and the capability API each one unlocks:
  * storage → cap.storage.*, notify → cap.notify, messages → cap.sendMessage,
  * page-fetch → cap.page.fetch, page-capture → cap.page.capture,
- * downloads → cap.downloads.save, downloads-handoff → cap.downloads.handoff,
+ * downloads → cap.downloads.save,
+ * downloads-handoff → cap.downloads.onRequest (background) and cap.downloads.handoff (action),
  * net → cap.net.request (limited to the manifest `hosts`), ai → cap.ai.complete,
  * assets → cap.assets.url, main-world → page[].world = "main",
  * bookmarks → cap.bookmarks.*, history → cap.history.*,
@@ -277,6 +278,29 @@ export interface CapabilityContextMenu {
   documentUrlPatterns?: string[];
 }
 
+export type CapabilityServiceAuth = 'bearer';
+
+/**
+ * A local JSON endpoint whose secret field is injected by the browser. The
+ * capability never receives the secret; `cap.services.request(id, ...)` only
+ * talks to `host:port` read fresh from the declared file.
+ */
+export interface CapabilityService {
+  id: string;
+  /** JSON file path (absolute or `~/...`) holding the endpoint fields. */
+  file: string;
+  /** Loopback host only: 127.0.0.1, localhost or ::1. */
+  host: string;
+  /** JSON key holding the numeric port (1-65535). */
+  portField: string;
+  /** JSON key holding the bearer token value. */
+  tokenField: string;
+  /** Optional JSON key holding the owning process id. */
+  pidField?: string;
+  /** How the token is attached; defaults to bearer. */
+  auth?: CapabilityServiceAuth;
+}
+
 export interface CapabilityManifest {
   id: string;
   version: string;
@@ -293,6 +317,8 @@ export interface CapabilityManifest {
   hosts?: string[];
   /** URL scheme allow list for the `open-external` permission, lowercase and without ":". */
   protocols?: string[];
+  /** Local credential-bearing services reachable through `cap.services.*`. */
+  services?: CapabilityService[];
   settings?: CapabilitySetting[];
   secrets?: CapabilitySecret[];
   toolbar?: CapabilityToolbarButton[];

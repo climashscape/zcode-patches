@@ -15,6 +15,7 @@ import {
   isJsonValue,
   isPlainObject,
   type CapabilityRecord,
+  type CapabilityService,
   type CapabilitySetting,
   type JsonValue,
 } from '../../env-kernel/lib/types.js';
@@ -84,6 +85,23 @@ import {
   type CapabilityWorld,
   type PageInjection,
 } from '../lib/capability-runtime.js';
+import {
+  addDownloadRecord,
+  clearDownloadHistory,
+  countSearchDownloads,
+  filenameFromDownloadUrl,
+  isHandoffEligibleDownloadUrl,
+  parseDownloads,
+  sanitizeDownloadFilename,
+  searchDownloads,
+  serializeDownloads,
+  uniqueDownloadPath,
+  updateDownloadRecord,
+  type CreateDownloadInput,
+  type DownloadRecord,
+  type DownloadStatus,
+  type UpdateDownloadPatch,
+} from '../lib/downloads.js';
 import {
   countSearchHistory,
   mergeImported,
@@ -224,6 +242,8 @@ interface WebContentsLike {
   ): unknown;
   insertCSS?(css: string): unknown;
   setWindowOpenHandler?(handler: (details: unknown) => unknown): void;
+  downloadURL?(url: string): unknown;
+  getUserAgent?(): string;
   destroy?(): void;
   debugger?: {
     attach?(protocolVersion: string): void;
@@ -310,6 +330,59 @@ interface ElectronBrowserSessionLike {
   clearStorageData?(options?: unknown): Promise<unknown>;
   fetch?(url: string, init?: unknown): Promise<unknown>;
   webRequest?: ElectronWebRequestLike;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+  getUserAgent?(): string;
+  setDownloadPath?(path: string): unknown;
+}
+
+interface DownloadItemLike {
+  getURL?(): string;
+  getURLChain?(): string[];
+  getFilename?(): string;
+  getMimeType?(): string;
+  getTotalBytes?(): number;
+  getReceivedBytes?(): number;
+  getSavePath?(): string;
+  setSavePath?(path: string): void;
+  getState?(): string;
+  canResume?(): boolean;
+  isPaused?(): boolean;
+  pause?(): void;
+  resume?(): void;
+  cancel?(): void;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+interface HttpClientResponseLike {
+  statusCode?: number;
+  headers?: Record<string, unknown>;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  destroy?(): void;
+}
+
+interface HttpClientRequestLike {
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  end?(data?: string): void;
+  destroy?(): void;
+  setTimeout?(ms: number, callback?: () => void): unknown;
+}
+
+interface DownloadHandoffDecision {
+  accepted: boolean;
+  fallback: boolean;
+  message: string;
+  handoffId: string;
+  capabilityId: string;
+}
+
+interface ResolvedCapabilityService {
+  service: CapabilityService;
+  port: number;
+  token: string;
+  pid: number | null;
+  pidAlive: boolean | null;
 }
 
 interface ElectronLike {
@@ -318,7 +391,11 @@ interface ElectronLike {
   BrowserWindow?: new (options: Record<string, unknown>) => BrowserWindowLike;
   Menu?: { setApplicationMenu?(menu: unknown): unknown };
   dialog?: ElectronDialogLike;
-  shell?: { openExternal?(url: string): unknown };
+  shell?: {
+    openExternal?(url: string): unknown;
+    openPath?(path: string): unknown;
+    showItemInFolder?(path: string): unknown;
+  };
   nativeTheme?: {
     shouldUseDarkColors?: boolean;
     on?(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -423,6 +500,7 @@ const CAPABILITY_CHANNEL_PERMISSIONS: Readonly<Record<string, string>> = Object.
   'page.fetch': 'page-fetch',
   'page.capture': 'page-capture',
   'downloads.save': 'downloads',
+  'downloads.handoff': 'downloads-handoff',
   'net.request': 'net',
   'ai.complete': 'ai',
   'assets.url': 'assets',
@@ -740,6 +818,14 @@ function resolveLaunchArgv(data: MainPayloadData): string[] {
 
 function readObject(value: unknown): AnyRecord | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as AnyRecord) : null;
+}
+
+function containsControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
 }
 
 function codedError(code: string, message: string): Error & { code: string } {
@@ -1291,6 +1377,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   // which is recreated whenever the runtime key changes; keep the theme preference
   // in the stable state directory instead.
   const themePreferenceFile = join(stateDir, 'theme-mode.json');
+  const downloadsFile = join(stateDir, 'downloads.json');
+  const browserSettingsFile = join(stateDir, 'browser-settings.json');
   const reloadPollIntervalMs = resolveReloadPollInterval(data.pollIntervalMs);
   const browserIpcDirs: BrowserIpcPaths = browserIpcPaths(stateDir, join);
   const browserIpcFs = fs as unknown as BrowserIpcFs;
@@ -1450,6 +1538,17 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   let lastSessionTabsRaw: string | null = null;
   let cookieSyncBridge: CookieSyncBridge | null = null;
   const pendingCookieSyncDomains = new Set<string>();
+  let downloadRecords: DownloadRecord[] = [];
+  let downloadsLoaded = false;
+  let downloadHookInstalled = false;
+  const activeDownloadItems = new Map<string, DownloadItemLike>();
+  const activeDownloadPaths = new Set<string>();
+  const bypassHandoffUrls = new Map<string, number>();
+  let downloadIdCounter = 0;
+  const downloadHandlers = new Map<string, { version: string; handler: (request: unknown) => unknown }>();
+  let browserSettings: { downloadDir: string } = { downloadDir: '' };
+  let browserSettingsLoaded = false;
+  let downloadPushTimer: ReturnType<typeof setTimeout> | null = null;
 
   function zcodeHostProcessRunning(): boolean {
     try {
@@ -3494,6 +3593,1066 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true, imported: read.records.length };
   }
 
+  // -------------------------------------------------------------------------
+  // Browser downloads, capability handoff and declared local services
+  // -------------------------------------------------------------------------
+
+  const DOWNLOAD_HANDOFF_TIMEOUT_MS = 8000;
+  const SERVICE_REQUEST_TIMEOUT_MS = 10000;
+  const SERVICE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+  const SERVICE_REQUEST_MAX_BODY_BYTES = 1024 * 1024;
+  const SERVICE_MAX_HEADERS = 40;
+  const SERVICE_FORBIDDEN_HEADERS = new Set([
+    'authorization',
+    'cookie',
+    'host',
+    'connection',
+    'content-length',
+    'transfer-encoding',
+    'proxy-authorization',
+    'accept-encoding',
+  ]);
+
+  function loadBrowserSettings(): { downloadDir: string } {
+    if (browserSettingsLoaded) return browserSettings;
+    browserSettingsLoaded = true;
+    try {
+      if (!fs.existsSync(browserSettingsFile)) return browserSettings;
+      const parsed: unknown = JSON.parse(fs.readFileSync(browserSettingsFile, 'utf8'));
+      const record = readObject(parsed);
+      const raw = record && typeof record.downloadDir === 'string' ? record.downloadDir.trim() : '';
+      browserSettings = { downloadDir: raw && isSafeAbsolutePath(raw) ? raw : '' };
+    } catch (error) {
+      logBrowser(`load browser settings failed: ${errorMessage(error)}`);
+      browserSettings = { downloadDir: '' };
+    }
+    return browserSettings;
+  }
+
+  function saveBrowserSettings(): void {
+    try {
+      ensurePrivateDir(fs, stateDir);
+      writeJsonAtomic(envFs, browserSettingsFile, {
+        schemaVersion: 1,
+        downloadDir: loadBrowserSettings().downloadDir,
+      });
+    } catch (error) {
+      logBrowser(`save browser settings failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function defaultDownloadDir(): string {
+    try {
+      const fromApp = electron?.app?.getPath?.('downloads') ?? '';
+      if (fromApp && isSafeAbsolutePath(fromApp)) return fromApp;
+    } catch {
+      // Fall through to the home directory.
+    }
+    try {
+      const os = host.require('node:os') as { homedir?(): string };
+      const home = typeof os.homedir === 'function' ? os.homedir() : '';
+      if (home && isSafeAbsolutePath(home)) return join(home, 'Downloads');
+    } catch {
+      // Fall back to the browser data directory.
+    }
+    return join(root, 'downloads');
+  }
+
+  function effectiveDownloadDir(): string {
+    const configured = loadBrowserSettings().downloadDir;
+    return configured && isSafeAbsolutePath(configured) ? configured : defaultDownloadDir();
+  }
+
+  function ensureDownloadDir(dir: string): void {
+    if (!isSafeAbsolutePath(dir)) throw codedError('invalid-path', '下载目录必须是绝对路径');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (error) {
+      throw codedError('invalid-path', `下载目录不可用：${errorMessage(error)}`);
+    }
+  }
+
+  function loadDownloads(): DownloadRecord[] {
+    if (downloadsLoaded) return downloadRecords;
+    downloadsLoaded = true;
+    try {
+      if (!fs.existsSync(downloadsFile)) {
+        downloadRecords = [];
+        return downloadRecords;
+      }
+      downloadRecords = parseDownloads(fs.readFileSync(downloadsFile, 'utf8'));
+    } catch (error) {
+      logBrowser(`load downloads failed: ${errorMessage(error)}`);
+      try {
+        const backup = `${downloadsFile}.unreadable-${Date.now()}`;
+        fs.writeFileSync(backup, fs.readFileSync(downloadsFile, 'utf8'), { mode: 0o600 });
+      } catch {
+        // Keeping the original unreadable file is best-effort.
+      }
+      downloadRecords = [];
+    }
+    return downloadRecords;
+  }
+
+  function persistDownloads(): void {
+    try {
+      ensurePrivateDir(fs, stateDir);
+      writeFileAtomic(fs, downloadsFile, `${serializeDownloads(loadDownloads())}\n`, 0o600);
+    } catch (error) {
+      logBrowser(`save downloads failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function notifyDownloadsChanged(): void {
+    if (downloadPushTimer !== null) return;
+    downloadPushTimer = setTimeout(() => {
+      downloadPushTimer = null;
+      if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+      try {
+        win.webContents?.send?.(ENV_BROWSER_IPC.downloadsChanged, { changed: true });
+      } catch {
+        // Closing windows can drop notifications.
+      }
+    }, 30);
+  }
+
+  function nextDownloadId(): string {
+    downloadIdCounter += 1;
+    let suffix = '';
+    try {
+      const uuid = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '';
+      if (uuid) suffix = uuid;
+    } catch {
+      suffix = '';
+    }
+    if (!suffix) suffix = `${Date.now().toString(36)}-${downloadIdCounter.toString(36)}`;
+    return `dl-${suffix}`;
+  }
+
+  function appendDownloadRecord(
+    input: CreateDownloadInput,
+    options: { persist?: boolean; notify?: boolean } = {},
+  ): DownloadRecord {
+    const id = input.id ?? nextDownloadId();
+    const { records, record } = addDownloadRecord(loadDownloads(), input, {
+      now: Date.now(),
+      id,
+    });
+    downloadRecords = records;
+    if (options.persist !== false) persistDownloads();
+    if (options.notify !== false) notifyDownloadsChanged();
+    return record;
+  }
+
+  function applyDownloadPatch(
+    id: string,
+    patch: UpdateDownloadPatch,
+    options: { persist?: boolean; notify?: boolean } = {},
+  ): DownloadRecord | null {
+    const next = updateDownloadRecord(loadDownloads(), id, patch, Date.now());
+    downloadRecords = next;
+    if (options.persist !== false) persistDownloads();
+    if (options.notify !== false) notifyDownloadsChanged();
+    return next.find((entry) => entry.id === id) ?? null;
+  }
+
+  function pageUrlForGuest(guest: WebContentsLike | null | undefined): string {
+    if (!guest) return '';
+    try {
+      if (typeof guest.id === 'number') {
+        const tabId = wcToTab.get(guest.id);
+        if (tabId) {
+          const tab = findTab(tabId);
+          if (tab && typeof tab.url === 'string' && tab.url) return tab.url;
+        }
+      }
+      const raw = typeof guest.getURL === 'function' ? guest.getURL() : '';
+      return typeof raw === 'string' ? raw : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function collectDownloadHeaders(url: string, pageUrl: string): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+    try {
+      const cookiesRaw = await sessionApi?.cookies?.get?.({ url });
+      if (Array.isArray(cookiesRaw)) {
+        const pairs: string[] = [];
+        for (const entry of cookiesRaw) {
+          const record = readObject(entry);
+          if (!record) continue;
+          if (typeof record.name === 'string' && record.name && typeof record.value === 'string') {
+            pairs.push(`${record.name}=${record.value}`);
+          }
+        }
+        if (pairs.length > 0) headers.cookie = pairs.join('; ');
+      }
+    } catch {
+      // Cookies are optional context for the handoff request.
+    }
+    try {
+      const fromSession = typeof sessionApi?.getUserAgent === 'function' ? sessionApi.getUserAgent() : '';
+      const fallback =
+        typeof electron?.app?.userAgentFallback === 'string' ? electron.app.userAgentFallback : '';
+      const agent = String(fromSession || fallback || '').trim();
+      if (agent) headers['user-agent'] = agent;
+    } catch {
+      // User agent is optional.
+    }
+    if (pageUrl && /^https?:\/\//i.test(pageUrl)) headers.referer = pageUrl;
+    return headers;
+  }
+
+  async function buildDownloadHandoffRequest(input: {
+    source: string;
+    url: string;
+    filename: string;
+    mime: string;
+    totalBytes: number;
+    pageUrl: string;
+  }): Promise<AnyRecord> {
+    const headers = await collectDownloadHeaders(input.url, input.pageUrl);
+    return {
+      source: input.source,
+      url: input.url,
+      filename: input.filename,
+      mime: input.mime,
+      totalBytes: input.totalBytes,
+      pageUrl: input.pageUrl,
+      headers,
+      defaultSaveDir: effectiveDownloadDir(),
+    };
+  }
+
+  function registerBuiltinDownload(
+    item: DownloadItemLike,
+    meta: { url: string; filename: string; mime: string; totalBytes: number },
+  ): DownloadRecord {
+    const dir = effectiveDownloadDir();
+    ensureDownloadDir(dir);
+    let baseName = sanitizeDownloadFilename(meta.filename);
+    try {
+      const existingName = typeof item.getFilename === 'function' ? item.getFilename() : '';
+      if (typeof existingName === 'string' && existingName.trim()) {
+        baseName = sanitizeDownloadFilename(existingName, baseName);
+      }
+    } catch {
+      // Keep the caller-provided name.
+    }
+    const taken = (candidate: string): boolean =>
+      activeDownloadPaths.has(candidate) || fs.existsSync(candidate);
+    const savePath = uniqueDownloadPath(dir, baseName, taken, join);
+    if (typeof item.setSavePath === 'function') item.setSavePath(savePath);
+    activeDownloadPaths.add(savePath);
+    const record = appendDownloadRecord({
+      url: meta.url,
+      filename: baseName,
+      mime: meta.mime,
+      totalBytes: meta.totalBytes,
+      receivedBytes: 0,
+      savePath,
+      status: 'downloading',
+      source: 'browser',
+    });
+    activeDownloadItems.set(record.id, item);
+    if (typeof item.on === 'function') {
+      item.on('updated', () => {
+        try {
+          if (!activeDownloadItems.has(record.id)) return;
+          const received = typeof item.getReceivedBytes === 'function' ? item.getReceivedBytes() : 0;
+          const total = typeof item.getTotalBytes === 'function' ? item.getTotalBytes() : 0;
+          const paused = typeof item.isPaused === 'function' ? item.isPaused() === true : false;
+          const current = loadDownloads().find((entry) => entry.id === record.id);
+          if (!current || current.status === 'completed' || current.status === 'cancelled') return;
+          applyDownloadPatch(
+            record.id,
+            {
+              receivedBytes: Number.isFinite(received) ? Math.max(0, Math.floor(received)) : 0,
+              totalBytes: Number.isFinite(total) && total > 0 ? Math.floor(total) : (current.totalBytes ?? 0),
+              status: paused ? 'paused' : 'downloading',
+            },
+            { persist: false },
+          );
+        } catch (error) {
+          logBrowser(`download update failed: ${errorMessage(error)}`);
+        }
+      });
+    }
+    const onDone = (...args: unknown[]): void => {
+      activeDownloadItems.delete(record.id);
+      activeDownloadPaths.delete(savePath);
+      const rawState = typeof args[1] === 'string' ? args[1] : '';
+      const current = loadDownloads().find((entry) => entry.id === record.id);
+      if (current && current.status === 'cancelled' && rawState !== 'completed') {
+        applyDownloadPatch(record.id, { status: 'cancelled' });
+        return;
+      }
+      const status: DownloadStatus =
+        rawState === 'completed' ? 'completed' : rawState === 'cancelled' ? 'cancelled' : 'interrupted';
+      const total = current?.totalBytes ?? 0;
+      applyDownloadPatch(record.id, {
+        status,
+        receivedBytes:
+          status === 'completed' && total > 0
+            ? Math.max(current?.receivedBytes ?? 0, total)
+            : (current?.receivedBytes ?? 0),
+        error: status === 'interrupted' ? (current?.error ?? '下载中断') : null,
+        finishedAt: Date.now(),
+      });
+    };
+    if (typeof item.once === 'function') {
+      item.once('done', onDone);
+    } else if (typeof item.on === 'function') {
+      item.on('done', onDone);
+    }
+    return record;
+  }
+
+  function listHandoffCapabilities(): CapabilityRecord[] {
+    const listed = listBrowserCapabilities();
+    if (!listed.ok) return [];
+    return listed.capabilities
+      .filter((cap) => {
+        if (!cap.enabled || !capabilityHasPermission(cap, 'downloads-handoff')) return false;
+        const entry = downloadHandlers.get(cap.id);
+        return entry !== undefined && entry.version === cap.version;
+      })
+      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  }
+
+  function normalizeHandoffDecision(raw: unknown): DownloadHandoffDecision {
+    if (raw === true) {
+      return { accepted: true, fallback: true, message: '', handoffId: '', capabilityId: '' };
+    }
+    if (raw === false || raw === null || raw === undefined) {
+      return { accepted: false, fallback: true, message: '', handoffId: '', capabilityId: '' };
+    }
+    const record = readObject(raw);
+    if (!record) {
+      return { accepted: false, fallback: true, message: '', handoffId: '', capabilityId: '' };
+    }
+    const accepted = record.accept === true || record.accepted === true;
+    const message = typeof record.message === 'string' ? record.message.trim().slice(0, 400) : '';
+    const handoffId =
+      typeof record.handoffId === 'string'
+        ? record.handoffId.trim().slice(0, 200)
+        : typeof record.taskId === 'string'
+          ? record.taskId.trim().slice(0, 200)
+          : '';
+    if (!accepted) {
+      return {
+        accepted: false,
+        fallback: record.fallback !== false,
+        message,
+        handoffId: '',
+        capabilityId: '',
+      };
+    }
+    return { accepted: true, fallback: true, message, handoffId, capabilityId: '' };
+  }
+
+  async function invokeDownloadHandler(
+    cap: CapabilityRecord,
+    request: AnyRecord,
+  ): Promise<DownloadHandoffDecision> {
+    const entry = downloadHandlers.get(cap.id);
+    if (!entry || entry.version !== cap.version) {
+      return {
+        accepted: false,
+        fallback: true,
+        message: '',
+        handoffId: '',
+        capabilityId: cap.id,
+      };
+    }
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(entry.handler(request));
+    } catch (error) {
+      logCapability(`download handoff failed capability=${cap.id}: ${errorMessage(error)}`);
+      return {
+        accepted: false,
+        fallback: true,
+        message: errorMessage(error),
+        handoffId: '',
+        capabilityId: cap.id,
+      };
+    }
+    try {
+      const raw = await withTimeout(pending, DOWNLOAD_HANDOFF_TIMEOUT_MS, '下载接管处理器超时');
+      const decision = normalizeHandoffDecision(raw);
+      decision.capabilityId = cap.id;
+      return decision;
+    } catch (error) {
+      logCapability(`download handoff failed capability=${cap.id}: ${errorMessage(error)}`);
+      return {
+        accepted: false,
+        fallback: true,
+        message: errorMessage(error),
+        handoffId: '',
+        capabilityId: cap.id,
+      };
+    }
+  }
+
+  async function attemptAutoHandoff(
+    candidates: readonly CapabilityRecord[],
+    request: AnyRecord,
+  ): Promise<DownloadHandoffDecision> {
+    let message = '';
+    for (const cap of candidates) {
+      const decision = await invokeDownloadHandler(cap, request);
+      if (decision.accepted) return decision;
+      if (decision.message) message = decision.message;
+      if (decision.fallback === false) return { ...decision, message };
+    }
+    return {
+      accepted: false,
+      fallback: true,
+      message,
+      handoffId: '',
+      capabilityId: candidates[0]?.id ?? '',
+    };
+  }
+
+  function recordHandoffSuccess(request: AnyRecord, decision: DownloadHandoffDecision): DownloadRecord {
+    const url = typeof request.url === 'string' ? request.url : '';
+    const filename = sanitizeDownloadFilename(
+      typeof request.filename === 'string' && request.filename
+        ? request.filename
+        : filenameFromDownloadUrl(url),
+    );
+    return appendDownloadRecord({
+      url,
+      filename,
+      mime: typeof request.mime === 'string' ? request.mime : '',
+      totalBytes:
+        typeof request.totalBytes === 'number' && Number.isFinite(request.totalBytes)
+          ? Math.max(0, Math.floor(request.totalBytes))
+          : 0,
+      receivedBytes: 0,
+      status: 'handed-off',
+      source: 'handoff',
+      capabilityId: decision.capabilityId || undefined,
+      handoffId: decision.handoffId || undefined,
+      message: decision.message || undefined,
+    });
+  }
+
+  function recordHandoffFailure(
+    request: AnyRecord,
+    decision: DownloadHandoffDecision,
+    message?: string,
+  ): DownloadRecord {
+    const url = typeof request.url === 'string' ? request.url : '';
+    const filename = sanitizeDownloadFilename(
+      typeof request.filename === 'string' && request.filename
+        ? request.filename
+        : filenameFromDownloadUrl(url),
+    );
+    return appendDownloadRecord({
+      url,
+      filename,
+      mime: typeof request.mime === 'string' ? request.mime : '',
+      totalBytes:
+        typeof request.totalBytes === 'number' && Number.isFinite(request.totalBytes)
+          ? Math.max(0, Math.floor(request.totalBytes))
+          : 0,
+      receivedBytes: 0,
+      status: 'failed',
+      source: 'handoff',
+      capabilityId: decision.capabilityId || undefined,
+      error: message || decision.message || '下载接管失败',
+      message: decision.message || undefined,
+    });
+  }
+
+  function primaryDownloadWebContents(): WebContentsLike | null {
+    for (const guest of guests.values()) {
+      if (guest && typeof guest.downloadURL === 'function') return guest;
+    }
+    if (win && win.webContents && typeof win.webContents.downloadURL === 'function') {
+      return win.webContents;
+    }
+    return null;
+  }
+
+  function fallbackToBuiltinDownload(url: string, webContents?: WebContentsLike | null): boolean {
+    const target =
+      webContents && typeof webContents.downloadURL === 'function'
+        ? webContents
+        : primaryDownloadWebContents();
+    if (!target || typeof target.downloadURL !== 'function') return false;
+    const current = bypassHandoffUrls.get(url) ?? 0;
+    bypassHandoffUrls.set(url, current + 1);
+    try {
+      target.downloadURL(url);
+      return true;
+    } catch (error) {
+      const next = bypassHandoffUrls.get(url) ?? 1;
+      if (next <= 1) bypassHandoffUrls.delete(url);
+      else bypassHandoffUrls.set(url, next - 1);
+      logBrowser(`fallback download failed: ${errorMessage(error)}`);
+      return false;
+    }
+  }
+
+  function handleWillDownload(
+    event: unknown,
+    item: DownloadItemLike,
+    webContents: WebContentsLike | null,
+  ): void {
+    const rawUrl = typeof item.getURL === 'function' ? item.getURL() : '';
+    const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    let filename = '';
+    try {
+      if (typeof item.getFilename === 'function') filename = String(item.getFilename() ?? '');
+    } catch {
+      filename = '';
+    }
+    filename = sanitizeDownloadFilename(filename || filenameFromDownloadUrl(url));
+    const mime = typeof item.getMimeType === 'function' ? String(item.getMimeType() ?? '') : '';
+    const rawTotal = typeof item.getTotalBytes === 'function' ? item.getTotalBytes() : 0;
+    const totalBytes =
+      typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : 0;
+    const meta = { url, filename, mime, totalBytes };
+    if (!isHandoffEligibleDownloadUrl(url)) {
+      registerBuiltinDownload(item, meta);
+      return;
+    }
+    const bypass = bypassHandoffUrls.get(url) ?? 0;
+    if (bypass > 0) {
+      if (bypass <= 1) bypassHandoffUrls.delete(url);
+      else bypassHandoffUrls.set(url, bypass - 1);
+      registerBuiltinDownload(item, meta);
+      return;
+    }
+    const candidates = listHandoffCapabilities();
+    if (candidates.length === 0) {
+      registerBuiltinDownload(item, meta);
+      return;
+    }
+    const eventRecord = event as { preventDefault?: () => void } | null;
+    if (eventRecord && typeof eventRecord.preventDefault === 'function') {
+      eventRecord.preventDefault();
+    } else if (typeof item.cancel === 'function') {
+      item.cancel();
+    } else {
+      registerBuiltinDownload(item, meta);
+      return;
+    }
+    const pageUrl = pageUrlForGuest(webContents);
+    void (async () => {
+      const request = await buildDownloadHandoffRequest({
+        source: 'download',
+        url,
+        filename,
+        mime,
+        totalBytes,
+        pageUrl,
+      });
+      const decision = await attemptAutoHandoff(candidates, request);
+      if (decision.accepted) {
+        recordHandoffSuccess(request, decision);
+        return;
+      }
+      if (decision.fallback === false) {
+        recordHandoffFailure(request, decision);
+        return;
+      }
+      if (!fallbackToBuiltinDownload(url, webContents)) {
+        recordHandoffFailure(request, decision, decision.message || '回退浏览器下载失败');
+      }
+    })().catch((error: unknown) => {
+      logBrowser(`download handoff flow failed: ${errorMessage(error)}`);
+    });
+  }
+
+  function installDownloadHook(): void {
+    if (downloadHookInstalled) return;
+    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+    if (!sessionApi || typeof sessionApi.on !== 'function') return;
+    downloadHookInstalled = true;
+    try {
+      sessionApi.on('will-download', (event: unknown, item: unknown, webContents: unknown) => {
+        try {
+          handleWillDownload(event, item ?? {}, webContents ?? null);
+        } catch (error) {
+          logBrowser(`will-download failed: ${errorMessage(error)}`);
+        }
+      });
+    } catch (error) {
+      downloadHookInstalled = false;
+      logBrowser(`install download hook failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function downloadRecordById(id: string): DownloadRecord {
+    const record = loadDownloads().find((entry) => entry.id === id);
+    if (!record) throw codedError('not-found', `下载记录不存在：${id}`);
+    return record;
+  }
+
+  function downloadSettingsView(): AnyRecord {
+    const configured = loadBrowserSettings().downloadDir;
+    return {
+      saveDir: effectiveDownloadDir(),
+      defaultSaveDir: defaultDownloadDir(),
+      configuredSaveDir: configured,
+    };
+  }
+
+  function downloadsCall(method: string, args: unknown[]): unknown {
+    switch (method) {
+      case 'list': {
+        const query = typeof args[0] === 'string' ? args[0] : '';
+        const limit = typeof args[1] === 'number' ? args[1] : 50;
+        const offset = typeof args[2] === 'number' ? args[2] : 0;
+        const records = loadDownloads();
+        const active = records.filter(
+          (entry) => entry.status === 'downloading' || entry.status === 'paused',
+        ).length;
+        return {
+          downloads: searchDownloads(records, query, limit, offset),
+          total: countSearchDownloads(records, query),
+          active,
+        };
+      }
+      case 'clearHistory': {
+        const records = loadDownloads();
+        const next = clearDownloadHistory(records);
+        const cleared = records.length - next.length;
+        downloadRecords = next;
+        persistDownloads();
+        notifyDownloadsChanged();
+        return { ok: true, cleared, remaining: next.length };
+      }
+      case 'pause': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        const item = activeDownloadItems.get(id);
+        if (item && typeof item.pause === 'function') item.pause();
+        const updated =
+          record.status === 'downloading' || record.status === 'paused'
+            ? applyDownloadPatch(id, { status: 'paused' })
+            : record;
+        return updated ?? record;
+      }
+      case 'resume': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        const item = activeDownloadItems.get(id);
+        if (item && typeof item.resume === 'function') item.resume();
+        const updated =
+          record.status === 'paused' || record.status === 'downloading'
+            ? applyDownloadPatch(id, { status: 'downloading' })
+            : record;
+        return updated ?? record;
+      }
+      case 'cancel': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        const item = activeDownloadItems.get(id);
+        if (item) {
+          activeDownloadItems.delete(id);
+          if (typeof item.cancel === 'function') item.cancel();
+        }
+        return applyDownloadPatch(id, { status: 'cancelled', finishedAt: Date.now() }) ?? record;
+      }
+      case 'retry': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        if (!isHandoffEligibleDownloadUrl(record.url)) {
+          throw codedError('invalid-params', '只有 http/https 下载可以重试');
+        }
+        const target = primaryDownloadWebContents();
+        if (!target || typeof target.downloadURL !== 'function') {
+          throw codedError('unsupported', '当前没有可用的页面来重新发起下载');
+        }
+        if (record.source === 'handoff') {
+          target.downloadURL(record.url);
+          return { ok: true, url: record.url };
+        }
+        if (!fallbackToBuiltinDownload(record.url, target)) {
+          throw codedError('unsupported', '当前没有可用的页面来重新发起下载');
+        }
+        return { ok: true, url: record.url };
+      }
+      case 'open': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        if (!record.savePath || !isSafeAbsolutePath(record.savePath)) {
+          throw codedError('invalid-path', '没有可打开的文件路径');
+        }
+        const shell = electron?.shell;
+        if (!shell || typeof shell.openPath !== 'function') {
+          throw codedError('unsupported', '无法打开文件');
+        }
+        try {
+          const result = shell.openPath(record.savePath);
+          if (result && typeof (result as Promise<unknown>).catch === 'function') {
+            void (result as Promise<unknown>).catch((error: unknown) => {
+              logBrowser(`open download failed: ${errorMessage(error)}`);
+            });
+          }
+        } catch (error) {
+          throw codedError('open-failed', `打开文件失败：${errorMessage(error)}`);
+        }
+        return { ok: true, path: record.savePath };
+      }
+      case 'reveal': {
+        const id = nonEmptyString(args[0], 'download id');
+        const record = downloadRecordById(id);
+        if (!record.savePath || !isSafeAbsolutePath(record.savePath)) {
+          throw codedError('invalid-path', '没有可定位的文件路径');
+        }
+        const shell = electron?.shell;
+        if (!shell || typeof shell.showItemInFolder !== 'function') {
+          throw codedError('unsupported', '无法打开所在目录');
+        }
+        shell.showItemInFolder(record.savePath);
+        return { ok: true, path: record.savePath };
+      }
+      case 'getSettings':
+        return downloadSettingsView();
+      case 'setSaveDir': {
+        const raw = typeof args[0] === 'string' ? args[0].trim() : '';
+        if (raw && !isSafeAbsolutePath(raw)) {
+          throw codedError('invalid-path', '保存位置必须是绝对路径');
+        }
+        if (raw) ensureDownloadDir(raw);
+        loadBrowserSettings();
+        browserSettings = { downloadDir: raw };
+        saveBrowserSettings();
+        return downloadSettingsView();
+      }
+      case 'chooseSaveDir': {
+        const showDialog = resolveOpenDialog();
+        if (!showDialog) throw codedError('dialog-unavailable', 'env-browser: 目录选择对话框不可用');
+        return (async () => {
+          let selection: unknown;
+          try {
+            selection = await showDialog(win ?? undefined, {
+              title: '选择下载保存位置',
+              defaultPath: effectiveDownloadDir(),
+              properties: ['openDirectory', 'createDirectory'],
+            });
+          } catch (error) {
+            throw codedError('dialog-failed', `选择目录失败：${errorMessage(error)}`);
+          }
+          const record = readObject(selection);
+          if (!record || record.canceled === true) {
+            return { canceled: true, ...downloadSettingsView() };
+          }
+          const pathsList = Array.isArray(record.filePaths) ? record.filePaths : [];
+          const filePath =
+            typeof pathsList[0] === 'string'
+              ? pathsList[0]
+              : typeof record.filePath === 'string'
+                ? record.filePath
+                : '';
+          if (!filePath || !isSafeAbsolutePath(filePath)) {
+            throw codedError('invalid-path', '所选目录无效');
+          }
+          ensureDownloadDir(filePath);
+          loadBrowserSettings();
+          browserSettings = { downloadDir: filePath };
+          saveBrowserSettings();
+          return { canceled: false, ...downloadSettingsView() };
+        })();
+      }
+      default:
+        throw new Error(`env-browser: unknown downloads method: ${method}`);
+    }
+  }
+
+  function declaredService(cap: CapabilityRecord, rawId: unknown): CapabilityService {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    const services = Array.isArray(cap.manifest.services) ? cap.manifest.services : [];
+    const service = services.find((item) => item.id === id);
+    if (!service) throw codedError('invalid-params', `能力未声明该服务：${id}`);
+    return service;
+  }
+
+  function resolveCapabilityService(cap: CapabilityRecord, rawId: unknown): ResolvedCapabilityService {
+    const service = declaredService(cap, rawId);
+    let target = service.file;
+    if (target.startsWith('~/')) {
+      const os = host.require('node:os') as { homedir?(): string };
+      const home = typeof os.homedir === 'function' ? os.homedir() : '';
+      if (!home || !isSafeAbsolutePath(home)) {
+        throw codedError('service-file', `无法解析家目录：${service.file}`);
+      }
+      target = join(home, target.slice(2));
+    }
+    if (!isSafeAbsolutePath(target)) {
+      throw codedError('service-file', `服务凭据文件路径无效：${service.file}`);
+    }
+    let parsed: unknown;
+    try {
+      if (!fs.existsSync(target)) {
+        throw codedError('service-unavailable', `服务凭据文件不存在：${service.file}`);
+      }
+      parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+    } catch (error) {
+      if (errorCode(error) !== 'internal-error') throw error;
+      throw codedError('service-file', `服务凭据文件不可读：${errorMessage(error)}`);
+    }
+    const record = readObject(parsed);
+    if (!record) throw codedError('service-file', '服务凭据文件格式无效');
+    const rawPort = record[service.portField];
+    if (typeof rawPort !== 'number' || !Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+      throw codedError('service-file', `服务端口字段无效：${service.portField}`);
+    }
+    const rawToken = record[service.tokenField];
+    if (typeof rawToken !== 'string' || !rawToken) {
+      throw codedError('service-file', `服务令牌字段无效：${service.tokenField}`);
+    }
+    let pid: number | null = null;
+    let pidAlive: boolean | null = null;
+    if (service.pidField) {
+      const rawPid = record[service.pidField];
+      if (typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0) {
+        pid = rawPid;
+        try {
+          process.kill(pid, 0);
+          pidAlive = true;
+        } catch (error) {
+          const rec = readObject(error);
+          pidAlive = rec !== null && rec.code === 'EPERM';
+        }
+      }
+    }
+    return { service, port: rawPort, token: rawToken, pid, pidAlive };
+  }
+
+  function capabilityServiceInfo(cap: CapabilityRecord, rawId: unknown): AnyRecord {
+    const service = declaredService(cap, rawId);
+    try {
+      const resolved = resolveCapabilityService(cap, service.id);
+      return {
+        available: resolved.pidAlive !== false,
+        host: service.host,
+        port: resolved.port,
+        pid: resolved.pid,
+        pidAlive: resolved.pidAlive,
+      };
+    } catch (error) {
+      return { available: false, host: service.host, error: errorMessage(error) };
+    }
+  }
+
+  async function capabilityServiceRequest(
+    cap: CapabilityRecord,
+    rawId: unknown,
+    rawOptions: unknown,
+  ): Promise<AnyRecord> {
+    const resolved = resolveCapabilityService(cap, rawId);
+    if (resolved.pidAlive === false) {
+      throw codedError('service-unavailable', '本地服务进程未运行');
+    }
+    const options = readObject(rawOptions) ?? {};
+    const rawPath = typeof options.path === 'string' ? options.path.trim() : '';
+    if (!rawPath || !rawPath.startsWith('/') || rawPath.includes('\\') || containsControlCharacter(rawPath)) {
+      throw codedError('invalid-params', '服务请求路径必须以 / 开头');
+    }
+    let resolvedPath = '';
+    try {
+      const parsed = new URL(rawPath, 'http://127.0.0.1');
+      if (parsed.host !== '127.0.0.1') throw new Error('host escape');
+      resolvedPath = `${parsed.pathname}${parsed.search}`;
+    } catch {
+      throw codedError('invalid-params', '服务请求路径无效');
+    }
+    const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET';
+    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      throw codedError('invalid-params', `不支持的请求方法：${method}`);
+    }
+    const headers: Record<string, string> = {};
+    const rawHeaders = readObject(options.headers);
+    if (rawHeaders) {
+      let count = 0;
+      for (const [name, value] of Object.entries(rawHeaders)) {
+        if (count >= SERVICE_MAX_HEADERS) break;
+        if (typeof value !== 'string') continue;
+        if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) continue;
+        if (SERVICE_FORBIDDEN_HEADERS.has(name.toLowerCase())) continue;
+        headers[name] = value.slice(0, 4096);
+        count += 1;
+      }
+    }
+    const bodyRaw = options.body;
+    const body = typeof bodyRaw === 'string' ? bodyRaw : '';
+    if (body && Buffer.byteLength(body, 'utf8') > SERVICE_REQUEST_MAX_BODY_BYTES) {
+      throw codedError('too-large', '服务请求体超过 1 MiB');
+    }
+    if (body && method !== 'GET') {
+      headers['content-length'] = String(Buffer.byteLength(body, 'utf8'));
+    }
+    headers.authorization = `Bearer ${resolved.token}`;
+    const http = host.require('node:http') as {
+      request(
+        options: Record<string, unknown>,
+        callback: (response: HttpClientResponseLike) => void,
+      ): HttpClientRequestLike;
+    };
+    const timeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+        ? Math.min(Math.max(Math.round(options.timeoutMs), 100), 30000)
+        : SERVICE_REQUEST_TIMEOUT_MS;
+    return new Promise<AnyRecord>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (error: unknown, value?: AnyRecord): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (error) {
+          rejectPromise(error instanceof Error ? error : codedError('request-failed', errorMessage(error)));
+        } else {
+          resolvePromise(value ?? {});
+        }
+      };
+      let request: HttpClientRequestLike;
+      try {
+        request = http.request(
+          {
+            hostname: resolved.service.host,
+            port: resolved.port,
+            path: resolvedPath,
+            method,
+            headers,
+          },
+          (response) => {
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            response.on?.('data', (chunk: unknown) => {
+              if (settled) return;
+              const buffer = Buffer.isBuffer(chunk)
+                ? chunk
+                : chunk instanceof Uint8Array
+                  ? Buffer.from(chunk)
+                  : Buffer.from(String(chunk));
+              total += buffer.byteLength;
+              if (total > SERVICE_RESPONSE_MAX_BYTES) {
+                response.destroy?.();
+                finish(codedError('too-large', '服务响应超过 4 MiB'));
+                return;
+              }
+              chunks.push(buffer);
+            });
+            response.on?.('end', () => {
+              const status = typeof response.statusCode === 'number' ? response.statusCode : 0;
+              const contentType = (() => {
+                const value = response.headers?.['content-type'];
+                if (typeof value === 'string') return value;
+                if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+                return '';
+              })();
+              const bytes = Buffer.concat(chunks);
+              const value: AnyRecord = {
+                status,
+                ok: status >= 200 && status < 300,
+                contentType,
+              };
+              if (/^(text\/|application\/(json|xml|javascript))/i.test(contentType)) {
+                value.text = bytes.toString('utf8');
+              } else {
+                value.base64 = bytes.toString('base64');
+              }
+              finish(null, value);
+            });
+            response.on?.('error', (error: unknown) => {
+              finish(codedError('request-failed', errorMessage(error)));
+            });
+          },
+        );
+      } catch (error) {
+        finish(codedError('request-failed', errorMessage(error)));
+        return;
+      }
+      request.on?.('error', (error: unknown) => {
+        finish(codedError('request-failed', errorMessage(error)));
+      });
+      timer = setTimeout(() => {
+        try {
+          request.destroy?.();
+        } catch {
+          // Best effort.
+        }
+        finish(codedError('timeout', '服务请求超时'));
+      }, timeoutMs);
+      try {
+        request.end?.(body && method !== 'GET' ? body : undefined);
+      } catch (error) {
+        finish(codedError('request-failed', errorMessage(error)));
+      }
+    });
+  }
+
+  async function handleCapabilityDownloadHandoff(
+    capability: CapabilityRecord,
+    payload: AnyRecord,
+    event: unknown,
+  ): Promise<EnvBrowserCapabilityResponse> {
+    try {
+      const url = typeof payload.url === 'string' ? payload.url.trim() : '';
+      if (!isHandoffEligibleDownloadUrl(url)) {
+        return capabilityFailure('invalid-params', 'downloads.handoff 只支持 http/https URL');
+      }
+      const entry = downloadHandlers.get(capability.id);
+      if (!entry || entry.version !== capability.version) {
+        return capabilityFailure('not-ready', '该能力尚未注册下载接管处理器');
+      }
+      let pageUrl = '';
+      try {
+        pageUrl = resolveCapabilityGuestBySender(event).pageUrl;
+      } catch {
+        pageUrl = '';
+      }
+      const filenameRaw = typeof payload.filename === 'string' ? payload.filename : '';
+      const filename = sanitizeDownloadFilename(filenameRaw || filenameFromDownloadUrl(url));
+      const request = await buildDownloadHandoffRequest({
+        source:
+          typeof payload.source === 'string' && payload.source ? payload.source.slice(0, 32) : 'context-menu',
+        url,
+        filename,
+        mime: typeof payload.mime === 'string' ? payload.mime.slice(0, 200) : '',
+        totalBytes:
+          typeof payload.totalBytes === 'number' && Number.isFinite(payload.totalBytes)
+            ? Math.max(0, Math.floor(payload.totalBytes))
+            : 0,
+        pageUrl,
+      });
+      const decision = await invokeDownloadHandler(capability, request);
+      if (decision.accepted) {
+        const record = recordHandoffSuccess(request, decision);
+        return {
+          ok: true,
+          value: {
+            accepted: true,
+            message: decision.message,
+            handoffId: decision.handoffId,
+            downloadId: record.id,
+          },
+        };
+      }
+      const record = recordHandoffFailure(request, decision);
+      return {
+        ok: true,
+        value: {
+          accepted: false,
+          message: decision.message || '下载未被接管',
+          downloadId: record.id,
+        },
+      };
+    } catch (error) {
+      return capabilityFailure(errorCode(error), errorMessage(error));
+    }
+  }
+
   const nodeCrypto = crypto as unknown as Parameters<typeof createNodeVaultCrypto>[0];
   const vaultFs: VaultFs = {
     existsSync: (filePath: string) => fs.existsSync(filePath),
@@ -3750,8 +4909,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const result = manager.setCapabilityEnabled('browser', id, enabledFlag === true);
     if (!result.ok) throw new Error(result.message);
     invalidateBrowserCapabilities();
-    if (enabledFlag === true) injectAllGuests();
-    startBackgroundFor(result.capability);
+    if (enabledFlag === true) {
+      injectAllGuests();
+      startBackgroundFor(result.capability);
+    } else {
+      stopBackgroundFor(result.capability.id);
+    }
     return { ok: true };
   }
 
@@ -5778,6 +6941,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           return handleCapabilityPageCapture(event, payload);
         case 'downloads.save':
           return handleCapabilityDownloadsSave(payload);
+        case 'downloads.handoff':
+          return handleCapabilityDownloadHandoff(capability, payload, event);
         case 'openExternal':
           return openCapabilityExternalUrl(capability, payload.url);
         default:
@@ -5916,6 +7081,48 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       return true;
     });
 
+    const settings = Object.freeze({
+      get: (key: unknown): Promise<JsonValue | null> => {
+        const name = typeof key === 'string' ? key : '';
+        const setting = declaredSetting(cap, name);
+        if (!setting) {
+          return Promise.reject(codedError('invalid-params', `能力未声明该设置：${name}`));
+        }
+        try {
+          const values = readCapabilityStorage(cap.id);
+          const value = Object.hasOwn(values, setting.key) ? values[setting.key] : (setting.default ?? null);
+          return Promise.resolve((value ?? null) as JsonValue | null);
+        } catch (error) {
+          return Promise.reject(
+            error instanceof Error ? error : codedError('internal-error', errorMessage(error)),
+          );
+        }
+      },
+    });
+
+    const downloads = Object.freeze({
+      onRequest: (handler: unknown): boolean => {
+        if (!capabilityHasPermission(cap, 'downloads-handoff')) {
+          throw codedError('not-permitted', 'capability lacks permission: downloads-handoff');
+        }
+        if (typeof handler !== 'function') {
+          throw codedError('invalid-params', 'downloads.onRequest 需要一个函数');
+        }
+        downloadHandlers.set(cap.id, {
+          version: cap.version,
+          handler: handler as (request: unknown) => unknown,
+        });
+        logCapability(`downloads.onRequest registered capability=${cap.id} version=${cap.version}`);
+        return true;
+      },
+    });
+
+    const services = Object.freeze({
+      info: (id: unknown): AnyRecord => capabilityServiceInfo(cap, id),
+      request: (id: unknown, options: unknown): Promise<AnyRecord> =>
+        capabilityServiceRequest(cap, id, options),
+    });
+
     const log = (...args: unknown[]): void => {
       logCapability(
         `background capability=${cap.id} version=${cap.version} log: [background:${cap.id}] ${args.map(formatBackgroundValue).join(' ')}`,
@@ -5941,6 +7148,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       bookmarks,
       history,
       openExternal,
+      settings,
+      downloads,
+      services,
     });
   }
 
@@ -5989,6 +7199,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   function startBackgroundFor(cap: CapabilityRecord): void {
     stopBackgroundFor(cap.id);
+    downloadHandlers.delete(cap.id);
     if (!enabled || !cap.enabled) return;
     const relative = cap.manifest.background;
     if (typeof relative !== 'string' || relative.trim().length === 0) return;
@@ -6008,6 +7219,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function stopBackgroundFor(id: string): void {
+    downloadHandlers.delete(id);
     if (backgroundManager) backgroundManager.stop(id);
   }
 
@@ -6035,6 +7247,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function stopAllBackgrounds(): void {
+    downloadHandlers.clear();
     if (backgroundManager) backgroundManager.stopAll();
   }
 
@@ -6130,6 +7343,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   function openWindowInternal(url?: string | null): BrowserWindowLike | null {
     if (!enabled) return null;
+    installDownloadHook();
     const requestedUrl = typeof url === 'string' && isAllowedTabProtocol(url) ? url : null;
     if (hasLiveWindow()) {
       try {
@@ -7905,6 +9119,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return cookiesCall(method, args);
       case 'capabilities':
         return capabilitiesCall(method, args);
+      case 'downloads':
+        return downloadsCall(method, args);
       case 'ui':
         return uiCall(method, args);
       case 'app':
@@ -7985,6 +9201,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       tryAutoUnlockVault();
       if (enabled) {
         installStandaloneCookieSync();
+        installDownloadHook();
         maybeRegisterDefaultBrowser();
         const openOnStartup = value('env-browser.openOnStartup', true);
         if (pendingOpen || initialLaunch.request || (openOnStartup && !startupOpened)) {
@@ -8008,6 +9225,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       tryAutoUnlockVault();
       if (enabled) {
         installStandaloneCookieSync();
+        installDownloadHook();
         startAllBackgrounds();
       }
       if (resolveReady) {

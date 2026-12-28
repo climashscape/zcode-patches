@@ -38,6 +38,7 @@ import {
   type CapabilityResult,
   type CapabilityRunAt,
   type CapabilitySecret,
+  type CapabilityService,
   type CapabilitySetting,
   type CapabilitySettingOption,
   type CapabilitySettingType,
@@ -60,6 +61,7 @@ const TOP_LEVEL_FIELDS = new Set([
   'permissions',
   'hosts',
   'protocols',
+  'services',
   'settings',
   'secrets',
   'toolbar',
@@ -82,6 +84,10 @@ const SETTING_OPTION_FIELDS = new Set(['value', 'label']);
 const SECRET_FIELDS = new Set(['key', 'label', 'description']);
 const TOOLBAR_FIELDS = new Set(['id', 'label', 'action', 'icon', 'defaultVisible', 'documentUrlPatterns']);
 const CONTEXT_MENU_FIELDS = new Set(['id', 'label', 'contexts', 'action', 'documentUrlPatterns']);
+const SERVICE_FIELDS = new Set(['id', 'file', 'host', 'portField', 'tokenField', 'pidField', 'auth']);
+const SERVICE_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1']);
+const SERVICE_FIELD_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const SERVICE_FILE_MAX = 1024;
 const UI_ARRAY_FIELDS = new Set(['toolbarButtons', 'sidePanels', 'menus', 'newTabWidgets']);
 const UI_FIELDS = new Set([...UI_ARRAY_FIELDS, 'settings']);
 const RUN_AT_VALUES: ReadonlySet<string> = new Set<CapabilityRunAt>([
@@ -608,6 +614,70 @@ function validateContextMenu(
   return completeEntry(menu, issueCount, issues);
 }
 
+function validateServiceFile(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (
+    !value ||
+    value.length > SERVICE_FILE_MAX ||
+    value.includes('\u0000') ||
+    value.includes('\r') ||
+    value.includes('\n')
+  ) {
+    return null;
+  }
+  if (!value.startsWith('/') && !value.startsWith('~/')) return null;
+  if (value.split('/').includes('..')) return null;
+  return value;
+}
+
+function validateService(
+  raw: unknown,
+  path: string,
+  seenIds: Set<string>,
+  issues: string[],
+): CapabilityService | undefined {
+  if (!isPlainObject(raw)) {
+    issues.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const issueCount = issues.length;
+  reportUnknownFields(raw, SERVICE_FIELDS, path, issues);
+  const service: Partial<CapabilityService> = {};
+  applyEntryId(raw.id, service, 'service', seenIds, path, issues);
+  const file = validateServiceFile(raw.file);
+  if (file === null) {
+    issues.push(`${path}.file: must be an absolute path or "~/..." without ".." segments`);
+  } else {
+    service.file = file;
+  }
+  if (typeof raw.host !== 'string' || !SERVICE_HOSTS.has(raw.host)) {
+    issues.push(`${path}.host: must be 127.0.0.1, localhost or ::1`);
+  } else {
+    service.host = raw.host;
+  }
+  for (const field of ['portField', 'tokenField'] as const) {
+    const value = raw[field];
+    if (typeof value !== 'string' || !SERVICE_FIELD_PATTERN.test(value)) {
+      issues.push(`${path}.${field}: must be a JSON key name`);
+    } else {
+      service[field] = value;
+    }
+  }
+  if (raw.pidField !== undefined) {
+    if (typeof raw.pidField !== 'string' || !SERVICE_FIELD_PATTERN.test(raw.pidField)) {
+      issues.push(`${path}.pidField: must be a JSON key name`);
+    } else {
+      service.pidField = raw.pidField;
+    }
+  }
+  if (raw.auth !== undefined) {
+    if (raw.auth !== 'bearer') issues.push(`${path}.auth: must be "bearer"`);
+    else service.auth = raw.auth;
+  }
+  return completeEntry(service, issueCount, issues);
+}
+
 export function validateCapabilityManifest(raw: unknown): ManifestValidationResult {
   if (!isPlainObject(raw)) return { ok: false, issues: ['manifest: must be a JSON object'] };
   const issues: string[] = [];
@@ -815,6 +885,14 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
     issues.push('permissions: "open-external" requires "protocols"');
   }
 
+  let services: CapabilityService[] | undefined;
+  if (raw.services !== undefined) {
+    const seenServiceIds = new Set<string>();
+    services = validateEntryList(raw.services, 'services', issues, (item, path) =>
+      validateService(item, path, seenServiceIds, issues),
+    );
+  }
+
   let settings: CapabilitySetting[] | undefined;
   let secrets: CapabilitySecret[] | undefined;
   const seenKeys = new Set<string>();
@@ -857,6 +935,7 @@ export function validateCapabilityManifest(raw: unknown): ManifestValidationResu
   if (permissions !== undefined) manifest.permissions = permissions;
   if (hosts !== undefined) manifest.hosts = hosts;
   if (protocols !== undefined) manifest.protocols = protocols;
+  if (services !== undefined) manifest.services = services;
   if (settings !== undefined) manifest.settings = settings;
   if (secrets !== undefined) manifest.secrets = secrets;
   if (toolbar !== undefined) manifest.toolbar = toolbar;

@@ -40,6 +40,8 @@ export const ENV_BROWSER_IPC = {
   pageTranslate: 'zp:env-browser:page-translate',
   /** Main → window: translation state for a tab. */
   translateState: 'zp:env-browser:translate-state',
+  /** Main → window: the download list changed (progress, finish, handoff, history). */
+  downloadsChanged: 'zp:env-browser:downloads-changed',
 } as const;
 
 /** Arg passed to the ZCode executable to open a workspace/session from the browser. */
@@ -241,6 +243,20 @@ export interface EnvBrowserBridge {
     setSecret(id: string, key: string, value: string): Promise<unknown>;
     clearSecret(id: string, key: string): Promise<unknown>;
     aiChannels(): Promise<unknown>;
+  };
+  downloads: {
+    list(query?: string, limit?: number, offset?: number): Promise<unknown>;
+    clearHistory(): Promise<unknown>;
+    pause(id: string): Promise<unknown>;
+    resume(id: string): Promise<unknown>;
+    cancel(id: string): Promise<unknown>;
+    retry(id: string): Promise<unknown>;
+    open(id: string): Promise<unknown>;
+    reveal(id: string): Promise<unknown>;
+    getSettings(): Promise<unknown>;
+    setSaveDir(saveDir: string): Promise<unknown>;
+    chooseSaveDir(): Promise<unknown>;
+    onChanged(listener: (payload: unknown) => void): () => void;
   };
   ui: {
     getTheme(): Promise<unknown>;
