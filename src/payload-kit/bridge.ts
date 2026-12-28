@@ -1,3 +1,4 @@
+import type { ModelCatalog } from './model-catalog.js';
 import type { RuntimeState, UnitCatalogEntry } from './settings.js';
 import type { SettingsPatch } from './store.js';
 
@@ -16,6 +17,7 @@ export const CHANNELS = {
   updateSettings: 'zp:update-settings',
   setSecret: 'zp:set-secret',
   clearSecret: 'zp:clear-secret',
+  modelCatalog: 'zp:model-catalog',
 } as const;
 
 /** Answered synchronously so the renderer has its switches before React renders. */
@@ -43,6 +45,7 @@ export interface PatchBridge {
   updateSettings(patch: SettingsPatch): Promise<SettingsView>;
   setSecret(key: string, value: string): Promise<SettingsView>;
   clearSecret(key: string): Promise<SettingsView>;
+  getModelCatalog(): Promise<ModelCatalog>;
   onStateChanged(listener: (state: RuntimeState) => void): () => void;
 }
 
@@ -76,6 +79,7 @@ export function createBridge(transport: BridgeTransport): PatchBridge {
     updateSettings: (patch) => transport.invoke(CHANNELS.updateSettings, patch) as Promise<SettingsView>,
     setSecret: (key, value) => transport.invoke(CHANNELS.setSecret, { key, value }) as Promise<SettingsView>,
     clearSecret: (key) => transport.invoke(CHANNELS.clearSecret, { key }) as Promise<SettingsView>,
+    getModelCatalog: () => transport.invoke(CHANNELS.modelCatalog) as Promise<ModelCatalog>,
     onStateChanged(listener) {
       const handler = (payload: unknown) => {
         if (isState(payload)) listener(payload);

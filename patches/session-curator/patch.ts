@@ -22,8 +22,8 @@ export const sessionCurator: PatchUnit = {
   id: 'session-curator',
   title: { zh: '会话命名与分组', en: 'Session titles and groups' },
   description: {
-    zh: '在应用内监听会话数据库，为闲置会话生成中文标题并归入已有分组：优先用设置里绑定的模型，未绑定时取该会话任务记录的模型与思考档位（provider/model + thoughtLevel），都没有时不调用模型，也不退回工作区默认模型。',
-    en: 'Watches the session databases in-process, titles idle sessions and assigns existing groups: prefers the model bound in settings, otherwise uses the model and thought level stored on the pending session task (provider/model + thoughtLevel), and calls nothing rather than the workspace default when neither exists.',
+    zh: '在应用内监听会话数据库，为闲置会话生成中文标题并归入已有分组：只调用设置页里由用户明确填写的模型供应商、模型与可选推理档位；未填写时不调用模型，也不使用任务记录或工作区默认模型。',
+    en: 'Watches the session databases in-process, titles idle sessions and assigns existing groups: only calls the provider, model and optional reasoning level the user explicitly sets in the patch settings; when unset no model is called and task or workspace defaults are ignored.',
   },
   targets: [HOST],
   defaultEnabled: false,

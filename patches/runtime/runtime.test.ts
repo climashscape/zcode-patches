@@ -7,6 +7,7 @@ import {
   type SettingsView,
   type StateSnapshot,
 } from '../../src/payload-kit/bridge.js';
+import type { ModelCatalog } from '../../src/payload-kit/model-catalog.js';
 import { toolPaths, type StoreFs } from '../../src/payload-kit/store.js';
 import { TOOL_VERSION } from '../../src/version.js';
 import {
@@ -164,6 +165,58 @@ describe('runtime main payload', () => {
     expect(snapshot.catalog.map((unit) => unit.id)).toEqual(['runtime', 'idea']);
   });
 
+  it('reads the provider config into a model catalog', async () => {
+    const { call, fs } = mainHarness(false);
+    fs.files.set('/home/tester/.zcode/v2/provider_config.json', {
+      mode: 0o600,
+      text: JSON.stringify({
+        config: {
+          providerOrder: ['p1', 'p2', 'disabled'],
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'p1',
+                providerName: 'Provider One',
+                enabled: true,
+                config: { modelOrder: ['m1', 'm2'], personalModelIds: [] },
+              },
+              {
+                providerId: 'p2',
+                enabled: true,
+                config: { modelOrder: [], personalModelIds: ['m3'] },
+              },
+              { providerId: 'disabled', enabled: false, config: { modelOrder: ['mx'] } },
+            ],
+          },
+          modelConfigRules: {
+            providerModelRules: [
+              {
+                providerId: 'p1',
+                modelId: 'm1',
+                config: {
+                  enabled: true,
+                  optionSpecs: { reasoningLevel: { values: ['low', 'high'] } },
+                },
+              },
+            ],
+            manualProviderModelRules: [{ providerId: 'p2', modelId: 'm3', config: { enabled: true } }],
+          },
+        },
+      }),
+    });
+    const catalog = (await call(CHANNELS.modelCatalog)) as ModelCatalog;
+    expect(catalog).toEqual({
+      providers: [
+        {
+          providerId: 'p1',
+          providerName: 'Provider One',
+          models: [{ modelId: 'm1', reasoningLevels: ['low', 'high'] }],
+        },
+        { providerId: 'p2', models: [{ modelId: 'm3', reasoningLevels: [] }] },
+      ],
+    });
+  });
+
   it('refuses zp:* requests from non-app windows', async () => {
     const { callFrom } = mainHarness(false);
     expect(await callFrom(CHANNELS.state, 'zcode-html://abc/index.html')).toBeUndefined();
@@ -175,6 +228,7 @@ describe('runtime main payload', () => {
       await expect(callFrom(CHANNELS.setSecret, url, { key: 'sample.token', value: 'x' })).rejects.toThrow(
         /non-app window/,
       );
+      await expect(callFrom(CHANNELS.modelCatalog, url)).rejects.toThrow(/non-app window/);
     }
   });
 
@@ -266,6 +320,8 @@ describe('runtime preload and renderer payloads', () => {
     expect(bridge.stateSync()).toMatchObject({ version: 'v' });
     await bridge.setSecret('sample.token', 's3cret');
     expect(calls.at(-1)).toEqual(['invoke', CHANNELS.setSecret, { key: 'sample.token', value: 's3cret' }]);
+    await bridge.getModelCatalog();
+    expect(calls.at(-1)).toEqual(['invoke', CHANNELS.modelCatalog]);
     const seen: RuntimeState[] = [];
     const stop = bridge.onStateChanged((state) => void seen.push(state));
     listeners.get(CHANNELS.stateChanged)!({}, { flags: { idea: true }, values: {} });

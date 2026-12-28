@@ -133,7 +133,10 @@ function mount(
     button.className = open ? style.on : style.off;
     if (open) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
-    if (open) panel.root.scrollTop = 0;
+    if (open) {
+      panel.refreshModelCatalog();
+      panel.root.scrollTop = 0;
+    }
   };
 
   const onNavClick = (event: Event): void => {

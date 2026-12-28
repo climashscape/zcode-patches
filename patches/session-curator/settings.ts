@@ -1,39 +1,42 @@
 import type { SettingDef } from '../../src/engine/unit.js';
 
-/** User-facing knobs. The curator calls the explicitly bound model; it never falls back to the workspace default. */
+/** User-facing knobs. The curator only calls the model explicitly bound in these settings. */
 export const SESSION_CURATOR_SETTINGS: SettingDef[] = [
   {
     key: 'session-curator.providerId',
-    kind: 'text',
-    label: { zh: '整理器模型供应商 ID', en: 'Curator model provider ID' },
+    kind: 'select',
+    optionsFrom: 'model-provider',
+    label: { zh: '整理器模型供应商', en: 'Curator model provider' },
     description: {
-      zh: '给会话起标题与归组时调用的模型供应商（例如 opencode-go-chat）。留空时自动取待整理会话任务记录的模型（provider/model 与 thoughtLevel）；填了就以这里为准。',
-      en: 'Provider for titling and grouping sessions (for example opencode-go-chat). When empty the model stored on the pending session task (provider/model and thoughtLevel) is used; fill it to override.',
+      zh: '必填。从已启用的模型供应商下拉列表选择给会话起标题与归组的供应商；未选择时不调用模型。',
+      en: 'Required. Choose an enabled model provider for titling and grouping sessions from the list; no model is called while empty.',
     },
     default: '',
-    placeholder: 'opencode-go-chat',
   },
   {
     key: 'session-curator.modelId',
-    kind: 'text',
-    label: { zh: '整理器模型 ID', en: 'Curator model ID' },
+    kind: 'select',
+    optionsFrom: 'model',
+    dependsOn: ['session-curator.providerId'],
+    label: { zh: '整理器模型', en: 'Curator model' },
     description: {
-      zh: '起标题与归组时使用的模型 ID（例如 deepseek-v4.1-flash），必须能与上面的供应商配对。与供应商 ID 一起留空时自动取任务记录的模型。',
-      en: 'Model ID used for titling and grouping (for example deepseek-v4.1-flash); it must exist on the provider above. With the provider ID also empty, the model stored on the task is used.',
+      zh: '必填。从所选供应商已启用的模型下拉列表选择起标题与归组使用的模型；切换供应商会清空这里的模型选择。',
+      en: 'Required. Choose an enabled model of the selected provider for titling and grouping; changing providers clears this choice.',
     },
     default: '',
-    placeholder: 'deepseek-v4.1-flash',
   },
   {
     key: 'session-curator.reasoningLevel',
-    kind: 'text',
+    kind: 'select',
+    optionsFrom: 'reasoning-level',
+    dependsOn: ['session-curator.providerId', 'session-curator.modelId'],
+    emptyLabel: { zh: '默认（不传档位）', en: 'Default (no reasoning level)' },
     label: { zh: '整理器推理档位', en: 'Curator reasoning level' },
     description: {
-      zh: '传给所选模型的 reasoningLevel（例如 opencode-go-chat 的 deepseek-v4.1-flash 支持 low、high、max）。留空时若任务记录的 thoughtLevel 与所选模型一致则自动采用；模型不定义该选项时保持为空。',
-      en: 'Reasoning level passed to the bound model (for example opencode-go-chat deepseek-v4.1-flash accepts low, high, max). When empty, the thoughtLevel stored on the task is used if it belongs to the same model; models without this option need no value.',
+      zh: '可选。从所选模型支持的推理档位下拉列表选择；选默认项时请求不传 reasoningLevel。',
+      en: 'Optional. Choose from the reasoning levels supported by the selected model; choosing the default option sends no reasoningLevel.',
     },
     default: '',
-    placeholder: 'low',
   },
   {
     key: 'session-curator.idleSeconds',

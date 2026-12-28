@@ -338,7 +338,15 @@ describe('session-curator payload', () => {
     cliDb.close();
   });
 
-  it('skips without calling any model when no curator model is bound', async () => {
+  it('skips without calling any model when no curator model is bound in settings', async () => {
+    const appDb = new DatabaseSync(temp.app);
+    appDb
+      .prepare('UPDATE tasks SET meta_json = ? WHERE task_id = ?')
+      .run(
+        JSON.stringify({ model: 'opencode-go-chat/deepseek-v4.1-flash', thoughtLevel: 'max' }),
+        'sess_new_curator',
+      );
+    appDb.close();
     setRuntime(true, {
       'session-curator.idleSeconds': 0,
       'session-curator.batchSize': 8,
@@ -358,41 +366,7 @@ describe('session-curator payload', () => {
     expect(generateText).not.toHaveBeenCalled();
   });
 
-  it('derives the curator model and reasoning level from the pending task when no model is bound', async () => {
-    const appDb = new DatabaseSync(temp.app);
-    appDb
-      .prepare('UPDATE tasks SET meta_json = ? WHERE task_id = ?')
-      .run(
-        JSON.stringify({ model: 'opencode-go-chat/deepseek-v4.1-flash', thoughtLevel: 'max' }),
-        'sess_new_curator',
-      );
-    appDb.close();
-    setRuntime(true, {
-      'session-curator.idleSeconds': 0,
-      'session-curator.batchSize': 8,
-      'session-curator.pollSeconds': 3600,
-      'session-curator.debounceMs': 100,
-      'session-curator.dryRun': false,
-      'session-curator.log': false,
-      'session-curator.dataDir': '',
-      'session-curator.providerId': '',
-      'session-curator.modelId': '',
-      'session-curator.reasoningLevel': '',
-    });
-    await curatorPayload();
-    const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
-    const summary: CuratorSummary = await api.runOnce();
-    expect(summary).toMatchObject({ candidates: 1, chosen: 1 });
-    expect(generateText.mock.calls[0]?.[0]).toMatchObject({
-      selection: {
-        providerId: 'opencode-go-chat',
-        modelId: 'deepseek-v4.1-flash',
-        options: { reasoningLevel: 'max' },
-      },
-    });
-  });
-
-  it('fills the reasoning level from the task thought level for a bound model', async () => {
+  it('uses only the reasoning level from settings and ignores the task thought level', async () => {
     const appDb = new DatabaseSync(temp.app);
     appDb
       .prepare('UPDATE tasks SET meta_json = ? WHERE task_id = ?')
@@ -416,12 +390,10 @@ describe('session-curator payload', () => {
     await curatorPayload();
     const api = globalThis.__zcodePatchesSessionCurator as SessionCuratorApi;
     await api.runOnce();
-    expect(generateText.mock.calls[0]?.[0]).toMatchObject({
-      selection: {
-        providerId: 'opencode-go-chat',
-        modelId: 'deepseek-v4.1-flash',
-        options: { reasoningLevel: 'max' },
-      },
+    const input = generateText.mock.calls[0]?.[0] as { selection?: Record<string, unknown> } | undefined;
+    expect(input?.selection).toEqual({
+      providerId: 'opencode-go-chat',
+      modelId: 'deepseek-v4.1-flash',
     });
   });
 

@@ -11,6 +11,8 @@ export interface Strings {
   secretUnset: string;
   secretPlaceholder: string;
   problemsTitle: string;
+  choose: string;
+  current: string;
 }
 
 const STRINGS: Record<'zh' | 'en', Strings> = {
@@ -26,6 +28,8 @@ const STRINGS: Record<'zh' | 'en', Strings> = {
     secretUnset: '未设置',
     secretPlaceholder: '已设置，输入新值可替换',
     problemsTitle: '以下设置文件有问题，暂时按默认值运行：',
+    choose: '请选择…',
+    current: '（当前）',
   },
   en: {
     navGroup: 'Patches',
@@ -39,6 +43,8 @@ const STRINGS: Record<'zh' | 'en', Strings> = {
     secretUnset: 'Not set',
     secretPlaceholder: 'Set; type a new value to replace it',
     problemsTitle: 'These settings files have problems; defaults are in use for now:',
+    choose: 'Choose…',
+    current: ' (current)',
   },
 };
 

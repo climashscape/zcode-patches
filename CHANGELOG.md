@@ -6,6 +6,10 @@
 
 - New experimental `event-tasks` unit: adds an Event tasks tab beside Scheduled tasks in the Automations page. Event sources are not preset: each task carries its own source module (inline ESM script or local module path) that decides what counts as an event; each fired event opens a new conversation with the configured prompt, workspace, model and permission mode, remembers seen events, supports debounce, busy merge/queue/drop and an hourly cap, records run history and counts, and exposes `event_tasks` MCP tools plus a source-module guide so tasks can be created or edited from chat.
 
+### Changed
+
+- `session-curator` now uses only the provider, model and optional reasoning level explicitly selected in the patch settings; the task-metadata and thought-level fallbacks were removed, and the settings page fills those three fields as dependent dropdowns from the configured model catalog (only enabled providers and enabled models appear; changing a provider or model clears the dependent choices). An unset model skips the batch without calling any model.
+
 ### Fixed
 
 - `env-browser` swaps a site's server-rendered light/dark theme stylesheet link on the first page load (for example Bilibili's `bili-theme/light.css` to `dark.css`), so pages follow the browser theme immediately instead of staying light until a manual refresh.

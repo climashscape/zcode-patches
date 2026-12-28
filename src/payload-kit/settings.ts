@@ -5,6 +5,8 @@ export interface LocalizedText {
 
 export type SettingKind = 'toggle' | 'text' | 'secret' | 'number' | 'select' | 'textarea' | 'path';
 
+export type SettingOptionsFrom = 'model-provider' | 'model' | 'reasoning-level';
+
 export interface SettingOption {
   value: string;
   label: LocalizedText;
@@ -19,6 +21,12 @@ export interface SettingDef {
   placeholder?: string;
   default?: string | number | boolean;
   options?: SettingOption[];
+  /** When set, a select is filled from the model catalog instead of static `options`. */
+  optionsFrom?: SettingOptionsFrom;
+  /** Setting keys whose values determine this setting's dynamic options and reset dependents. */
+  dependsOn?: string[];
+  /** Label of the empty choice on a dynamic select. */
+  emptyLabel?: LocalizedText;
   min?: number;
   max?: number;
 }
@@ -231,6 +239,9 @@ export function coerceValue(setting: SettingDef, raw: unknown): string | number 
     }
     case 'select': {
       const value = typeof raw === 'string' ? raw : undefined;
+      if (setting.optionsFrom) {
+        return value !== undefined ? value : typeof setting.default === 'string' ? setting.default : '';
+      }
       return setting.options?.some((option) => option.value === value)
         ? value
         : typeof setting.default === 'string'

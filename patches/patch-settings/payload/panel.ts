@@ -1,5 +1,6 @@
 import type { PatchBridge, SettingsView } from '../../../src/payload-kit/bridge.js';
 import { currentLocale } from '../../../src/payload-kit/i18n.js';
+import type { ModelCatalog } from '../../../src/payload-kit/model-catalog.js';
 import type {
   JsonValue,
   LocalizedText,
@@ -25,6 +26,8 @@ export interface Panel {
   root: HTMLElement;
   /** Move a newer view into the existing controls without rebuilding them. */
   update(view: SettingsView): void;
+  /** Re-read the model catalog for dynamic model selects. */
+  refreshModelCatalog(): void;
   dispose(): void;
 }
 
@@ -46,6 +49,8 @@ export function buildPanel(input: PanelInput): Panel {
   const { strings, bridge } = input;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const rows = new Map<string, UnitRow>();
+  let currentView = input.view;
+  let modelCatalog: ModelCatalog = { providers: [] };
 
   const later = (run: () => void, ms: number): void => {
     const timer = setTimeout(() => {
@@ -80,6 +85,7 @@ export function buildPanel(input: PanelInput): Panel {
   };
 
   function update(view: SettingsView): void {
+    currentView = view;
     for (const unit of view.catalog) {
       const row = rows.get(unit.id);
       if (!row) continue;
@@ -89,6 +95,16 @@ export function buildPanel(input: PanelInput): Panel {
       for (const set of row.setters) set(view);
     }
     renderProblems(view.problems);
+  }
+
+  function refreshModelCatalog(): void {
+    void bridge.getModelCatalog().then(
+      (next) => {
+        modelCatalog = next && Array.isArray(next.providers) ? next : { providers: [] };
+        update(currentView);
+      },
+      () => undefined,
+    );
   }
 
   /** A switch is a button whose `aria-checked` attribute is its only state; CSS draws the track and thumb. */
@@ -131,7 +147,12 @@ export function buildPanel(input: PanelInput): Panel {
   };
 
   /** Offers the declared default, but only while the value differs from it. */
-  const resetButton = (setting: SettingDef, row: UnitRow, feedback: HTMLElement): HTMLElement | null => {
+  const resetButton = (
+    setting: SettingDef,
+    row: UnitRow,
+    feedback: HTMLElement,
+    settings: readonly SettingDef[],
+  ): HTMLElement | null => {
     if (setting.default === undefined || setting.kind === 'secret' || setting.kind === 'toggle') return null;
     const button = h(
       'button',
@@ -140,7 +161,10 @@ export function buildPanel(input: PanelInput): Panel {
     );
     button.addEventListener(
       'click',
-      () => void commit(feedback, () => writeValue(setting.key, setting.default)),
+      () =>
+        void commit(feedback, () =>
+          bridge.updateSettings({ values: changeValues(setting, setting.default, settings) }),
+        ),
     );
     row.setters.push((view) => {
       button.hidden = valueOf(view, setting.key) === setting.default;
@@ -162,7 +186,58 @@ export function buildPanel(input: PanelInput): Panel {
     if (document.activeElement !== field) field.value = asText(valueOf(view, key));
   };
 
-  function buildField(setting: SettingDef, row: UnitRow): HTMLElement {
+  function changeValues(
+    setting: SettingDef,
+    value: unknown,
+    settings: readonly SettingDef[],
+  ): Record<string, unknown> {
+    const values: Record<string, unknown> = { [setting.key]: value };
+    if (!setting.optionsFrom) return values;
+    const dependent = new Set<string>();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const candidate of settings) {
+        if (candidate.key === setting.key || dependent.has(candidate.key)) continue;
+        if ((candidate.dependsOn ?? []).some((key) => key === setting.key || dependent.has(key))) {
+          dependent.add(candidate.key);
+          grew = true;
+        }
+      }
+    }
+    for (const key of dependent) {
+      const target = settings.find((candidate) => candidate.key === key);
+      values[key] = typeof target?.default === 'string' ? target.default : '';
+    }
+    return values;
+  }
+
+  function modelOptionsFor(setting: SettingDef, view: SettingsView): Array<{ value: string; label: string }> {
+    const source = setting.optionsFrom;
+    if (!source) return [];
+    if (source === 'model-provider') {
+      return modelCatalog.providers.map((provider) => ({
+        value: provider.providerId,
+        label:
+          provider.providerName && provider.providerName !== provider.providerId
+            ? `${provider.providerName} (${provider.providerId})`
+            : provider.providerId,
+      }));
+    }
+    const providerKey = setting.dependsOn?.[0] ?? '';
+    const providerId = asText(valueOf(view, providerKey));
+    const provider = modelCatalog.providers.find((item) => item.providerId === providerId);
+    if (!provider) return [];
+    if (source === 'model') {
+      return provider.models.map((model) => ({ value: model.modelId, label: model.modelId }));
+    }
+    const modelKey = setting.dependsOn?.[1] ?? '';
+    const modelId = asText(valueOf(view, modelKey));
+    const model = provider.models.find((item) => item.modelId === modelId);
+    return (model?.reasoningLevels ?? []).map((level) => ({ value: level, label: level }));
+  }
+
+  function buildField(setting: SettingDef, row: UnitRow, settings: readonly SettingDef[]): HTMLElement {
     const feedback = feedbackOf();
     const control = h('div', { class: 'zp-control' });
     const id = `zp-setting-${setting.key.replace(/[^a-z0-9-]/g, '-')}`;
@@ -180,19 +255,47 @@ export function buildPanel(input: PanelInput): Panel {
         break;
       }
       case 'select': {
+        const dynamic = Boolean(setting.optionsFrom);
         const select = h(
           'select',
           { class: 'zp-select', attrs },
-          ...(setting.options ?? []).map((option) =>
-            h('option', { attrs: { value: option.value } }, text(option.label)),
-          ),
+          ...(!dynamic
+            ? (setting.options ?? []).map((option) =>
+                h('option', { attrs: { value: option.value } }, text(option.label)),
+              )
+            : []),
         );
-        select.addEventListener(
-          'change',
-          () => void commit(feedback, () => writeValue(setting.key, select.value)),
-        );
+        let lastOptions = '';
+        const rebuild = (view: SettingsView): void => {
+          const selected = asText(valueOf(view, setting.key));
+          if (dynamic) {
+            const options = modelOptionsFor(setting, view);
+            const signature = JSON.stringify([selected, options]);
+            if (signature !== lastOptions) {
+              lastOptions = signature;
+              const entries = [
+                {
+                  value: '',
+                  label: setting.emptyLabel ? text(setting.emptyLabel) : strings.choose,
+                },
+                ...options,
+              ];
+              if (selected && !entries.some((item) => item.value === selected)) {
+                entries.push({ value: selected, label: `${selected}${strings.current}` });
+              }
+              select.replaceChildren(
+                ...entries.map((entry) => h('option', { attrs: { value: entry.value } }, entry.label)),
+              );
+            }
+          }
+          if (select.value !== selected) select.value = selected;
+        };
+        select.addEventListener('change', () => {
+          const values = changeValues(setting, select.value, settings);
+          void commit(feedback, () => bridge.updateSettings({ values }));
+        });
         control.append(h('div', { class: 'zp-select-wrap' }, select));
-        row.setters.push((view) => void (select.value = asText(valueOf(view, setting.key))));
+        row.setters.push(rebuild);
         break;
       }
       case 'number': {
@@ -270,7 +373,7 @@ export function buildPanel(input: PanelInput): Panel {
           'div',
           { class: 'zp-field-label' },
           h('label', { attrs: { for: id } }, text(setting.label)),
-          resetButton(setting, row, feedback),
+          resetButton(setting, row, feedback, settings),
         ),
         setting.description
           ? h('p', { class: 'zp-field-desc', attrs: { id: `${id}-desc` } }, text(setting.description))
@@ -288,7 +391,7 @@ export function buildPanel(input: PanelInput): Panel {
       setters: [],
     };
     rows.set(unit.id, row);
-    for (const setting of unit.settings) row.fields.append(buildField(setting, row));
+    for (const setting of unit.settings) row.fields.append(buildField(setting, row, unit.settings));
     const title = h('h3', { class: 'zp-unit-title' }, text(unit.title));
     if (unit.experimental) title.append(h('span', { class: 'zp-badge zp-tag' }, strings.experimental));
     return h(
@@ -330,9 +433,11 @@ export function buildPanel(input: PanelInput): Panel {
   );
 
   update(input.view);
+  refreshModelCatalog();
   return {
     root,
     update,
+    refreshModelCatalog,
     dispose() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();

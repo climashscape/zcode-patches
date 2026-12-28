@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PatchBridge, RuntimeState, SettingsView } from '../../src/payload-kit/bridge.js';
 import { installRuntime } from '../../src/payload-kit/flags.js';
+import type { ModelCatalog } from '../../src/payload-kit/model-catalog.js';
 import type { UnitCatalogEntry } from '../../src/payload-kit/settings.js';
 import { RENDERER_CSS, RENDERER_JS, buildFixture, clientFixture } from '../../test/helpers/client.js';
 import { runtime } from '../runtime/patch.js';
@@ -30,6 +31,30 @@ const CATALOG: UnitCatalogEntry[] = [
       { key: 'demo.count', kind: 'number', label: { zh: '数量', en: 'Count' }, default: 3, min: 1, max: 9 },
       { key: 'demo.name', kind: 'text', label: { zh: '名称', en: 'Name' }, default: 'x' },
       { key: 'demo.token', kind: 'secret', label: { zh: '令牌', en: 'Token' } },
+      {
+        key: 'demo.provider',
+        kind: 'select',
+        optionsFrom: 'model-provider',
+        label: { zh: '供应商', en: 'Provider' },
+        default: '',
+      },
+      {
+        key: 'demo.model',
+        kind: 'select',
+        optionsFrom: 'model',
+        dependsOn: ['demo.provider'],
+        label: { zh: '模型', en: 'Model' },
+        default: '',
+      },
+      {
+        key: 'demo.level',
+        kind: 'select',
+        optionsFrom: 'reasoning-level',
+        dependsOn: ['demo.provider', 'demo.model'],
+        emptyLabel: { zh: '无', en: 'None' },
+        label: { zh: '档位', en: 'Level' },
+        default: '',
+      },
     ],
   },
 ];
@@ -77,10 +102,11 @@ interface Harness {
   updateSettings: ReturnType<typeof vi.fn<PatchBridge['updateSettings']>>;
   setSecret: ReturnType<typeof vi.fn<PatchBridge['setSecret']>>;
   clearSecret: ReturnType<typeof vi.fn<PatchBridge['clearSecret']>>;
+  getModelCatalog: ReturnType<typeof vi.fn<PatchBridge['getModelCatalog']>>;
   change: (state: RuntimeState) => void;
 }
 
-function mount(lang = 'en'): Harness {
+function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Harness {
   document.body.innerHTML = PAGE;
   document.documentElement.lang = lang;
   let state = { ...DEFAULTS };
@@ -107,12 +133,14 @@ function mount(lang = 'en'): Harness {
   );
   const setSecret = vi.fn((key: string) => Promise.resolve(apply(viewOf({ ...state }, [key]))));
   const clearSecret = vi.fn(() => Promise.resolve(apply(viewOf({ ...state }, []))));
+  const getModelCatalog = vi.fn(() => Promise.resolve(modelCatalog));
   const bridge: PatchBridge = {
     stateSync: () => ({ ...viewOf(state, secrets), flags: state.flags, values: state.values }),
     getSettings: () => Promise.resolve(viewOf(state, secrets)),
     updateSettings,
     setSecret,
     clearSecret,
+    getModelCatalog,
     onStateChanged: (listener) => {
       listeners.push(listener);
       return () => void listeners.splice(listeners.indexOf(listener), 1);
@@ -123,7 +151,13 @@ function mount(lang = 'en'): Harness {
   // Same order as the real renderer: the runtime unit relays state changes before any section sees them.
   bridge.onStateChanged((next) => globalThis.__zcodePatches?.apply(next));
   stops.push(startSection(bridge, '4.2.0'));
-  return { updateSettings, setSecret, clearSecret, change: (next) => void apply(viewOf(next, secrets)) };
+  return {
+    updateSettings,
+    setSecret,
+    clearSecret,
+    getModelCatalog,
+    change: (next) => void apply(viewOf(next, secrets)),
+  };
 }
 
 /** Section followers started by a test; each one is stopped after it. */
@@ -136,6 +170,7 @@ const fakeBridge = (): PatchBridge => ({
   updateSettings: (patch) => Promise.reject(new Error(`unexpected write ${JSON.stringify(patch)}`)),
   setSecret: () => Promise.reject(new Error('unexpected write')),
   clearSecret: () => Promise.reject(new Error('unexpected write')),
+  getModelCatalog: () => Promise.resolve({ providers: [] }),
   onStateChanged: () => () => undefined,
 });
 
@@ -258,7 +293,15 @@ describe('patch-settings section', () => {
       Array.from(fields.querySelectorAll('[data-zp-setting]'), (item) =>
         item.getAttribute('data-zp-setting'),
       ),
-    ).toEqual(['demo.where', 'demo.count', 'demo.name', 'demo.token']);
+    ).toEqual([
+      'demo.where',
+      'demo.count',
+      'demo.name',
+      'demo.token',
+      'demo.provider',
+      'demo.model',
+      'demo.level',
+    ]);
     const control = unit.querySelector<HTMLButtonElement>('.zp-action [role="switch"]')!;
     expect(control.getAttribute('aria-checked')).toBe('true');
     click(control);
@@ -300,6 +343,52 @@ describe('patch-settings section', () => {
     await settle();
     expect(updateSettings).toHaveBeenLastCalledWith({ values: { 'demo.name': 'x' } });
     expect(reset.hidden).toBe(true);
+  });
+
+  it('fills dynamic model selects from the catalog and clears dependent choices', async () => {
+    const { updateSettings } = mount('en', {
+      providers: [
+        {
+          providerId: 'p1',
+          providerName: 'Provider One',
+          models: [
+            { modelId: 'm1', reasoningLevels: ['low', 'high'] },
+            { modelId: 'm2', reasoningLevels: [] },
+          ],
+        },
+        { providerId: 'p2', models: [{ modelId: 'm3', reasoningLevels: ['max'] }] },
+      ],
+    });
+    click(navButton());
+    await settle();
+    const provider = field('demo.provider').querySelector<HTMLSelectElement>('select')!;
+    expect(Array.from(provider.options, (item) => [item.value, item.textContent])).toEqual([
+      ['', 'Choose…'],
+      ['p1', 'Provider One (p1)'],
+      ['p2', 'p2'],
+    ]);
+
+    provider.value = 'p1';
+    provider.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      values: { 'demo.provider': 'p1', 'demo.model': '', 'demo.level': '' },
+    });
+
+    const model = field('demo.model').querySelector<HTMLSelectElement>('select')!;
+    expect(Array.from(model.options, (item) => item.value)).toEqual(['', 'm1', 'm2']);
+    model.value = 'm1';
+    model.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      values: { 'demo.model': 'm1', 'demo.level': '' },
+    });
+    const level = field('demo.level').querySelector<HTMLSelectElement>('select')!;
+    expect(Array.from(level.options, (item) => [item.value, item.textContent])).toEqual([
+      ['', 'None'],
+      ['low', 'low'],
+      ['high', 'high'],
+    ]);
   });
 
   it('treats a secret as write-only', async () => {

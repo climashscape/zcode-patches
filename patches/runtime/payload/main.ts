@@ -6,6 +6,7 @@ import {
 } from '../../../src/payload-kit/bridge.js';
 import { installRuntime } from '../../../src/payload-kit/flags.js';
 import { fileLog, type LogFs } from '../../../src/payload-kit/log.js';
+import { buildModelCatalog, type ModelCatalog } from '../../../src/payload-kit/model-catalog.js';
 import { resolveToolPaths, watchDirectory } from '../../../src/payload-kit/paths.js';
 import { computeState, type UnitCatalogEntry } from '../../../src/payload-kit/settings.js';
 import {
@@ -118,6 +119,17 @@ export default (host: MainHost, data: MainData): void => {
     return safeStorage ? SEALED_PREFIX + safeStorage.encryptString(value).toString('base64') : value;
   }
 
+  function modelCatalog(): ModelCatalog {
+    const dataDir = paths.patchesDir.replace(/[/\\]zcode-patches\/?$/, '');
+    const file = `${dataDir}/v2/provider_config.json`;
+    try {
+      if (!fs.existsSync(file)) return { providers: [] };
+      return buildModelCatalog(JSON.parse(fs.readFileSync(file)));
+    } catch {
+      return { providers: [] };
+    }
+  }
+
   function secretsSet(): string[] {
     return Object.keys(store.secrets.secrets).filter((key) => readSecret(key) !== undefined);
   }
@@ -171,6 +183,10 @@ export default (host: MainHost, data: MainData): void => {
   electron.ipcMain.handle(CHANNELS.getSettings, (event) => {
     requireAppEvent(event);
     return view();
+  });
+  electron.ipcMain.handle(CHANNELS.modelCatalog, (event) => {
+    requireAppEvent(event);
+    return modelCatalog();
   });
   function requireWritableStore(): void {
     if (store.blocked) {
