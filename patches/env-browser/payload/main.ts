@@ -1572,7 +1572,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const pendingCookieSyncDomains = new Set<string>();
   let downloadRecords: DownloadRecord[] = [];
   let downloadsLoaded = false;
-  let downloadHookInstalled = false;
+  const downloadHookPartitions = new Set<string>();
   const activeDownloadItems = new Map<string, DownloadItemLike>();
   const activeDownloadPaths = new Set<string>();
   const bypassHandoffUrls = new Map<string, number>();
@@ -1871,6 +1871,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         } while (profiles.some((profile) => profile.id === id));
         const profile: BrowserProfile = { id, name, color };
         saveProfiles([...profiles, profile]);
+        installDownloadHook();
         return { ok: true, profile: profileView(profile) };
       }
       case 'rename': {
@@ -4333,6 +4334,20 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return next.find((entry) => entry.id === id) ?? null;
   }
 
+  function profileIdForGuest(guest: WebContentsLike | null | undefined): string {
+    try {
+      const wcId = guest && typeof guest.id === 'number' ? guest.id : undefined;
+      if (wcId === undefined) return DEFAULT_BROWSER_PROFILE_ID;
+      const tabId = wcToTab.get(wcId);
+      const tab = tabId ? findTab(tabId) : undefined;
+      const profileId = tab?.profileId;
+      if (profileId && findProfile(profileId)) return profileId;
+    } catch {
+      // Unknown guests fall back to the shared profile.
+    }
+    return DEFAULT_BROWSER_PROFILE_ID;
+  }
+
   function pageUrlForGuest(guest: WebContentsLike | null | undefined): string {
     if (!guest) return '';
     try {
@@ -4350,9 +4365,13 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
-  async function collectDownloadHeaders(url: string, pageUrl: string): Promise<Record<string, string>> {
+  async function collectDownloadHeaders(
+    url: string,
+    pageUrl: string,
+    profileId: string = DEFAULT_BROWSER_PROFILE_ID,
+  ): Promise<Record<string, string>> {
     const headers: Record<string, string> = {};
-    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+    const sessionApi = electron?.session?.fromPartition?.(partitionForProfileId(profileId));
     try {
       const cookiesRaw = await sessionApi?.cookies?.get?.({ url });
       if (Array.isArray(cookiesRaw)) {
@@ -4389,8 +4408,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     mime: string;
     totalBytes: number;
     pageUrl: string;
+    profileId?: string;
   }): Promise<AnyRecord> {
-    const headers = await collectDownloadHeaders(input.url, input.pageUrl);
+    const headers = await collectDownloadHeaders(input.url, input.pageUrl, input.profileId);
     return {
       source: input.source,
       url: input.url,
@@ -4729,6 +4749,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         mime,
         totalBytes,
         pageUrl,
+        profileId: profileIdForGuest(webContents),
       });
       const decision = await attemptAutoHandoff(candidates, request);
       if (decision.accepted) {
@@ -4747,11 +4768,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     });
   }
 
-  function installDownloadHook(): void {
-    if (downloadHookInstalled) return;
-    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
+  function installDownloadHookForPartition(partition: string): void {
+    if (downloadHookPartitions.has(partition)) return;
+    const sessionApi = electron?.session?.fromPartition?.(partition);
     if (!sessionApi || typeof sessionApi.on !== 'function') return;
-    downloadHookInstalled = true;
+    downloadHookPartitions.add(partition);
     try {
       sessionApi.on('will-download', (event: unknown, item: unknown, webContents: unknown) => {
         try {
@@ -4761,8 +4782,15 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         }
       });
     } catch (error) {
-      downloadHookInstalled = false;
+      downloadHookPartitions.delete(partition);
       logBrowser(`install download hook failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function installDownloadHook(): void {
+    installDownloadHookForPartition(SHARED_COOKIE_PARTITION);
+    for (const profile of ensureProfilesLoaded()) {
+      installDownloadHookForPartition(partitionForProfileId(profile.id));
     }
   }
 
@@ -5184,8 +5212,11 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return capabilityFailure('not-ready', '该能力尚未注册下载接管处理器');
       }
       let pageUrl = '';
+      let profileId = DEFAULT_BROWSER_PROFILE_ID;
       try {
-        pageUrl = resolveCapabilityGuestBySender(event).pageUrl;
+        const sender = resolveCapabilityGuestBySender(event);
+        pageUrl = sender.pageUrl;
+        profileId = profileIdForGuest(sender.guest);
       } catch {
         pageUrl = '';
       }
@@ -5202,6 +5233,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
             ? Math.max(0, Math.floor(payload.totalBytes))
             : 0,
         pageUrl,
+        profileId,
       });
       const decision = await invokeDownloadHandler(capability, request);
       if (decision.accepted) {

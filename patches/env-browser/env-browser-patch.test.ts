@@ -341,6 +341,7 @@ interface FakeElectronHarness {
   setNativeTheme(dark: boolean): void;
   emitCookieChange(cookie: Record<string, unknown>, removed?: boolean): void;
   emitSession(event: string, ...args: unknown[]): void;
+  emitPartitionSession(partition: string, event: string, ...args: unknown[]): void;
   setClearStorageFailure(partition: string, error: Error | null): void;
 }
 
@@ -352,7 +353,20 @@ function createFakeElectron(): FakeElectronHarness {
   const openedExternal: string[] = [];
   const openedPaths: string[] = [];
   const revealedPaths: string[] = [];
-  const sessionListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const sessionListeners = new Map<string, Map<string, Array<(...args: unknown[]) => void>>>();
+  const listenersForPartition = (partition: string, event: string): Array<(...args: unknown[]) => void> => {
+    let byEvent = sessionListeners.get(partition);
+    if (!byEvent) {
+      byEvent = new Map();
+      sessionListeners.set(partition, byEvent);
+    }
+    let list = byEvent.get(event);
+    if (!list) {
+      list = [];
+      byEvent.set(event, list);
+    }
+    return list;
+  };
   const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const nativeThemeListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
@@ -570,16 +584,11 @@ function createFakeElectron(): FakeElectronHarness {
             return Promise.resolve(sessionFetch.handler(url, init));
           },
           on(event: string, listener: (...args: unknown[]) => void) {
-            const list = sessionListeners.get(event) ?? [];
-            list.push(listener);
-            sessionListeners.set(event, list);
+            listenersForPartition(partition, event).push(listener);
           },
           removeListener(event: string, listener: (...args: unknown[]) => void) {
-            const list = sessionListeners.get(event) ?? [];
-            sessionListeners.set(
-              event,
-              list.filter((item) => item !== listener),
-            );
+            const list = listenersForPartition(partition, event);
+            list.splice(0, list.length, ...list.filter((item) => item !== listener));
           },
           getUserAgent: () => 'ZCodeBrowserTest/1.0',
         };
@@ -655,8 +664,11 @@ function createFakeElectron(): FakeElectronHarness {
     (electron.nativeTheme as { shouldUseDarkColors: boolean }).shouldUseDarkColors = dark;
     for (const listener of [...(nativeThemeListeners.get('updated') ?? [])]) listener();
   };
+  const emitPartitionSession = (partition: string, event: string, ...args: unknown[]): void => {
+    for (const listener of [...(sessionListeners.get(partition)?.get(event) ?? [])]) listener(...args);
+  };
   const emitSession = (event: string, ...args: unknown[]): void => {
-    for (const listener of [...(sessionListeners.get(event) ?? [])]) listener(...args);
+    emitPartitionSession('persist:zcode-embedded-browser', event, ...args);
   };
 
   return {
@@ -684,6 +696,7 @@ function createFakeElectron(): FakeElectronHarness {
     setNativeTheme,
     emitCookieChange,
     emitSession,
+    emitPartitionSession,
     setClearStorageFailure(partition: string, error: Error | null) {
       clearStorageFailure = error ? { partition, error } : null;
     },
@@ -7127,6 +7140,51 @@ describe('env-browser downloads and capability handoff', () => {
     expect(chosen).toMatchObject({ canceled: false, saveDir: picked });
     expect(existsSync(join(stateDir, 'downloads.json'))).toBe(true);
     expect(existsSync(join(stateDir, 'browser-settings.json'))).toBe(true);
+  }, 30_000);
+
+  it('tracks downloads triggered in non-default account profiles through their own partition', async () => {
+    const { harness, stateDir, controller } = setup({ enabled: true, defaultBrowser: false });
+    await controller.ready;
+
+    const created = harness.call('profiles', 'create', [{ name: '工作' }]) as {
+      ok: boolean;
+      profile: { id: string; partition: string };
+    };
+    expect(created.profile.partition).toBe(`persist:zcode-env-browser-profile-${created.profile.id}`);
+
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/file', profileId: created.profile.id, activate: true },
+    ])) as { id: string; profileId?: string };
+    expect(tab.profileId).toBe(created.profile.id);
+
+    const event = {
+      prevented: 0,
+      preventDefault() {
+        this.prevented += 1;
+      },
+    };
+    const item = createFakeDownloadItem({
+      url: 'https://cdn.example.com/profile-file.zip',
+      filename: 'profile-file.zip',
+      mime: 'application/zip',
+      totalBytes: 2048,
+    });
+    harness.emitPartitionSession(created.profile.partition, 'will-download', event, item, null);
+    expect(event.prevented).toBe(0);
+    expect(item.savePath).toBeTruthy();
+
+    const listed = harness.call('downloads', 'list', ['', 50, 0]) as {
+      downloads: Array<Record<string, unknown>>;
+      total: number;
+    };
+    expect(listed.total).toBe(1);
+    expect(listed.downloads[0]).toMatchObject({
+      url: 'https://cdn.example.com/profile-file.zip',
+      filename: 'profile-file.zip',
+      status: 'downloading',
+      source: 'browser',
+    });
+    expect(existsSync(join(stateDir, 'downloads.json'))).toBe(true);
   }, 30_000);
 
   it('hands downloads to a capability through its declared local service without exposing the token', async () => {

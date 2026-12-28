@@ -2903,7 +2903,7 @@ describe('独立浏览器界面', () => {
     expect(q('#menu-capability-actions').classList.contains('menu-grid')).toBe(true);
     expect(q<HTMLElement>('#menu-capability-gap').hidden).toBe(false);
     expect(q('#menu-builtin-actions').classList.contains('menu-grid')).toBe(true);
-    expect(q('#menu-builtin-actions').children).toHaveLength(7);
+    expect(q('#menu-builtin-actions').children).toHaveLength(8);
     expect(Array.from(q('#menu-popover').children).map((node) => node.id)).toEqual([
       'menu-capability-section',
       'menu-capability-gap',
