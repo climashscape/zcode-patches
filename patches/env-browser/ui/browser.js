@@ -104,6 +104,8 @@
     theme: 'light',
     themeMode: 'system',
     systemTheme: 'light',
+    themeReady: false,
+    themeChosenByUser: false,
     themeUnsubscribe: null,
     timers: new Set(),
     toastTimer: null,
@@ -840,13 +842,15 @@
     applyTheme(state.themeMode === 'system' ? state.systemTheme : state.themeMode);
     updateThemeToggle();
     // The host mirrors this choice into each guest page's prefers-color-scheme.
-    if (state.connected && hasBridgeMethod('ui', 'setThemePreference')) {
+    if (state.connected && state.themeReady && hasBridgeMethod('ui', 'setThemePreference')) {
       void callBridge('ui', 'setThemePreference', state.themeMode).catch(() => {});
     }
   }
 
   function setThemeMode(mode) {
     state.themeMode = normalizeThemeMode(mode);
+    state.themeReady = true;
+    state.themeChosenByUser = true;
     storeThemeMode(state.themeMode);
     applyThemeMode();
     if (state.panelMode === 'about') renderInternalPanel();
@@ -873,6 +877,12 @@
       preset = '';
     }
     state.themeMode = readStoredThemeMode();
+    state.themeChosenByUser = false;
+    // A host-stored preference outlives per-runtime window storage (the browser's
+    // localStorage directory changes whenever the runtime key changes), so wait for
+    // it before syncing the local value back to the host.
+    const hasHostPreference = hasBridgeMethod('ui', 'getThemePreference');
+    state.themeReady = !hasHostPreference;
     let initial = preset === 'dark' ? 'dark' : 'light';
     if (preset !== 'light' && preset !== 'dark' && typeof window.matchMedia === 'function') {
       try {
@@ -915,6 +925,23 @@
           if (theme === 'light' || theme === 'dark') applySystemTheme(theme);
         })
         .catch(() => {});
+    }
+    if (hasHostPreference) {
+      void Promise.resolve()
+        .then(() => callBridge('ui', 'getThemePreference'))
+        .then((stored) => {
+          if (!state.themeChosenByUser && (stored === 'light' || stored === 'dark' || stored === 'system')) {
+            state.themeMode = normalizeThemeMode(stored);
+            storeThemeMode(state.themeMode);
+          }
+          state.themeReady = true;
+          applyThemeMode();
+          if (state.panelMode === 'about') renderInternalPanel();
+        })
+        .catch(() => {
+          state.themeReady = true;
+          applyThemeMode();
+        });
     }
   }
 

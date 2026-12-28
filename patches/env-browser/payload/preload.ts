@@ -175,6 +175,7 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
     },
     ui: {
       getTheme: (): Promise<unknown> => call('ui', 'getTheme'),
+      getThemePreference: (): Promise<unknown> => call('ui', 'getThemePreference'),
       setThemePreference: (mode: 'light' | 'dark' | 'system'): Promise<unknown> =>
         call('ui', 'setThemePreference', mode),
       onThemeChanged: (callback: (theme: unknown) => void): (() => void) =>

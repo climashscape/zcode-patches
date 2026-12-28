@@ -2678,6 +2678,35 @@ describe('env-browser main payload lifecycle', () => {
     });
   });
 
+  it('persists the theme preference in the stable state directory across restarts', async () => {
+    const first = setup({ enabled: true });
+    await first.controller.ready;
+    expect(await Promise.resolve(first.harness.call('ui', 'getThemePreference'))).toBeNull();
+    await first.harness.call('ui', 'setThemePreference', ['dark']);
+    const themeFile = join(first.stateDir, 'theme-mode.json');
+    expect(JSON.parse(readFileSync(themeFile, 'utf8'))).toEqual({
+      schemaVersion: 1,
+      preference: 'dark',
+    });
+    expect(statSync(themeFile).mode & 0o777).toBe(0o600);
+    first.controller.closeWindow();
+
+    const second = setup({ enabled: true, dataDir: first.dataDir });
+    await second.controller.ready;
+    expect(await Promise.resolve(second.harness.call('ui', 'getThemePreference'))).toBe('dark');
+    const win = second.harness.windows[0]!;
+    const guest = createFakeWebContents(702);
+    guest.url = 'https://example.com/page';
+    second.harness.webContentsById.set(702, guest);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+    guest.emit('dom-ready');
+    expect(guest.sent).toContainEqual({
+      channel: ENV_BROWSER_IPC.siteTheme,
+      payload: { theme: 'dark' },
+    });
+    second.controller.closeWindow();
+  });
+
   it('discovers a bookmark favicon from the site HTML', async () => {
     const { harness, controller } = setup({ enabled: true });
     await controller.ready;

@@ -203,6 +203,7 @@ export interface EnvBrowserBridge {
   };
   ui: {
     getTheme(): Promise<unknown>;
+    getThemePreference(): Promise<unknown>;
     setThemePreference(mode: 'light' | 'dark' | 'system'): Promise<unknown>;
     onThemeChanged(listener: (theme: unknown) => void): () => void;
     onPageContextMenu(listener: (menu: EnvBrowserPageContextMenu) => void): () => void;

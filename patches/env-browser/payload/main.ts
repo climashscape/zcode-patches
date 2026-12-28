@@ -1279,6 +1279,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const capabilitySecretsFile = join(stateDir, 'capability-secrets.json');
   const rememberedUnlockFile = join(stateDir, 'passwords-unlock.json');
   const capabilityReloadFile = join(stateDir, 'capability-reload.json');
+  // The UI window's localStorage lives under the per-runtime userData directory,
+  // which is recreated whenever the runtime key changes; keep the theme preference
+  // in the stable state directory instead.
+  const themePreferenceFile = join(stateDir, 'theme-mode.json');
   const reloadPollIntervalMs = resolveReloadPollInterval(data.pollIntervalMs);
   const browserIpcDirs: BrowserIpcPaths = browserIpcPaths(stateDir, join);
   const browserIpcFs = fs as unknown as BrowserIpcFs;
@@ -5061,7 +5065,37 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true, value: { path: relative, source: Buffer.from(asset.bytes).toString('utf8') } };
   }
 
-  let themePreference: 'system' | 'light' | 'dark' = 'system';
+  type ThemePreference = 'system' | 'light' | 'dark';
+
+  function normalizeThemePreference(raw: unknown): ThemePreference {
+    return raw === 'light' || raw === 'dark' ? raw : 'system';
+  }
+
+  function loadStoredThemePreference(): ThemePreference | null {
+    try {
+      if (!fs.existsSync(themePreferenceFile)) return null;
+      const record = readObject(JSON.parse(fs.readFileSync(themePreferenceFile, 'utf8')));
+      const value = record ? record.preference : null;
+      if (value === 'light' || value === 'dark' || value === 'system') return value;
+      return null;
+    } catch (error) {
+      logBrowser(`load theme preference failed: ${errorMessage(error)}`);
+      return null;
+    }
+  }
+
+  function saveStoredThemePreference(mode: ThemePreference): void {
+    try {
+      ensurePrivateDir(fs, stateDir);
+      writeJsonAtomic(envFs, themePreferenceFile, { schemaVersion: 1, preference: mode });
+    } catch (error) {
+      logBrowser(`persist theme preference failed: ${errorMessage(error)}`);
+    }
+  }
+
+  const initialThemePreference = loadStoredThemePreference();
+  let storedThemePreference: ThemePreference | null = initialThemePreference;
+  let themePreference: ThemePreference = initialThemePreference ?? 'system';
 
   function currentEffectiveTheme(): 'light' | 'dark' {
     if (themePreference === 'light' || themePreference === 'dark') return themePreference;
@@ -5175,7 +5209,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   }
 
   function setThemePreference(raw: unknown): unknown {
-    themePreference = raw === 'light' || raw === 'dark' ? raw : 'system';
+    const next = normalizeThemePreference(raw);
+    themePreference = next;
+    if (next !== storedThemePreference) {
+      storedThemePreference = next;
+      saveStoredThemePreference(next);
+    }
     applyEmulatedThemeToAllGuests();
     applySiteThemeToAllGuests();
     broadcastCapabilityEvent('theme', { theme: currentEffectiveTheme() });
@@ -6498,6 +6537,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     switch (method) {
       case 'getTheme':
         return currentThemeName();
+      case 'getThemePreference':
+        return storedThemePreference;
       case 'setThemePreference':
         return setThemePreference(args[0]);
       case 'favicon':

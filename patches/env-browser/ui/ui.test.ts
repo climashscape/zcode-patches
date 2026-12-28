@@ -172,6 +172,8 @@ interface MockBridge {
   };
   ui: {
     getTheme(): Promise<'light' | 'dark'>;
+    getThemePreference?(): Promise<'light' | 'dark' | 'system' | null>;
+    setThemePreference?(mode: 'light' | 'dark' | 'system'): Promise<unknown>;
     onThemeChanged(listener: (theme: 'light' | 'dark') => void): () => void;
     onPageContextMenu?(listener: (menu: unknown) => void): () => void;
     onCapabilityUi?(listener: (event: unknown) => void): () => void;
@@ -213,6 +215,7 @@ interface MockOptions {
   locked?: boolean;
   capabilities?: MockCapability[];
   theme?: 'light' | 'dark';
+  themePreference?: 'light' | 'dark' | 'system' | null;
   faviconData?: string | null;
   faviconResults?: Array<string | null>;
   sessionHereResult?: { ok: boolean; canceled?: boolean; workspacePath?: string; error?: string };
@@ -727,6 +730,18 @@ function createMockBridge(options: MockOptions = {}) {
         record('ui', 'getTheme');
         return Promise.resolve(options.theme ?? 'light');
       },
+      ...(options.themePreference === undefined
+        ? {}
+        : {
+            getThemePreference: () => {
+              record('ui', 'getThemePreference');
+              return Promise.resolve(options.themePreference ?? null);
+            },
+            setThemePreference: (mode: 'light' | 'dark' | 'system') => {
+              record('ui', 'setThemePreference', mode);
+              return Promise.resolve({ ok: true, preference: mode });
+            },
+          }),
       onThemeChanged: (listener) => {
         themeListeners.add(listener);
         return () => themeListeners.delete(listener);
@@ -1035,6 +1050,57 @@ describe('独立浏览器界面', () => {
     emitTheme('light');
     await settle();
     expect(document.documentElement.dataset.theme).toBe('light');
+  });
+
+  it('恢复主机保存的主题偏好并回写给主进程', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      theme: 'light',
+      themePreference: 'dark',
+    });
+    startBrowser(bridge);
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(q('#theme-toggle-label').textContent).toBe('主题：深色');
+    expect(called(state, 'ui', 'getThemePreference')).toBe(true);
+    expect(lastCall(state, 'ui', 'setThemePreference')?.args[0]).toBe('dark');
+  });
+
+  it('主机没有保存偏好时回落到窗口存储并同步给主进程', async () => {
+    const storage = new Map<string, string>([['zcode-browser:theme-mode', 'light']]);
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storage.delete(key);
+        },
+        clear: () => {
+          storage.clear();
+        },
+      },
+    });
+    try {
+      const { bridge, state } = createMockBridge({
+        tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+        activeTabId: 'u1',
+        theme: 'dark',
+        themePreference: null,
+      });
+      startBrowser(bridge);
+      await settle();
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(q('#theme-toggle-label').textContent).toBe('主题：浅色');
+      expect(lastCall(state, 'ui', 'setThemePreference')?.args[0]).toBe('light');
+    } finally {
+      if (original) Object.defineProperty(window, 'localStorage', original);
+      else delete (window as unknown as { localStorage?: unknown }).localStorage;
+    }
   });
 
   it('新建标签、地址校验、回车导航与基础快捷键', async () => {
