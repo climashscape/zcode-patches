@@ -2066,6 +2066,10 @@ describe('env-browser preload payloads', () => {
     expect(typeof bridge.ui.openExternal).toBe('function');
     expect(typeof bridge.ui.onThemeChanged).toBe('function');
     expect(typeof bridge.ui.favicon).toBe('function');
+    expect(typeof bridge.ui.respondAuth).toBe('function');
+    expect(typeof bridge.ui.resolveCertificateError).toBe('function');
+    expect(typeof bridge.ui.onAuthRequest).toBe('function');
+    expect(typeof bridge.ui.onCertificateError).toBe('function');
     expect(typeof bridge.history.count).toBe('function');
 
     await bridge.history.count('example');
@@ -3199,6 +3203,193 @@ describe('env-browser main payload lifecycle', () => {
         sender: { getURL: () => 'file:///app/out/renderer/index.html', getType: () => 'webview' },
       }),
     ).toThrow(/untrusted sender/);
+  });
+});
+
+describe('env-browser web authentication prompts', () => {
+  it('prompts for HTTP auth credentials and passes them or a cancel to Electron', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const win = harness.windows[0]!;
+    const guest = createFakeWebContents(701);
+    guest.url = 'https://private.example/secret';
+    harness.webContentsById.set(701, guest);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+
+    const answered: unknown[][] = [];
+    let prevented = 0;
+    harness.appEmit(
+      'login',
+      {
+        preventDefault() {
+          prevented += 1;
+        },
+      },
+      guest,
+      { url: 'https://private.example/secret', isRequestForNavigation: true },
+      { isProxy: false, scheme: 'basic', host: 'private.example', port: 443, realm: 'Restricted' },
+      (...args: unknown[]) => answered.push(args),
+    );
+    expect(prevented).toBe(1);
+    const prompts = win.webContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.authRequest);
+    expect(prompts).toHaveLength(1);
+    const request = prompts[0]!.payload as { id: string; host: string; realm: string; url: string };
+    expect(request).toMatchObject({
+      host: 'private.example',
+      port: 443,
+      realm: 'Restricted',
+      scheme: 'basic',
+      isProxy: false,
+      url: 'https://private.example/secret',
+    });
+    expect(answered).toEqual([]);
+    expect(
+      await Promise.resolve(
+        harness.call('ui', 'respondAuth', [request.id, { username: 'alice', password: 's3cret' }]),
+      ),
+    ).toEqual({ ok: true });
+    expect(answered).toEqual([['alice', 's3cret']]);
+    expect(await Promise.resolve(harness.call('ui', 'respondAuth', [request.id, null]))).toEqual({
+      ok: false,
+    });
+
+    harness.appEmit(
+      'login',
+      {
+        preventDefault() {
+          prevented += 1;
+        },
+      },
+      guest,
+      { url: 'https://private.example/other' },
+      { host: 'private.example', scheme: 'basic', realm: 'Restricted', isProxy: false },
+      (...args: unknown[]) => answered.push(args),
+    );
+    const cancelRequest = win.webContents.sent.at(-1)!.payload as { id: string };
+    expect(await Promise.resolve(harness.call('ui', 'respondAuth', [cancelRequest.id, null]))).toEqual({
+      ok: true,
+    });
+    expect(answered.at(-1)).toEqual([]);
+  });
+
+  it('ignores auth challenges from webContents outside the browser', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const win = harness.windows[0]!;
+    const before = win.webContents.sent.length;
+    const other = createFakeWebContents(702);
+    let prevented = 0;
+    let answered = 0;
+    harness.appEmit(
+      'login',
+      {
+        preventDefault() {
+          prevented += 1;
+        },
+      },
+      other,
+      { url: 'https://other.example/' },
+      { host: 'other.example', scheme: 'basic', realm: '' },
+      () => {
+        answered += 1;
+      },
+    );
+    expect(prevented).toBe(0);
+    expect(answered).toBe(0);
+    expect(win.webContents.sent.length).toBe(before);
+  });
+
+  it('asks before trusting a certificate, remembers the choice for the window and reloads the guest', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const win = harness.windows[0]!;
+    const guest = createFakeWebContents(711);
+    guest.url = 'https://selfsigned.example/';
+    harness.webContentsById.set(711, guest);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+    const cert = { data: 'PEM-CERT-1', subjectName: 'selfsigned.example', issuerName: 'Self' };
+    let prevented = 0;
+    const decisions: unknown[][] = [];
+    const emitCert = () => {
+      harness.appEmit(
+        'certificate-error',
+        {
+          preventDefault() {
+            prevented += 1;
+          },
+        },
+        guest,
+        'https://selfsigned.example/',
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        cert,
+        (...args: unknown[]) => decisions.push(args),
+      );
+    };
+    emitCert();
+    expect(prevented).toBe(1);
+    expect(decisions).toEqual([[false]]);
+    const prompts = win.webContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.certificateError);
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0]!.payload as {
+      id: string;
+      url: string;
+      error: string;
+      subjectName: string;
+    };
+    expect(prompt).toMatchObject({
+      url: 'https://selfsigned.example/',
+      error: 'net::ERR_CERT_AUTHORITY_INVALID',
+      subjectName: 'selfsigned.example',
+    });
+    expect(guest.loadedUrls).toEqual([]);
+    expect(await Promise.resolve(harness.call('ui', 'resolveCertificateError', [prompt.id, true]))).toEqual({
+      ok: true,
+      proceeded: true,
+    });
+    expect(guest.loadedUrls).toEqual(['https://selfsigned.example/']);
+    emitCert();
+    expect(decisions.at(-1)).toEqual([true]);
+    expect(
+      win.webContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.certificateError),
+    ).toHaveLength(1);
+  });
+
+  it('keeps rejecting a rejected certificate and answers unknown or cancelled prompts', async () => {
+    const { harness, controller } = setup({ enabled: true });
+    await controller.ready;
+    const win = harness.windows[0]!;
+    const guest = createFakeWebContents(712);
+    guest.url = 'https://badcert.example/';
+    harness.webContentsById.set(712, guest);
+    win.webContents.emit('did-attach-webview', {}, guest, {});
+    const decisions: unknown[][] = [];
+    const emitCert = () => {
+      harness.appEmit(
+        'certificate-error',
+        { preventDefault() {} },
+        guest,
+        'https://badcert.example/',
+        'net::ERR_CERT_DATE_INVALID',
+        { data: 'PEM-CERT-2' },
+        (...args: unknown[]) => decisions.push(args),
+      );
+    };
+    emitCert();
+    const prompts = win.webContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.certificateError);
+    const prompt = prompts[0]!.payload as { id: string };
+    expect(await Promise.resolve(harness.call('ui', 'resolveCertificateError', [prompt.id, false]))).toEqual({
+      ok: true,
+      proceeded: false,
+    });
+    expect(guest.loadedUrls).toEqual([]);
+    emitCert();
+    expect(decisions).toEqual([[false], [false]]);
+    expect(
+      win.webContents.sent.filter((item) => item.channel === ENV_BROWSER_IPC.certificateError),
+    ).toHaveLength(2);
+    expect(await Promise.resolve(harness.call('ui', 'resolveCertificateError', ['missing', true]))).toEqual({
+      ok: false,
+    });
   });
 });
 

@@ -1,7 +1,9 @@
 import {
   ENV_BROWSER_IPC,
   type EnvBrowserActionTrigger,
+  type EnvBrowserAuthRequest,
   type EnvBrowserCapabilityNotification,
+  type EnvBrowserCertificateError,
   type EnvBrowserPageContextMenu,
   type EnvBrowserTranslationState,
   type PageEditCommand,
@@ -244,6 +246,20 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       ): (() => void) =>
         onChannel(ENV_BROWSER_IPC.capabilityNotify, (payload) => {
           listener(payload as EnvBrowserCapabilityNotification);
+        }),
+      respondAuth: (
+        requestId: string,
+        credentials: { username: string; password: string } | null,
+      ): Promise<unknown> => call('ui', 'respondAuth', requestId, credentials),
+      resolveCertificateError: (requestId: string, proceed: boolean): Promise<unknown> =>
+        call('ui', 'resolveCertificateError', requestId, proceed),
+      onAuthRequest: (listener: (request: EnvBrowserAuthRequest) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.authRequest, (payload) => {
+          listener(payload as EnvBrowserAuthRequest);
+        }),
+      onCertificateError: (listener: (error: EnvBrowserCertificateError) => void): (() => void) =>
+        onChannel(ENV_BROWSER_IPC.certificateError, (payload) => {
+          listener(payload as EnvBrowserCertificateError);
         }),
       favicon: (url: string): Promise<unknown> => call('ui', 'favicon', url),
       openExternal: (url: string): Promise<unknown> => call('ui', 'openExternal', url),

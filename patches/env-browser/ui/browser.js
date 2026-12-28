@@ -163,6 +163,9 @@
     abortController: null,
     modalOpen: false,
     modalOnClose: null,
+    browserPromptQueue: [],
+    authRequestUnsubscribe: null,
+    certificateErrorUnsubscribe: null,
   };
 
   const els = {};
@@ -2464,6 +2467,7 @@
           : event && event.errorCode !== undefined
             ? `错误码 ${event.errorCode}`
             : '未知错误';
+      if (/ERR_CERT_/i.test(description)) return;
       showToast(`加载失败：${description}`, 'error');
     });
     webview.addEventListener('before-input-event', (event) => {
@@ -7325,6 +7329,124 @@
     });
   }
 
+  function enqueueBrowserPrompt(show) {
+    if (state.modalOpen) {
+      state.browserPromptQueue.push(show);
+      return;
+    }
+    show();
+  }
+
+  function runNextBrowserPrompt() {
+    if (state.modalOpen) return;
+    const next = state.browserPromptQueue.shift();
+    if (typeof next === 'function') next();
+  }
+
+  function openAuthPrompt(payload) {
+    if (!payload || typeof payload !== 'object' || typeof payload.id !== 'string') return;
+    let settled = false;
+    const settle = (credentials) => {
+      if (settled) return;
+      settled = true;
+      try {
+        Promise.resolve(callBridge('ui', 'respondAuth', payload.id, credentials)).catch(() => {});
+      } catch {
+        // Ignore a missing or disconnected bridge.
+      }
+    };
+    let usernameInput = null;
+    let passwordInput = null;
+    const hostPort =
+      payload.host && payload.port ? `${payload.host}:${payload.port}` : String(payload.host || '');
+    openFormModal({
+      title: payload.isProxy ? '需要代理登录' : '需要登录',
+      submitLabel: '登录',
+      cancelLabel: '取消',
+      onClose: () => {
+        if (!settled) settle(null);
+        runNextBrowserPrompt();
+      },
+      build(body) {
+        const hint = [hostPort, payload.realm ? String(payload.realm) : ''].filter(Boolean).join(' · ');
+        if (hint) body.append(el('p', { class: 'form-hint', text: hint }));
+        usernameInput = el('input', {
+          class: 'input',
+          type: 'text',
+          value: '',
+          placeholder: '用户名',
+          attrs: { autocomplete: 'username', spellcheck: 'false' },
+        });
+        passwordInput = el('input', {
+          class: 'input',
+          type: 'password',
+          value: '',
+          placeholder: '密码',
+          attrs: { autocomplete: 'current-password' },
+        });
+        body.append(formField('用户名', usernameInput), formField('密码', passwordInput));
+      },
+      async onSubmit() {
+        const username = usernameInput ? String(usernameInput.value || '') : '';
+        const password = passwordInput ? String(passwordInput.value || '') : '';
+        await callBridge('ui', 'respondAuth', payload.id, { username, password });
+        settled = true;
+      },
+    });
+  }
+
+  function openCertificatePrompt(payload) {
+    if (!payload || typeof payload !== 'object' || typeof payload.id !== 'string') return;
+    let settled = false;
+    const settle = (proceed) => {
+      if (settled) return;
+      settled = true;
+      try {
+        Promise.resolve(callBridge('ui', 'resolveCertificateError', payload.id, proceed)).catch(() => {});
+      } catch {
+        // Ignore a missing or disconnected bridge.
+      }
+    };
+    const meta = [];
+    if (payload.subjectName) meta.push(`主体：${String(payload.subjectName)}`);
+    if (payload.issuerName) meta.push(`签发者：${String(payload.issuerName)}`);
+    if (payload.error) meta.push(`错误：${String(payload.error)}`);
+    const body = el('div', { class: 'cert-prompt' });
+    body.append(el('p', { text: `无法验证 ${String(payload.url || '此页面')} 的证书。` }));
+    if (meta.length) body.append(el('p', { class: 'form-hint', text: meta.join(' · ') }));
+    body.append(
+      el('p', {
+        class: 'form-hint',
+        text: '继续前往会忽略本次会话中的该证书错误，页面内容可能被篡改或窃听。',
+      }),
+    );
+    openModal({
+      title: '证书错误',
+      body,
+      actions: [
+        {
+          label: '取消',
+          onClick: async (_event, close) => {
+            settle(false);
+            close();
+          },
+        },
+        {
+          label: '继续前往（不安全）',
+          kind: 'btn-danger-solid',
+          onClick: async (_event, close) => {
+            settle(true);
+            close();
+          },
+        },
+      ],
+      onClose: () => {
+        if (!settled) settle(false);
+        runNextBrowserPrompt();
+      },
+    });
+  }
+
   function downloadText(filename, text, mime) {
     try {
       if (
@@ -7793,6 +7915,8 @@
       'capabilityUiUnsubscribe',
       'capabilityNotifyUnsubscribe',
       'translateUnsubscribe',
+      'authRequestUnsubscribe',
+      'certificateErrorUnsubscribe',
     ]) {
       const unsubscribe = state[key];
       if (typeof unsubscribe === 'function') {
@@ -7905,6 +8029,12 @@
     subscribeUiEvent('onPageContextMenu', 'pageMenuUnsubscribe', (payload) => openPageMenu(payload));
     subscribeUiEvent('onCapabilityUi', 'capabilityUiUnsubscribe', applyCapabilityUiEvent);
     subscribeUiEvent('onCapabilityNotify', 'capabilityNotifyUnsubscribe', applyCapabilityNotification);
+    subscribeUiEvent('onAuthRequest', 'authRequestUnsubscribe', (payload) => {
+      enqueueBrowserPrompt(() => openAuthPrompt(payload));
+    });
+    subscribeUiEvent('onCertificateError', 'certificateErrorUnsubscribe', (payload) => {
+      enqueueBrowserPrompt(() => openCertificatePrompt(payload));
+    });
     await Promise.allSettled([
       loadProfiles(),
       loadInitialTabs(),

@@ -251,6 +251,13 @@ interface MockBridge {
     onThemeChanged(listener: (theme: 'light' | 'dark') => void): () => void;
     onPageContextMenu?(listener: (menu: unknown) => void): () => void;
     onCapabilityUi?(listener: (event: unknown) => void): () => void;
+    respondAuth?(
+      requestId: string,
+      credentials: { username: string; password: string } | null,
+    ): Promise<unknown>;
+    resolveCertificateError?(requestId: string, proceed: boolean): Promise<unknown>;
+    onAuthRequest?(listener: (request: unknown) => void): () => void;
+    onCertificateError?(listener: (error: unknown) => void): () => void;
     favicon(url: string): Promise<string | null>;
   };
   app: {
@@ -389,6 +396,14 @@ function createMockBridge(options: MockOptions = {}) {
   const capabilityUiListeners = new Set<(event: unknown) => void>();
   const emitCapabilityUi = (event: unknown): void => {
     for (const listener of [...capabilityUiListeners]) listener(event);
+  };
+  const authRequestListeners = new Set<(request: unknown) => void>();
+  const emitAuthRequest = (request: unknown): void => {
+    for (const listener of [...authRequestListeners]) listener(request);
+  };
+  const certificateErrorListeners = new Set<(error: unknown) => void>();
+  const emitCertificateError = (error: unknown): void => {
+    for (const listener of [...certificateErrorListeners]) listener(error);
   };
   const translateStateListeners = new Set<(state: unknown) => void>();
   const emitTranslateState = (state: unknown): void => {
@@ -1213,6 +1228,22 @@ function createMockBridge(options: MockOptions = {}) {
         capabilityUiListeners.add(listener);
         return () => capabilityUiListeners.delete(listener);
       },
+      respondAuth: (requestId, credentials) => {
+        record('ui', 'respondAuth', requestId, credentials);
+        return Promise.resolve({ ok: true });
+      },
+      resolveCertificateError: (requestId, proceed) => {
+        record('ui', 'resolveCertificateError', requestId, proceed);
+        return Promise.resolve({ ok: true, proceeded: proceed });
+      },
+      onAuthRequest: (listener) => {
+        authRequestListeners.add(listener);
+        return () => authRequestListeners.delete(listener);
+      },
+      onCertificateError: (listener) => {
+        certificateErrorListeners.add(listener);
+        return () => certificateErrorListeners.delete(listener);
+      },
       favicon: (url) => {
         record('ui', 'favicon', url);
         if (Array.isArray(options.faviconResults) && options.faviconResults.length > 0) {
@@ -1236,6 +1267,8 @@ function createMockBridge(options: MockOptions = {}) {
     emitTheme,
     emitPageMenu,
     emitCapabilityUi,
+    emitAuthRequest,
+    emitCertificateError,
     emitTranslateState,
     emitDownloadsChanged,
   };
@@ -3837,5 +3870,120 @@ describe('下载界面', () => {
     expect(called(state, 'downloads', 'chooseSaveDir')).toBe(true);
     const nextInput = document.querySelector<HTMLInputElement>('input[aria-label="下载保存位置"]');
     expect(nextInput?.value).toBe('/tmp/picked-downloads');
+  });
+});
+
+describe('浏览器认证与证书提示', () => {
+  it('HTTP 认证挑战弹出登录框，提交与取消都回传主进程', async () => {
+    const { bridge, state, emitAuthRequest } = createMockBridge();
+    startBrowser(bridge);
+    await settle();
+
+    emitAuthRequest({
+      id: 'auth:1',
+      host: 'localhost',
+      port: 47990,
+      realm: 'Sunshine Gamestream Host',
+      scheme: 'basic',
+      isProxy: false,
+      url: 'https://localhost:47990/',
+    });
+    await settle();
+    const dialog = q('.modal-dialog');
+    expect(dialog.textContent).toContain('需要登录');
+    expect(dialog.textContent).toContain('localhost:47990 · Sunshine Gamestream Host');
+    const inputs = qa<HTMLInputElement>('.modal-dialog input');
+    expect(inputs.map((node) => node.type)).toEqual(['text', 'password']);
+    setInput(inputs[0]!, 'climashscape');
+    setInput(inputs[1]!, 'pw');
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    expect(lastCall(state, 'ui', 'respondAuth')?.args).toEqual([
+      'auth:1',
+      { username: 'climashscape', password: 'pw' },
+    ]);
+    expect(document.querySelector('.modal-dialog')).toBeNull();
+
+    emitAuthRequest({
+      id: 'auth:2',
+      host: 'localhost',
+      port: 47990,
+      realm: '',
+      scheme: 'basic',
+      isProxy: false,
+      url: '',
+    });
+    await settle();
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-footer button')).find(
+      (node) => node.textContent === '取消',
+    );
+    expect(cancel).toBeTruthy();
+    if (cancel) click(cancel);
+    await settle();
+    expect(lastCall(state, 'ui', 'respondAuth')?.args).toEqual(['auth:2', null]);
+  });
+
+  it('证书错误弹确认框，只有继续前往才放行', async () => {
+    const { bridge, state, emitCertificateError } = createMockBridge();
+    startBrowser(bridge);
+    await settle();
+
+    emitCertificateError({
+      id: 'cert:1',
+      url: 'https://localhost:47990/',
+      error: 'net::ERR_CERT_AUTHORITY_INVALID',
+      subjectName: 'localhost',
+      issuerName: 'Sunshine Local CA',
+    });
+    await settle();
+    const dialog = q('.modal-dialog');
+    expect(dialog.textContent).toContain('证书错误');
+    expect(dialog.textContent).toContain('ERR_CERT_AUTHORITY_INVALID');
+    expect(dialog.textContent).toContain('Sunshine Local CA');
+    const proceed = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find((node) =>
+      node.textContent?.includes('继续前往'),
+    );
+    expect(proceed).toBeTruthy();
+    if (proceed) click(proceed);
+    await settle();
+    expect(lastCall(state, 'ui', 'resolveCertificateError')?.args).toEqual(['cert:1', true]);
+    expect(document.querySelector('.modal-dialog')).toBeNull();
+
+    emitCertificateError({
+      id: 'cert:2',
+      url: 'https://other.example/',
+      error: 'net::ERR_CERT_DATE_INVALID',
+    });
+    await settle();
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-footer button')).find(
+      (node) => node.textContent === '取消',
+    );
+    expect(cancel).toBeTruthy();
+    if (cancel) click(cancel);
+    await settle();
+    expect(lastCall(state, 'ui', 'resolveCertificateError')?.args).toEqual(['cert:2', false]);
+  });
+
+  it('证书错误导致的加载失败不再弹重复的错误提示', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://bad.example/', title: '', owner: 'user' }],
+    });
+    startBrowser(bridge);
+    await settle();
+    const webview = q<HTMLElement>('webview[data-tab-id="u1"]');
+    emit(webview, 'did-fail-load', {
+      errorCode: -202,
+      errorDescription: 'ERR_CERT_AUTHORITY_INVALID',
+      isMainFrame: true,
+    });
+    await settle();
+    expect(q<HTMLElement>('#toast').hidden).toBe(true);
+    emit(webview, 'did-fail-load', {
+      errorCode: -105,
+      errorDescription: 'ERR_NAME_NOT_RESOLVED',
+      isMainFrame: true,
+    });
+    await settle();
+    expect(q<HTMLElement>('#toast').hidden).toBe(false);
   });
 });

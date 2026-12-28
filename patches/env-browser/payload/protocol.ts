@@ -42,6 +42,10 @@ export const ENV_BROWSER_IPC = {
   translateState: 'zp:env-browser:translate-state',
   /** Main → window: the download list changed (progress, finish, handoff, history). */
   downloadsChanged: 'zp:env-browser:downloads-changed',
+  /** Main → window: a guest page requested HTTP authentication credentials. */
+  authRequest: 'zp:env-browser:auth-request',
+  /** Main → window: a guest page hit a TLS certificate error. */
+  certificateError: 'zp:env-browser:certificate-error',
 } as const;
 
 /** Arg passed to the ZCode executable to open a workspace/session from the browser. */
@@ -139,6 +143,28 @@ export interface EnvBrowserCapabilityNotification {
   capabilityId: string;
   message: string;
   kind?: 'info' | 'error';
+}
+
+/** HTTP authentication challenge raised by a guest page. */
+export interface EnvBrowserAuthRequest {
+  id: string;
+  tabId?: string;
+  url: string;
+  host: string;
+  port?: number;
+  realm: string;
+  scheme: string;
+  isProxy: boolean;
+}
+
+/** TLS certificate verification failure raised by a guest page. */
+export interface EnvBrowserCertificateError {
+  id: string;
+  tabId?: string;
+  url: string;
+  error: string;
+  subjectName?: string;
+  issuerName?: string;
 }
 
 /** Edit commands the window can run in a guest from the page menu. */
@@ -294,6 +320,15 @@ export interface EnvBrowserBridge {
     onPageContextMenu(listener: (menu: EnvBrowserPageContextMenu) => void): () => void;
     onCapabilityUi(listener: (event: unknown) => void): () => void;
     onCapabilityNotify(listener: (notification: EnvBrowserCapabilityNotification) => void): () => void;
+    /** Answer a pending HTTP authentication request; null cancels it. */
+    respondAuth(
+      requestId: string,
+      credentials: { username: string; password: string } | null,
+    ): Promise<unknown>;
+    /** Allow or reject a pending TLS certificate error for this session. */
+    resolveCertificateError(requestId: string, proceed: boolean): Promise<unknown>;
+    onAuthRequest(listener: (request: EnvBrowserAuthRequest) => void): () => void;
+    onCertificateError(listener: (error: EnvBrowserCertificateError) => void): () => void;
     favicon(url: string): Promise<unknown>;
     openExternal(url: string): Promise<unknown>;
   };

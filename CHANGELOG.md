@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- `env-browser` (ZCode Browser) now handles guest HTTP authentication challenges and TLS certificate errors instead of leaving pages without a way forward: a Basic or proxy authentication prompt asks for a username and password in the browser window (cancel cleanly aborts the request), and a certificate verification failure shows the URL, subject and error with an explicit “continue anyway” choice that is remembered for that origin and certificate for the current window session before reloading the page.
 - `git-session-scope` syncs each session's bound repository to the host, and the host adds it to the session's resolved directories, so the unpatched mobile Web remote-control page (and other remote clients) shows the same session Git state and commit actions as the desktop app.
 - `env-browser` swaps a site's server-rendered light/dark theme stylesheet link on the first page load (for example Bilibili's `bili-theme/light.css` to `dark.css`), so pages follow the browser theme immediately instead of staying light until a manual refresh.
 - The standalone ZCode Browser and ZCode's built-in browser now synchronize cookie changes both ways through a private spool in the browser state directory, applying remote cookies live with retry on failed applies and refreshing matching pages only while their window has focus, so a login or logout made in one browser appears in the other instead of waiting for a network-service restart or bouncing reloads between the two.

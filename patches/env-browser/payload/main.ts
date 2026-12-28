@@ -1563,6 +1563,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const guestReady = new Set<number>();
   const guestEmulatedTheme = new WeakMap<WebContentsLike, string>();
   const guestSentSiteTheme = new WeakMap<WebContentsLike, 'light' | 'dark'>();
+  const pendingAuthRequests = new Map<string, (username?: string, password?: string) => void>();
+  const pendingCertificateErrors = new Map<
+    string,
+    { key: string; wcId: number; tabId?: string; url: string }
+  >();
+  const approvedCertificateErrors = new Set<string>();
+  let browserPromptSerial = 0;
+  let browserAuthHandlersInstalled = false;
   let reloadPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastReloadRequestRaw: string | null = null;
   let browserIpcPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -2281,6 +2289,184 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     knownGuestIds.clear();
     guestReady.clear();
     capabilityGrants.clear();
+    cancelBrowserPrompts();
+  }
+
+  function nextBrowserPromptId(prefix: string): string {
+    browserPromptSerial += 1;
+    return `${prefix}:${Date.now().toString(36)}:${browserPromptSerial.toString(36)}`;
+  }
+
+  function sendToBrowserWindow(channel: string, payload: unknown): boolean {
+    const target = win;
+    if (!target || (typeof target.isDestroyed === 'function' && target.isDestroyed())) return false;
+    const contents = target.webContents;
+    if (!contents || typeof contents.send !== 'function') return false;
+    try {
+      contents.send(channel, payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cancelBrowserPrompts(): void {
+    for (const callback of pendingAuthRequests.values()) {
+      try {
+        callback();
+      } catch {
+        // The request may already be finished.
+      }
+    }
+    pendingAuthRequests.clear();
+    pendingCertificateErrors.clear();
+    approvedCertificateErrors.clear();
+  }
+
+  function webContentsIdOf(value: unknown): number | undefined {
+    const record = readObject(value);
+    return record && typeof record.id === 'number' ? record.id : undefined;
+  }
+
+  function isManagedGuest(wcId: number): boolean {
+    return knownGuestIds.has(wcId) || guests.has(wcId) || wcToTab.has(wcId);
+  }
+
+  function certificateErrorKey(rawUrl: string, error: string, certificate: unknown): string {
+    let origin = rawUrl;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.origin && parsed.origin !== 'null') origin = parsed.origin;
+    } catch {
+      // Keep the raw URL when it cannot be parsed.
+    }
+    const record = readObject(certificate);
+    const data = record && typeof record.data === 'string' ? record.data : '';
+    let fingerprint = '';
+    if (data) {
+      try {
+        fingerprint = crypto.createHash('sha256').update(data).digest('hex');
+      } catch {
+        fingerprint = '';
+      }
+    }
+    return `${origin}|${error}|${fingerprint}`;
+  }
+
+  function respondToAuthPrompt(args: unknown[]): unknown {
+    const requestId = typeof args[0] === 'string' ? args[0] : '';
+    const pending = pendingAuthRequests.get(requestId);
+    if (!pending) return { ok: false };
+    pendingAuthRequests.delete(requestId);
+    const credentials = readObject(args[1]);
+    if (credentials && typeof credentials.username === 'string' && typeof credentials.password === 'string') {
+      pending(credentials.username, credentials.password);
+    } else {
+      pending();
+    }
+    return { ok: true };
+  }
+
+  function resolveCertificatePrompt(args: unknown[]): unknown {
+    const requestId = typeof args[0] === 'string' ? args[0] : '';
+    const proceed = args[1] === true;
+    const pending = pendingCertificateErrors.get(requestId);
+    if (!pending) return { ok: false };
+    pendingCertificateErrors.delete(requestId);
+    if (!proceed) return { ok: true, proceeded: false };
+    approvedCertificateErrors.add(pending.key);
+    const guest = guests.get(pending.wcId);
+    try {
+      if (guest && typeof guest.loadURL === 'function' && pending.url) {
+        const loading = guest.loadURL(pending.url);
+        if (loading && typeof (loading as Promise<unknown>).catch === 'function') {
+          void (loading as Promise<unknown>).catch(() => {});
+        }
+      } else if (guest && typeof guest.reload === 'function') {
+        guest.reload();
+      }
+    } catch {
+      // Ignore retry failures; the tab stays on the failed load.
+    }
+    if (pending.tabId) updateTab(pending.tabId, { url: pending.url, loading: true });
+    return { ok: true, proceeded: true };
+  }
+
+  function installBrowserAuthHandlers(): void {
+    if (browserAuthHandlersInstalled || !app || typeof app.on !== 'function') return;
+    browserAuthHandlersInstalled = true;
+    app.on('login', (...args: unknown[]) => {
+      if (!enabled) return;
+      const contents = args[1];
+      const wcId = webContentsIdOf(contents);
+      if (wcId === undefined || !isManagedGuest(wcId)) return;
+      const event = readObject(args[0]);
+      if (event && typeof event.preventDefault === 'function') {
+        (event.preventDefault as () => void)();
+      }
+      const callback =
+        typeof args[4] === 'function' ? (args[4] as (username?: string, password?: string) => void) : null;
+      if (!callback) return;
+      const details = readObject(args[2]) ?? {};
+      const authInfo = readObject(args[3]) ?? {};
+      const url = typeof details.url === 'string' ? details.url : '';
+      const requestId = nextBrowserPromptId('auth');
+      const tabId = wcToTab.get(wcId);
+      const sent = sendToBrowserWindow(ENV_BROWSER_IPC.authRequest, {
+        id: requestId,
+        ...(tabId ? { tabId } : {}),
+        url,
+        host: typeof authInfo.host === 'string' ? authInfo.host : '',
+        ...(typeof authInfo.port === 'number' ? { port: authInfo.port } : {}),
+        realm: typeof authInfo.realm === 'string' ? authInfo.realm : '',
+        scheme: typeof authInfo.scheme === 'string' ? authInfo.scheme : '',
+        isProxy: authInfo.isProxy === true,
+      });
+      if (!sent) {
+        try {
+          callback();
+        } catch {
+          // The request may already be finished.
+        }
+        return;
+      }
+      pendingAuthRequests.set(requestId, callback);
+    });
+    app.on('certificate-error', (...args: unknown[]) => {
+      if (!enabled) return;
+      const contents = args[1];
+      const wcId = webContentsIdOf(contents);
+      if (wcId === undefined || !isManagedGuest(wcId)) return;
+      const event = readObject(args[0]);
+      if (event && typeof event.preventDefault === 'function') {
+        (event.preventDefault as () => void)();
+      }
+      const callback = typeof args[5] === 'function' ? (args[5] as (trusted?: boolean) => void) : null;
+      if (!callback) return;
+      const url = typeof args[2] === 'string' ? args[2] : '';
+      const error = typeof args[3] === 'string' ? args[3] : '';
+      const key = certificateErrorKey(url, error, args[4]);
+      if (approvedCertificateErrors.has(key)) {
+        callback(true);
+        return;
+      }
+      callback(false);
+      for (const pending of pendingCertificateErrors.values()) {
+        if (pending.key === key) return;
+      }
+      const certificate = readObject(args[4]) ?? {};
+      const tabId = wcToTab.get(wcId);
+      const requestId = nextBrowserPromptId('cert');
+      const sent = sendToBrowserWindow(ENV_BROWSER_IPC.certificateError, {
+        id: requestId,
+        ...(tabId ? { tabId } : {}),
+        url,
+        error,
+        ...(typeof certificate.subjectName === 'string' ? { subjectName: certificate.subjectName } : {}),
+        ...(typeof certificate.issuerName === 'string' ? { issuerName: certificate.issuerName } : {}),
+      });
+      if (sent) pendingCertificateErrors.set(requestId, { key, wcId, ...(tabId ? { tabId } : {}), url });
+    });
   }
 
   function recordHistoryVisit(rawUrl: string, title?: string): void {
@@ -8690,6 +8876,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         }
         return { ok: true };
       }
+      case 'respondAuth':
+        return respondToAuthPrompt(args);
+      case 'resolveCertificateError':
+        return resolveCertificatePrompt(args);
       default:
         throw new Error(`env-browser: unknown ui method: ${method}`);
     }
@@ -9796,6 +9986,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     });
   }
 
+  installBrowserAuthHandlers();
   connectRuntime();
 
   let resolveReady: (() => void) | null = null;
