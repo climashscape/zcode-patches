@@ -611,9 +611,13 @@ button:disabled {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  height: 100%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--profile-color, #4099ff) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--profile-color, #4099ff) 45%, transparent);
   line-height: 0;
-  color: var(--text-faint);
+  color: var(--profile-color, #4099ff);
 }
 
 .indicator-globe,
@@ -621,17 +625,13 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 13px;
-  height: 13px;
+  width: 11px;
+  height: 11px;
   line-height: 0;
 }
 
 .site-indicator svg {
   display: block;
-}
-
-.site-indicator[data-scheme='https'] {
-  color: var(--success);
 }
 
 .address-input {
@@ -2364,34 +2364,34 @@ kbd {
 .profile-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex: 0 0 auto;
-  max-width: 116px;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--surface-2);
+  max-width: 136px;
+  height: 24px;
+  padding: 0 5px 0 3px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .profile-chip:hover:not(:disabled) {
   color: var(--text);
-  border-color: var(--border-strong);
+  background: var(--tab-hover-bg);
+}
+
+.profile-chip:hover:not(:disabled) .site-indicator {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--profile-color, #4099ff) 65%, transparent);
 }
 
 .profile-chip:disabled {
-  opacity: 0.55;
-}
-
-.profile-chip-dot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--profile-color, #3b82f6);
+  opacity: 0.45;
 }
 
 .profile-chip-label {
@@ -2399,6 +2399,16 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.profile-chip-caret {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition: color 120ms ease;
+}
+
+.profile-chip:hover:not(:disabled) .profile-chip-caret {
+  color: var(--text-muted);
 }
 
 .profile-dot {

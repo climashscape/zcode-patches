@@ -156,6 +156,7 @@ describe('queue-send-now-steer CLI patch unit', () => {
     expect(text).toContain('__zcodePatchesQueueSendNowSteer?.enabled?.()===!0');
     expect(text).toContain('__zpIntent.requestedDelivery="guide"');
     expect(text).toContain('let __zpOld=globalThis.__zcodePatchesQueueSendNowSteer');
+    expect(text).toContain('...(b.attachments?.length?{attachments:b.attachments}:{})');
     const checked = spawnSync(process.execPath, ['--check', built.cliOutput], { encoding: 'utf8' });
     expect(checked.status, checked.stderr).toBe(0);
   });
@@ -229,7 +230,32 @@ describe('queue-send-now-steer CLI patch unit', () => {
     expect(disabledCalls).toEqual(['reserve', 'normal']);
   });
 
-  it('keeps attachment items, compact/goal items and idle sessions on the official path', async () => {
+  it('converts a queued attachment item to guide with its attachment refs', async () => {
+    const dir = tempDir();
+    const built = await buildFixtureCli(dir, cliFixture());
+    const home = join(dir, 'home');
+    const dataDir = join(dir, 'data');
+    writeSwitch(dataDir, true);
+    loadFixture(built.cliOutput, home, dataDir);
+    const Wrl = (globalThis as { __FixtureWrl?: (host: unknown, envelope: unknown) => Promise<unknown> })
+      .__FixtureWrl!;
+    const envelope = { payload: { queueItemId: 'queue-1' }, commandId: 'command-1' };
+    const attachments = [
+      { ref: 'artifact://image-1', fileName: 'screen.png', mime: 'image/png', bytes: 1024 },
+    ];
+    (globalThis as { __activeTurn?: unknown }).__activeTurn = { steerable: true };
+    const calls: string[] = [];
+    (globalThis as { __calls?: string[] }).__calls = calls;
+    (globalThis as { __steerResult?: unknown }).__steerResult = { kind: 'queued' };
+    await expect(Wrl({ getQueueItem: () => queueItem({ attachments }) }, envelope)).resolves.toBeUndefined();
+    expect(calls).toEqual(['reserve', 'steer', 'release']);
+    const steerArgs = (globalThis as { __steerArgs?: { text: string; opts: Record<string, unknown> } })
+      .__steerArgs;
+    expect(steerArgs?.opts.delivery).toBe('guide');
+    expect(steerArgs?.opts.attachments).toEqual(attachments);
+  });
+
+  it('keeps compact/goal items, highspeed items and idle sessions on the official path', async () => {
     const dir = tempDir();
     const built = await buildFixtureCli(dir, cliFixture());
     const home = join(dir, 'home');
@@ -241,7 +267,6 @@ describe('queue-send-now-steer CLI patch unit', () => {
     const envelope = { payload: { queueItemId: 'queue-1' }, commandId: 'command-1' };
 
     for (const item of [
-      queueItem({ attachments: [{ id: 'att-1' }] }),
       queueItem({ kind: 'compact' }),
       queueItem({ kind: 'sendGoalCommand' }),
       queueItem({ highspeed: { cardId: 'card' } }),

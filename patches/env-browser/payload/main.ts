@@ -478,19 +478,29 @@ interface BrowserProfile {
 }
 
 const DEFAULT_PROFILE_NAME = '默认配置';
-const DEFAULT_PROFILE_COLOR = '#3b82f6';
+const DEFAULT_PROFILE_COLOR = '#4099ff';
 const PROFILE_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const PROFILE_COLORS = [
-  '#ef4444',
-  '#f97316',
-  '#eab308',
-  '#22c55e',
-  '#06b6d4',
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
-  '#64748b',
+  '#4099ff',
+  '#42c8c8',
+  '#46bf72',
+  '#ff8a30',
+  '#ff5c5c',
+  '#7b5ce5',
+  '#a888f2',
+  '#747474',
 ] as const;
+const LEGACY_PROFILE_COLOR_MAP: Readonly<Record<string, string>> = {
+  '#ef4444': '#ff5c5c',
+  '#f97316': '#ff8a30',
+  '#eab308': '#ff8a30',
+  '#22c55e': '#46bf72',
+  '#06b6d4': '#42c8c8',
+  '#3b82f6': '#4099ff',
+  '#8b5cf6': '#7b5ce5',
+  '#ec4899': '#a888f2',
+  '#64748b': '#747474',
+};
 const MAX_PROFILE_NAME_LENGTH = 40;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -1273,9 +1283,17 @@ function isInternalTabUrl(url: string): boolean {
     const parsed = new URL(url);
     if (parsed.protocol !== 'zcode:') return false;
     const panel = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
-    return ['bookmarks', 'history', 'passwords', 'capabilities', 'about', 'settings', 'newtab'].includes(
-      panel,
-    );
+    return [
+      'bookmarks',
+      'history',
+      'downloads',
+      'passwords',
+      'capabilities',
+      'cookies',
+      'about',
+      'settings',
+      'newtab',
+    ].includes(panel);
   } catch {
     return false;
   }
@@ -1778,7 +1796,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
 
   function normalizeProfileColor(raw: unknown, fallback: string): string {
     const value = typeof raw === 'string' ? raw.trim() : '';
-    return PROFILE_COLOR_PATTERN.test(value) ? value.toLowerCase() : fallback;
+    if (!PROFILE_COLOR_PATTERN.test(value)) return fallback;
+    const lower = value.toLowerCase();
+    return LEGACY_PROFILE_COLOR_MAP[lower] ?? lower;
   }
 
   function normalizeStoredProfile(raw: unknown): BrowserProfile | null {
@@ -1897,7 +1917,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         const profile = requireProfile(id);
         const rawColor = typeof args[1] === 'string' ? args[1].trim() : '';
         if (!PROFILE_COLOR_PATTERN.test(rawColor)) throw new Error('颜色格式无效');
-        const updated: BrowserProfile = { ...profile, color: rawColor.toLowerCase() };
+        const color = normalizeProfileColor(rawColor, profile.color);
+        const updated: BrowserProfile = { ...profile, color };
         saveProfiles(profiles.map((entry) => (entry.id === profile.id ? updated : entry)));
         return { ok: true, profile: profileView(updated) };
       }

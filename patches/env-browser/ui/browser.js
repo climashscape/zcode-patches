@@ -24,17 +24,16 @@
   const STORAGE_PARTITION = 'persist:zcode-embedded-browser';
   const DEFAULT_PROFILE_ID = 'default';
   const DEFAULT_PROFILE_NAME = '默认配置';
-  const DEFAULT_PROFILE_COLOR = '#3b82f6';
+  const DEFAULT_PROFILE_COLOR = '#4099ff';
   const PROFILE_COLORS = [
-    '#ef4444',
-    '#f97316',
-    '#eab308',
-    '#22c55e',
-    '#06b6d4',
-    '#3b82f6',
-    '#8b5cf6',
-    '#ec4899',
-    '#64748b',
+    '#4099ff',
+    '#42c8c8',
+    '#46bf72',
+    '#ff8a30',
+    '#ff5c5c',
+    '#7b5ce5',
+    '#a888f2',
+    '#747474',
   ];
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const SEARCH_URL = 'https://www.bing.com/search?q=';
@@ -185,7 +184,6 @@
     els.addressForm = document.getElementById('address-form');
     els.addressInput = document.getElementById('address-input');
     els.profileChip = document.getElementById('profile-chip');
-    els.profileChipDot = document.getElementById('profile-chip-dot');
     els.profileChipLabel = document.getElementById('profile-chip-label');
     els.cookieImportFile = document.getElementById('cookie-import-file');
     els.siteIndicator = document.getElementById('site-indicator');
@@ -208,7 +206,11 @@
         text: '就此开会话',
       });
       els.sessionHereBtn.disabled = true;
-      els.menuBtn.parentNode.insertBefore(els.sessionHereBtn, els.menuBtn);
+      const anchor =
+        els.downloadsBtn && els.downloadsBtn.parentNode === els.menuBtn.parentNode
+          ? els.downloadsBtn
+          : els.menuBtn;
+      anchor.parentNode.insertBefore(els.sessionHereBtn, anchor);
     }
     els.bookmarksBar = document.getElementById('bookmarks-bar');
     els.content = document.getElementById('content');
@@ -1063,7 +1065,7 @@
     if (sameId(id, DEFAULT_PROFILE_ID)) return defaultProfile();
     const found = findProfileById(id);
     if (found) return found;
-    return { id: String(id), name: String(id), color: '#64748b', isDefault: false, missing: true };
+    return { id: String(id), name: String(id), color: '#747474', isDefault: false, missing: true };
   }
 
   /** Profile used to pick a webview partition; unknown non-default profiles stay unloaded. */
@@ -1195,9 +1197,9 @@
     const title =
       opts.title ||
       (opts.purpose === 'openBookmark'
-        ? '在这个配置里打开书签'
+        ? '选择账号配置打开书签'
         : opts.purpose === 'openLink'
-          ? '在这个配置里打开链接'
+          ? '选择账号配置打开链接'
           : '选择账号配置');
     openModal({
       title,
@@ -1601,7 +1603,6 @@
       els.profileChip.setAttribute('aria-label', `账号配置：${activeProfile.name}`);
       els.profileChip.dataset.profileId = activeProfile.id;
       els.profileChip.style.setProperty('--profile-color', color);
-      if (els.profileChipDot) els.profileChipDot.style.background = color;
       if (els.profileChipLabel) els.profileChipLabel.textContent = activeProfile.name;
     }
 
@@ -3245,8 +3246,8 @@
     } else if (linkUrl) {
       fragment.append(
         pageMenuItem('在新标签页打开链接', openInTab(linkUrl)),
-        pageMenuItem('在这个配置里打开', () =>
-          openProfilePickerForUrl(linkUrl, '在这个配置里打开链接', 'openLink'),
+        pageMenuItem('选择账号配置打开', () =>
+          openProfilePickerForUrl(linkUrl, '选择账号配置打开链接', 'openLink'),
         ),
         pageMenuItem('复制链接地址', () => void copyToClipboard(linkUrl)),
       );
@@ -4014,8 +4015,8 @@
     closePageMenu();
     els.pageMenu.replaceChildren(
       pageMenuItem('在新标签页打开', () => openBookmarkInNewTab(target)),
-      pageMenuItem('在这个配置里打开', () =>
-        openProfilePickerForUrl(target, '在这个配置里打开书签', 'openBookmark'),
+      pageMenuItem('选择账号配置打开', () =>
+        openProfilePickerForUrl(target, '选择账号配置打开书签', 'openBookmark'),
       ),
       pageMenuItem('复制链接地址', () => void copyToClipboard(target)),
     );

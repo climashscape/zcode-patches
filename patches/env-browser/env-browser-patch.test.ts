@@ -3001,6 +3001,19 @@ describe('env-browser main payload lifecycle', () => {
       activeTabId: string | null;
     };
     expect(internalList.activeTabId).toBe(internal.id);
+
+    for (const panel of ['downloads', 'cookies']) {
+      const url = `zcode://${panel}`;
+      const created = (await harness.call('tabs', 'create', [{ url, activate: true }])) as {
+        id: string;
+        url: string;
+      };
+      expect(created.url).toBe(url);
+      const listedTabs = (await harness.call('tabs', 'list')) as {
+        activeTabId: string | null;
+      };
+      expect(listedTabs.activeTabId).toBe(created.id);
+    }
   });
 
   it('wires webview preload, protocol allowlist and own-window navigation guards', async () => {
@@ -5062,18 +5075,18 @@ describe('env-browser Firefox local import', () => {
       {
         id: 'default',
         name: '默认配置',
-        color: '#3b82f6',
+        color: '#4099ff',
         isDefault: true,
         partition: 'persist:zcode-embedded-browser',
       },
     ]);
 
-    const created = (await harness.call('profiles', 'create', [{ name: '工作', color: '#22c55e' }])) as {
+    const created = (await harness.call('profiles', 'create', [{ name: '工作', color: '#46bf72' }])) as {
       ok: boolean;
       profile: { id: string; name: string; color: string; partition: string };
     };
     expect(created.ok).toBe(true);
-    expect(created.profile).toMatchObject({ name: '工作', color: '#22c55e' });
+    expect(created.profile).toMatchObject({ name: '工作', color: '#46bf72' });
     const profileId = created.profile.id;
     expect(created.profile.partition).toBe(`persist:zcode-env-browser-profile-${profileId}`);
 
@@ -5084,7 +5097,7 @@ describe('env-browser Firefox local import', () => {
     const recolored = (await harness.call('profiles', 'setColor', [profileId, '#EF4444'])) as {
       profile: { color: string };
     };
-    expect(recolored.profile.color).toBe('#ef4444');
+    expect(recolored.profile.color).toBe('#ff5c5c');
     const savedProfiles = JSON.parse(readFileSync(join(stateDir, 'profiles.json'), 'utf8')) as {
       schemaVersion: number;
       profiles: Array<{ id: string; name: string; color: string }>;
@@ -5092,7 +5105,7 @@ describe('env-browser Firefox local import', () => {
     expect(savedProfiles.schemaVersion).toBe(1);
     expect(savedProfiles.profiles.find((profile) => profile.id === profileId)).toMatchObject({
       name: '工作账号',
-      color: '#ef4444',
+      color: '#ff5c5c',
     });
     await expect(Promise.resolve(harness.call('profiles', 'remove', ['default']))).rejects.toThrow(
       /默认配置不可删除/,

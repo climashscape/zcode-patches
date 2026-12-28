@@ -13,14 +13,14 @@ const PUSH_ANCHOR =
   'n.pendingInputs.push(k),vmi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
 
 const INSERTED_BRANCH =
-  'if(!a&&globalThis.__zcodePatchesQueueSendNowSteer?.enabled?.()===!0&&b.kind==="sendText"&&(b.attachments?.length??0)===0&&b.highspeed===void 0&&!zy(b.modelSelection?.providerId)&&o.app.runtime.getActiveTurnInfo?.()){' +
+  'if(!a&&globalThis.__zcodePatchesQueueSendNowSteer?.enabled?.()===!0&&b.kind==="sendText"&&b.highspeed===void 0&&!zy(b.modelSelection?.providerId)&&o.app.runtime.getActiveTurnInfo?.()){' +
   'if(!await o.app.reserveQueueItem(n.queueItemId,i,l))throw new qGe(n.queueItemId);' +
   'p=!0;' +
   'let __zpIntent=C8t(b,b.text);' +
   '__zpIntent.requestedDelivery="guide";' +
   'delete __zpIntent.admittedDelivery;' +
   'delete __zpIntent.fallbackReasonCode;' +
-  'let __zpSteer=await o.app.steerTurn(b.text,{delivery:"guide",inputId:b.sourceCommandId,intent:__zpIntent,...(b.toolDisallowlist?{toolDisallowlist:b.toolDisallowlist}:{})});' +
+  'let __zpSteer=await o.app.steerTurn(b.text,{delivery:"guide",inputId:b.sourceCommandId,intent:__zpIntent,...(b.attachments?.length?{attachments:b.attachments}:{}),...(b.toolDisallowlist?{toolDisallowlist:b.toolDisallowlist}:{})});' +
   'if(__zpSteer&&__zpSteer.kind==="queued")return;' +
   'p=!1,await o.app.releaseQueueItemReservation(n.queueItemId,i,l)}';
 
@@ -46,18 +46,18 @@ function escapeRegExp(value: string): string {
 /**
  * Queue mode's "send now" action preempts the active turn: it stops the
  * running execution and starts the queued item as a new turn. With this unit
- * enabled, pressing "send now" on a plain text queue item instead converts
- * that item in place into a guide (steer) pending input for the active turn;
- * the CLI's normal guide drain then injects it after the next tool call
- * without interrupting the turn. Attachments, goal/compact items, highspeed
+ * enabled, pressing "send now" on a queue item instead converts that item in
+ * place into a guide (steer) pending input for the active turn, carrying any
+ * attachment refs; the CLI's normal guide drain then injects it after the
+ * next tool call without interrupting the turn. goal/compact items, highspeed
  * items and idle queues keep the official promotion path.
  */
 export const queueSendNowSteer: PatchUnit = {
   id: ID,
   title: { zh: '队列立即改为引导', en: 'Queue send-now as steer' },
   description: {
-    zh: 'CLI 补丁：点击队列项的「立即」时，把普通文本项原地变成当前轮的引导（steer）输入，在下一轮工具调用后生效，不再强停当前轮；附件项、goal/compact、加速项与无运行中轮时保持官方提升行为。默认关闭，实验性。',
-    en: 'CLI patch: clicking a queue item send-now converts a plain text item in place into a guide steer input for the active turn, delivered after the next tool call without stopping the turn; attachment, goal/compact, highspeed items and idle queues keep the official promotion path. Off by default, experimental.',
+    zh: 'CLI 补丁：点击队列项的「立即」时，把文本项（含带图片等附件的消息）原地变成当前轮的引导（steer）输入，保留附件引用，在下一轮工具调用后生效，不再强停当前轮；goal/compact、加速项与无运行中轮时保持官方提升行为。默认关闭，实验性。',
+    en: 'CLI patch: clicking a queue item send-now converts a text item (including messages with image or file attachments) in place into a guide steer input for the active turn, keeping its attachment refs, delivered after the next tool call without stopping the turn; goal/compact items, highspeed items and idle queues keep the official promotion path. Off by default, experimental.',
   },
   targets: [CLI],
   defaultEnabled: false,

@@ -325,7 +325,7 @@ function createMockBridge(options: MockOptions = {}) {
     {
       id: 'default',
       name: '默认配置',
-      color: '#3b82f6',
+      color: '#4099ff',
       isDefault: true,
       partition: 'persist:zcode-embedded-browser',
     },
@@ -587,7 +587,7 @@ function createMockBridge(options: MockOptions = {}) {
         const profile: MockProfile = {
           id: `p-${index}`,
           name: String(input?.name || '未命名配置'),
-          color: String(input?.color || '#3b82f6'),
+          color: String(input?.color || '#4099ff'),
           isDefault: false,
           partition: `persist:zcode-env-browser-profile-p-${index}`,
         };
@@ -1397,8 +1397,8 @@ describe('独立浏览器界面', () => {
       'tabstrip',
       'new-tab-btn',
       'address-form',
-      'downloads-btn',
       'session-here-btn',
+      'downloads-btn',
       'menu-btn',
     ]);
     expect(document.querySelector('#session-toggle')).toBeNull();
@@ -2115,7 +2115,7 @@ describe('独立浏览器界面', () => {
     const bookmarkMenu = qa<HTMLButtonElement>('#page-menu .menu-item');
     expect(bookmarkMenu.map((node) => node.textContent?.trim())).toEqual([
       '在新标签页打开',
-      '在这个配置里打开',
+      '选择账号配置打开',
       '复制链接地址',
     ]);
     expect(state.tabs.length).toBe(createdBefore);
@@ -3092,7 +3092,7 @@ describe('能力界面槽位', () => {
     expect(menu.hidden).toBe(false);
     expect(labels()).toEqual([
       '在新标签页打开链接',
-      '在这个配置里打开',
+      '选择账号配置打开',
       '复制链接地址',
       '用 Motrix 下载链接',
       '后退',
@@ -3450,8 +3450,8 @@ describe('能力界面槽位', () => {
       tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user', profileId: 'p-1' }],
       activeTabId: 'u1',
       profiles: [
-        { id: 'p-1', name: '工作', color: '#22c55e' },
-        { id: 'p-2', name: '个人', color: '#ef4444' },
+        { id: 'p-1', name: '工作', color: '#46bf72' },
+        { id: 'p-2', name: '个人', color: '#ff5c5c' },
       ],
       profileMatches: ['default', 'p-1'],
       tree: {
@@ -3483,13 +3483,13 @@ describe('能力界面槽位', () => {
     });
     await settle();
     const linkMenu = qa<HTMLButtonElement>('#page-menu .page-menu-item').find(
-      (node) => node.textContent?.trim() === '在这个配置里打开',
+      (node) => node.textContent?.trim() === '选择账号配置打开',
     );
     expect(linkMenu).toBeTruthy();
     if (linkMenu) click(linkMenu);
     await settle();
     expect(q<HTMLElement>('#modal-root').hidden).toBe(false);
-    expect(q('.modal-dialog').textContent).toContain('在这个配置里打开链接');
+    expect(q('.modal-dialog').textContent).toContain('选择账号配置打开链接');
     const pickerItems = qa<HTMLButtonElement>('.profile-picker-item');
     expect(pickerItems.map((node) => node.dataset.profileId)).toEqual(['default', 'p-1', 'p-2']);
     expect(q('.profile-picker-item[data-profile-id="default"]').textContent).toContain('此站点有 Cookie');
@@ -3510,12 +3510,12 @@ describe('能力界面槽位', () => {
     );
     await settle();
     const bookmarkMenu = qa<HTMLButtonElement>('#page-menu .page-menu-item').find(
-      (node) => node.textContent?.trim() === '在这个配置里打开',
+      (node) => node.textContent?.trim() === '选择账号配置打开',
     );
     expect(bookmarkMenu).toBeTruthy();
     if (bookmarkMenu) click(bookmarkMenu);
     await settle();
-    expect(q('.modal-dialog').textContent).toContain('在这个配置里打开书签');
+    expect(q('.modal-dialog').textContent).toContain('选择账号配置打开书签');
     click(q('.profile-picker-item[data-profile-id="default"]'));
     await settle();
     expect(lastCall(state, 'tabs', 'create')?.args[0]).toEqual({
@@ -3538,7 +3538,7 @@ describe('能力界面槽位', () => {
     const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: '', title: '新标签页', owner: 'user', profileId: 'default' }],
       activeTabId: 'u1',
-      profiles: [{ id: 'p-2', name: '小号', color: '#8b5cf6' }],
+      profiles: [{ id: 'p-2', name: '小号', color: '#7b5ce5' }],
       profileMatches: ['default', 'p-2'],
     });
     startBrowser(bridge);
@@ -3562,7 +3562,7 @@ describe('能力界面槽位', () => {
     const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
       activeTabId: 'u1',
-      profiles: [{ id: 'p-2', name: '工作', color: '#22c55e' }],
+      profiles: [{ id: 'p-2', name: '工作', color: '#46bf72' }],
       cookies: [
         {
           domain: '.example.com',
@@ -3586,14 +3586,14 @@ describe('能力界面槽位', () => {
     click(q('[data-testid="profile-create"]'));
     await settle();
     setInput(q<HTMLInputElement>('[data-profile-field="name"]'), '购物');
-    const colorInput = q<HTMLInputElement>('.color-swatch-input[value="#8b5cf6"]');
+    const colorInput = q<HTMLInputElement>('.color-swatch-input[value="#7b5ce5"]');
     colorInput.checked = true;
     colorInput.dispatchEvent(new Event('change', { bubbles: true }));
     submitForm(q<HTMLFormElement>('.modal-dialog form'));
     await settle();
     expect(lastCall(state, 'profiles', 'create')?.args[0]).toEqual({
       name: '购物',
-      color: '#8b5cf6',
+      color: '#7b5ce5',
     });
     expect(q('[data-profile-card]').textContent).toContain('购物');
 
@@ -3615,12 +3615,12 @@ describe('能力界面槽位', () => {
     );
     if (colorBtn) click(colorBtn);
     await settle();
-    const nextColor = q<HTMLInputElement>('.color-swatch-input[value="#ef4444"]');
+    const nextColor = q<HTMLInputElement>('.color-swatch-input[value="#ff5c5c"]');
     nextColor.checked = true;
     nextColor.dispatchEvent(new Event('change', { bubbles: true }));
     submitForm(q<HTMLFormElement>('.modal-dialog form'));
     await settle();
-    expect(lastCall(state, 'profiles', 'setColor')?.args).toEqual([createdId, '#ef4444']);
+    expect(lastCall(state, 'profiles', 'setColor')?.args).toEqual([createdId, '#ff5c5c']);
 
     const deleteRow = qa<HTMLElement>('.profile-row').find((row) => row.textContent?.includes('购物账号'));
     const deleteBtn = Array.from(deleteRow?.querySelectorAll<HTMLButtonElement>('.btn') || []).find(
@@ -3733,7 +3733,7 @@ describe('能力界面槽位', () => {
         },
       ],
       activeTabId: 'u1',
-      profiles: [{ id: 'p-2', name: '工作', color: '#22c55e' }],
+      profiles: [{ id: 'p-2', name: '工作', color: '#46bf72' }],
     });
     failedBridge.bridge.profiles.list = () => Promise.reject(new Error('profiles down'));
     startBrowser(failedBridge.bridge);

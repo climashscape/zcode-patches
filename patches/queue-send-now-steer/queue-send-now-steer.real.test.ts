@@ -18,5 +18,6 @@ real('queue-send-now-steer unit on the installed client CLI bundle', () => {
     expect(cli).toContain('__zcodePatchesQueueSendNowSteer?.enabled?.()===!0');
     expect(cli).toContain('__zpIntent.requestedDelivery="guide"');
     expect(cli).toContain('let __zpOld=globalThis.__zcodePatchesQueueSendNowSteer');
+    expect(cli).toContain('...(b.attachments?.length?{attachments:b.attachments}:{})');
   }, 180_000);
 });
