@@ -36,6 +36,7 @@ import { envKernel } from './env-kernel/patch.js';
 import { envBrowser } from './env-browser/patch.js';
 import { envSession } from './env-session/patch.js';
 import { eventTasks } from './event-tasks/patch.js';
+import { queueSendNowSteer } from './queue-send-now-steer/patch.js';
 
 /**
  * The patch queue. The order here is the order tail appends land in, so a unit
@@ -82,4 +83,5 @@ export const QUEUE: PatchUnit[] = [
   envSession,
   gitWorkbench,
   eventTasks,
+  queueSendNowSteer,
 ];

@@ -19,5 +19,13 @@ real('git-session-scope unit on the installed client', () => {
     expect(renderer).toContain('__zpSideState');
     const services = build.entries.get('/out/renderer/assets/subagentsStore-BmnoGcsg.js')!;
     expect(services).toContain('wrapServices');
+    const main = build.entries.get('/out/main/index.js')!;
+    expect(main).toContain('zcode-patches:git-session-scope');
+    expect(main).toContain('zp:git-scope:sync');
+    const host = build.entries.get('/out/host/index.js')!;
+    expect(host).toContain('__zcodePatchesGitScopeHost');
+    expect(host).toContain('resolveSessionDirectories');
+    const preload = build.entries.get('/out/preload/index.cjs')!;
+    expect(preload).toContain('zcodePatchesGitScopeSync');
   }, 180_000);
 });

@@ -1,7 +1,15 @@
 import { fail } from '../../src/engine/errors.js';
 import { locate, locateOne, type Located } from '../../src/engine/locate.js';
 import { resolveTargets } from '../../src/engine/session.js';
-import { RENDERER_CSS, RENDERER_JS, type PatchContext, type PatchUnit } from '../../src/engine/unit.js';
+import {
+  HOST,
+  MAIN,
+  PRELOAD,
+  RENDERER_CSS,
+  RENDERER_JS,
+  type PatchContext,
+  type PatchUnit,
+} from '../../src/engine/unit.js';
 
 import css from './styles.css.js';
 
@@ -35,7 +43,7 @@ export const gitSessionScope: PatchUnit = {
     zh: '在非仓库容器工作区中按会话绑定当前 Git 仓库：嵌套仓库发现、草稿选仓、会话内自动跟随与手动锁定、git 请求路径适配、分支/摘要/worktree 入口恢复。',
     en: 'Binds the current Git repository per session inside a non-repository container workspace: nested-repo discovery, draft picker, auto-follow and manual lock, git request remapping and recovered branch/summary/worktree surfaces.',
   },
-  targets: [RENDERER_JS, RENDERER_CSS],
+  targets: [MAIN, PRELOAD, HOST, RENDERER_JS, RENDERER_CSS],
   optionalEntries: [SUBAGENTS_ENTRY],
   defaultEnabled: false,
   experimental: true,
@@ -44,8 +52,14 @@ export const gitSessionScope: PatchUnit = {
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const entry = targets[RENDERER_JS];
-    if (!entry || !targets[RENDERER_CSS]) {
-      return fail('target-missing', `${ID} needs the renderer bundle and stylesheet`);
+    const main = targets[MAIN];
+    const preload = targets[PRELOAD];
+    const host = targets[HOST];
+    if (!entry || !targets[RENDERER_CSS] || !main || !preload || !host) {
+      return fail(
+        'target-missing',
+        `${ID} needs the renderer bundle, stylesheet, main, preload and host bundles`,
+      );
     }
     const text = ctx.text(entry);
     const react = capture(
@@ -271,6 +285,25 @@ export const gitSessionScope: PatchUnit = {
       'registerBaseServices:t=>e({baseServices:globalThis.__zcodePatchesGitScope?.wrapServices?.(t)??t})',
       'base services gitService adapter',
     );
+
+    // 8. Remote/mobile sessions: host-visible session repo binding and directory merge.
+    replaceLiteral(
+      ctx,
+      host,
+      'async resolveSessionDirectories(s,a){let c=await t(a);return c?c.resolveSessionDirectories(s):(await e.repository()).resolveSessionDirectories(s)},async prepareSession(s){',
+      'async resolveSessionDirectories(s,a){let c=await t(a),__zp=await(c?c.resolveSessionDirectories(s):(await e.repository()).resolveSessionDirectories(s));if(!c)try{let __zr=await globalThis.__zcodePatchesGitScopeHost?.repoFor?.(s.taskId,s.workspacePath);if(typeof __zr==="string"&&__zr!==__zp.workspacePath&&!(__zp.additionalDirectories??[]).includes(__zr))return{...__zp,additionalDirectories:[...(__zp.additionalDirectories??[]),__zr]}}catch(error){}return __zp},async prepareSession(s){',
+      'host session directories merge',
+    );
+    if (/\b(?:const|let|var|function)\s+require\b/.test(ctx.text(preload))) {
+      return fail('symbol-ambiguous', `${ID}: the preload bundle shadows require`);
+    }
+    ctx.appendPayload(preload, 'preload', { host: { electron: 'require("electron")' } });
+    const createRequire = ctx.symbols(main).importedLocals('createRequire')[0];
+    if (!createRequire) {
+      return fail('symbol-missing', `${ID}: the main bundle does not import createRequire`);
+    }
+    ctx.appendPayload(main, 'main', { host: { require: `${createRequire}(import.meta.url)` } });
+    ctx.appendPayload(host, 'host');
 
     ctx.appendPayload(entry, 'index', { host: { React: react, store } });
     ctx.appendCss(css);

@@ -10,6 +10,7 @@ import {
   toolFamily,
   type ReaddirEntry,
 } from './paths.js';
+import { buildScopeSyncState, type ScopeSyncState } from './sync.js';
 
 export interface WorkspaceTaskMeta {
   taskId: string;
@@ -213,8 +214,10 @@ export class GitScopeRuntime {
   private readonly isEnabled: () => boolean;
   private readonly getFileService: () => FileServiceLike | undefined;
   private readonly storage: StorageLike | null;
+  private readonly sync: ((state: ScopeSyncState) => void) | undefined;
   private readonly now: () => number;
   readonly scanTtlMs: number;
+  private lastSyncJson = '';
 
   private bindings: Record<string, SessionState> = {};
   private persistedRepos: Record<string, { repos: string[]; at: number }> = {};
@@ -242,6 +245,7 @@ export class GitScopeRuntime {
     isEnabled: () => boolean;
     getFileService?: () => FileServiceLike | undefined;
     storage?: StorageLike | null;
+    sync?: (state: ScopeSyncState) => void;
     now?: () => number;
     scanTtlMs?: number;
   }) {
@@ -251,9 +255,11 @@ export class GitScopeRuntime {
       options.getFileService ??
       (() => this.baseServices?.fileService ?? this.store.getState().baseServices?.fileService);
     this.storage = options.storage ?? null;
+    this.sync = options.sync;
     this.now = options.now ?? (() => Date.now());
     this.scanTtlMs = options.scanTtlMs ?? SCAN_TTL_MS;
     this.load();
+    this.emitSync();
   }
 
   private load(): void {
@@ -273,23 +279,41 @@ export class GitScopeRuntime {
   }
 
   private save(): void {
-    if (!this.storage) return;
-    try {
-      const keys = Object.keys(this.bindings);
-      if (keys.length > MAX_BINDINGS) {
-        const ordered = keys
-          .map((key) => ({ key, updatedAt: this.bindings[key]!.updatedAt }))
-          .sort((a, b) => b.updatedAt - a.updatedAt);
-        for (const drop of ordered.slice(KEEP_BINDINGS)) delete this.bindings[drop.key];
+    if (this.storage) {
+      try {
+        const keys = Object.keys(this.bindings);
+        if (keys.length > MAX_BINDINGS) {
+          const ordered = keys
+            .map((key) => ({ key, updatedAt: this.bindings[key]!.updatedAt }))
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          for (const drop of ordered.slice(KEEP_BINDINGS)) delete this.bindings[drop.key];
+        }
+        const payload: PersistedShape = {
+          version: 1,
+          bindings: this.bindings,
+          repos: this.persistedRepos,
+        };
+        this.storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Storage can be unavailable or full; the in-memory state still works.
       }
-      const payload: PersistedShape = {
-        version: 1,
-        bindings: this.bindings,
-        repos: this.persistedRepos,
-      };
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    }
+    this.emitSync();
+  }
+
+  /** Publish the effective repo map so host/remote Git requests see the same session binding. */
+  private emitSync(): void {
+    if (!this.sync) return;
+    const state = buildScopeSyncState(this.isEnabled(), this.bindings, (sessionId) =>
+      this.effectiveRepo(sessionId),
+    );
+    const serialized = JSON.stringify(state);
+    if (serialized === this.lastSyncJson) return;
+    this.lastSyncJson = serialized;
+    try {
+      this.sync(state);
     } catch {
-      // Storage can be unavailable or full; the in-memory state still works.
+      // A missing bridge must not break the local binding.
     }
   }
 
@@ -299,6 +323,7 @@ export class GitScopeRuntime {
 
   /** Re-run dependent Git views after an external switch or settings change. */
   refresh(): void {
+    this.emitSync();
     this.notify();
   }
 

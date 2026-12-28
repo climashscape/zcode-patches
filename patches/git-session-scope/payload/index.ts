@@ -7,6 +7,14 @@ interface GitScopeHost {
   store: StoreLike;
 }
 
+interface GitScopeSyncBridge {
+  sync(state: unknown): Promise<unknown> | undefined;
+}
+
+interface GitScopeSyncGlobal {
+  zcodePatchesGitScopeSync?: GitScopeSyncBridge;
+}
+
 interface GitScopeGlobalApi {
   wrapServices(services: ServicesLike): ServicesLike;
   observeFrame(frame: unknown, deliveryKind?: string): void;
@@ -44,11 +52,29 @@ function isEnabled(): boolean {
   return globalThis.__zcodePatches?.flags?.[UNIT_ID] === true;
 }
 
+function syncBridge(): GitScopeSyncBridge | null {
+  try {
+    return (globalThis as GitScopeSyncGlobal).zcodePatchesGitScopeSync ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export default function install(host: GitScopeHost, _data: unknown): void {
   const runtime = new GitScopeRuntime({
     store: host.store,
     isEnabled,
     storage: storage(),
+    sync(state) {
+      const bridge = syncBridge();
+      if (!bridge || typeof bridge.sync !== 'function') return;
+      try {
+        const result = bridge.sync(state);
+        if (result && typeof result.catch === 'function') void result.catch(() => undefined);
+      } catch {
+        // The preload bridge may be absent in a non-app window; local state still works.
+      }
+    },
   });
   globalThis.__zcodePatches?.subscribe?.(() => runtime.refresh());
   const components = createSelectorComponents(host.React, runtime, isEnabled);

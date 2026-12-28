@@ -4,6 +4,7 @@
 
 ### Added
 
+- New experimental `queue-send-now-steer` CLI unit: pressing “send now” on a plain text queued message converts that item in place into a guide steer input for the running turn, so it is injected after the next tool call instead of stopping the executing turn; attachments, goal/compact items, highspeed items and idle queues keep the official send-now promotion path.
 - New experimental `event-tasks` unit: adds an Event tasks tab beside Scheduled tasks in the Automations page. Event sources are not preset: each task carries its own source module (inline ESM script or local module path) that decides what counts as an event; each fired event opens a new conversation with the configured prompt, workspace, model and permission mode, remembers seen events, supports debounce, busy merge/queue/drop and an hourly cap, records run history and counts, and exposes `event_tasks` MCP tools plus a source-module guide so tasks can be created or edited from chat.
 
 ### Changed
@@ -12,6 +13,7 @@
 
 ### Fixed
 
+- `git-session-scope` syncs each session's bound repository to the host, and the host adds it to the session's resolved directories, so the unpatched mobile Web remote-control page (and other remote clients) shows the same session Git state and commit actions as the desktop app.
 - `env-browser` swaps a site's server-rendered light/dark theme stylesheet link on the first page load (for example Bilibili's `bili-theme/light.css` to `dark.css`), so pages follow the browser theme immediately instead of staying light until a manual refresh.
 - The standalone ZCode Browser and ZCode's built-in browser now synchronize cookie changes both ways through a private spool in the browser state directory, applying remote cookies live with retry on failed applies and refreshing matching pages only while their window has focus, so a login or logout made in one browser appears in the other instead of waiting for a network-service restart or bouncing reloads between the two.
 - `git-workbench` commit history shows every ref badge on a commit instead of folding refs beyond three into a `+N` counter.
