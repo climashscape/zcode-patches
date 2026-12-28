@@ -115,17 +115,22 @@ describe('event-tasks renderer payload', () => {
     expect(root.querySelector('[data-zp-event-panel]')).not.toBeNull();
     expect(root.querySelector('[data-testid="event-tasks-list"]')).not.toBeNull();
     expect(root.textContent).toContain('邮件整理');
+    expect(root.querySelector('[data-zp-event-actions]')).toBeNull();
 
     tab!.click();
     await wait(80);
     expect(root.getAttribute('data-zp-event-view')).toBe('events');
     expect(tab!.className).toBe('tab-active bg-selected');
     expect(root.querySelector('[data-testid="event-tasks-list"]')!.textContent).toContain('邮件整理');
+    expect(root.querySelector('[data-testid="event-tasks-refresh"]')).not.toBeNull();
+    const actions = root.querySelector<HTMLElement>('[data-zp-event-actions]');
+    expect(actions?.parentElement?.className).toBe('tabs-wrap');
 
     const officialTab = root.querySelectorAll<HTMLButtonElement>('[data-testid="offpeak-tab"] button')[0]!;
     officialTab.click();
     await wait(80);
     expect(root.getAttribute('data-zp-event-view')).toBeNull();
+    expect(root.querySelector('[data-zp-event-actions]')).toBeNull();
 
     tab!.click();
     await wait(80);
@@ -156,9 +161,18 @@ describe('event-tasks renderer payload', () => {
     expect(input.source).toEqual({ code: 'export default function (ctx) { return { stop() {} }; }' });
     expect(root.querySelector('[data-testid="event-tasks-list"]')!.textContent).toContain('新任务标题');
     expect(root.textContent).toContain('内联脚本');
+    expect(root.querySelector('[data-testid="event-task-menu"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="event-task-run"]')).toBeNull();
 
-    root.querySelector<HTMLButtonElement>('[data-testid="event-task-history"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-testid="event-task-menu"]')!.click();
+    await wait(40);
+    const menu = document.querySelector<HTMLElement>('.zpe-menu');
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent).toContain('立即运行');
+    expect(document.querySelector('[data-testid="event-task-toggle"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-testid="event-task-history"]')!.click();
     await wait(100);
+    expect(document.querySelector('.zpe-menu')).toBeNull();
     expect(bridge.runs).toHaveBeenCalled();
     expect(root.textContent).toContain('文件变化：/ws/inbox.txt');
     expect(root.textContent).toContain('运行历史');
@@ -210,20 +224,34 @@ describe('event-tasks renderer payload', () => {
 
     const root = document.querySelector<HTMLElement>('[data-automations-content]')!;
     const standalone = root.querySelector<HTMLButtonElement>('[data-testid="event-tasks-tab-standalone"]');
+    const scheduled = root.querySelector<HTMLButtonElement>('[data-testid="scheduled-tasks-tab-standalone"]');
     expect(standalone).not.toBeNull();
+    expect(scheduled).not.toBeNull();
+    expect(standalone!.getAttribute('aria-pressed')).toBe('false');
+    expect(scheduled!.getAttribute('aria-pressed')).toBe('true');
+    expect(scheduled!.className).toContain('is-active');
     standalone!.click();
     await wait(80);
     expect(root.getAttribute('data-zp-event-view')).toBe('events');
     expect(standalone!.getAttribute('aria-pressed')).toBe('true');
-    standalone!.click();
+    expect(scheduled!.getAttribute('aria-pressed')).toBe('false');
+    expect(root.querySelector('[data-testid="event-tasks-create"]')).not.toBeNull();
+    scheduled!.click();
     await wait(80);
     expect(root.getAttribute('data-zp-event-view')).toBeNull();
     expect(standalone!.getAttribute('aria-pressed')).toBe('false');
+    expect(scheduled!.getAttribute('aria-pressed')).toBe('true');
+    expect(root.querySelector('[data-zp-event-actions]')).toBeNull();
+
+    standalone!.click();
+    await wait(80);
+    expect(root.getAttribute('data-zp-event-view')).toBe('events');
 
     runtime.apply({ flags: { [EVENT_TASKS_UNIT]: false }, values: {} });
     window.dispatchEvent(new Event('zp:change'));
     await wait(100);
     expect(root.querySelector('[data-zp-event-tabbar]')).toBeNull();
     expect(root.querySelector('[data-zp-event-panel]')).toBeNull();
+    expect(root.querySelector('[data-zp-event-actions]')).toBeNull();
   });
 });

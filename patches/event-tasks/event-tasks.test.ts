@@ -142,6 +142,9 @@ describe('event-tasks patch build', () => {
     const css = build.filesOut.get(RENDERER_CSS)!;
     expect(css).toContain('[data-zp-event-panel]');
     expect(css).toContain('data-zp-on~="event-tasks"');
+    expect(css).toContain('> :has(> [data-testid="offpeak-tab"])');
+    expect(css).toContain('> :not([data-testid="offpeak-tab"]):not([data-zp-event-actions])');
+    expect(css).not.toContain('> :not(:has([data-testid="offpeak-tab"]))');
   });
 
   it('composes with env-session on the CLI built-in MCP table', async () => {

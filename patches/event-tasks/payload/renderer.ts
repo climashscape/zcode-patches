@@ -80,9 +80,21 @@ const ROOT_SELECTOR = '[data-automations-content][data-zp-event-workspace]';
 const VIEW_ATTR = 'data-zp-event-view';
 const PANEL_ATTR = 'data-zp-event-panel';
 const TABBAR_ATTR = 'data-zp-event-tabbar';
+const ACTIONS_ATTR = 'data-zp-event-actions';
+
+interface OpenTaskMenu {
+  taskId: string;
+  anchor: HTMLElement;
+  element: HTMLElement;
+  onPointerDown: (event: PointerEvent) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+  onViewportChange: () => void;
+}
 
 let root: HTMLElement | null = null;
 let panel: HTMLElement | null = null;
+let rowActions: HTMLElement | null = null;
+let openMenu: OpenTaskMenu | null = null;
 let eventViewActive = false;
 let wasActive = false;
 let currentScreen: Screen = { kind: 'list' };
@@ -146,6 +158,27 @@ function makeButton(
     onClick();
   });
   return button;
+}
+
+function icon(paths: string[], options: { size?: number; strokeWidth?: number } = {}): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const size = options.size ?? 16;
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', String(options.strokeWidth ?? 1.33));
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
 }
 
 function formatTime(timestamp: number | undefined): string {
@@ -214,13 +247,6 @@ function busyPolicyLabel(policy: BusyPolicy): string {
     case 'drop':
       return pick('丢弃', 'Drop');
   }
-}
-
-function modelLabel(task: EventTask): string {
-  const selection = task.modelSelection;
-  if (!selection) return pick('项目默认模型', 'Project default');
-  const level = selection.options?.reasoningLevel;
-  return `${selection.providerId}/${selection.modelId}${level ? ` · ${level}` : ''}`;
 }
 
 function showNotice(message: string): void {
@@ -346,12 +372,14 @@ function draftFromTask(task: EventTask): FormDraft {
 }
 
 function openList(): void {
+  closeTaskMenu();
   currentScreen = { kind: 'list' };
   formError = '';
   scheduleRender();
 }
 
 function openForm(mode: 'create' | 'edit', task?: EventTask): void {
+  closeTaskMenu();
   const draft = task
     ? draftFromTask(task)
     : emptyDraft(
@@ -366,6 +394,7 @@ function openForm(mode: 'create' | 'edit', task?: EventTask): void {
 }
 
 function openHistory(taskId: string): void {
+  closeTaskMenu();
   currentScreen = { kind: 'history', taskId };
   scheduleRender();
   const api = bridge();
@@ -504,183 +533,339 @@ async function submitForm(draft: FormDraft, mode: 'create' | 'edit', taskId?: st
   }
 }
 
+function closeTaskMenu(): void {
+  if (!openMenu) return;
+  const { element, anchor, onPointerDown, onKeyDown, onViewportChange } = openMenu;
+  document.removeEventListener('pointerdown', onPointerDown, true);
+  document.removeEventListener('keydown', onKeyDown, true);
+  window.removeEventListener('resize', onViewportChange);
+  window.removeEventListener('scroll', onViewportChange, true);
+  element.remove();
+  anchor.setAttribute('aria-expanded', 'false');
+  openMenu = null;
+}
+
+function runTaskNow(task: EventTask): void {
+  const api = bridge();
+  if (!api) return;
+  void api
+    .runNow(task.id)
+    .then((result) => {
+      showNotice(
+        result.started
+          ? pick('已启动运行', 'Run started')
+          : result.queued
+            ? pick('已加入排队', 'Queued')
+            : pick('未能运行（队列已满）', 'Not started (queue is full)'),
+      );
+      void refreshData();
+    })
+    .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
+}
+
+function toggleTask(task: EventTask): void {
+  void bridge()
+    ?.setEnabled(task.id, !task.enabled)
+    .then(() => refreshData())
+    .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
+}
+
+function removeTask(task: EventTask): void {
+  void bridge()
+    ?.remove(task.id)
+    .then(() => {
+      showNotice(pick('事件任务已删除', 'Event task deleted'));
+      void refreshData();
+    })
+    .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
+}
+
+function openTaskMenu(task: EventTask, anchor: HTMLElement): void {
+  if (openMenu?.anchor === anchor) {
+    closeTaskMenu();
+    return;
+  }
+  closeTaskMenu();
+  const menu = make('div', { className: 'zpe-menu', attrs: { role: 'menu' } });
+  const addItem = (
+    label: string,
+    testid: string,
+    paths: string[],
+    action: (button: HTMLButtonElement) => void,
+    danger = false,
+  ): HTMLButtonElement => {
+    const button = make('button', {
+      className: `zpe-menu-item${danger ? ' is-danger' : ''}`,
+      testid,
+      attrs: { role: 'menuitem' },
+    });
+    button.type = 'button';
+    const iconBox = make('span', { className: 'zpe-menu-icon' });
+    iconBox.append(icon(paths));
+    button.append(iconBox, make('span', { className: 'zpe-menu-label', text: label }));
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      action(button);
+    });
+    menu.append(button);
+    return button;
+  };
+  addItem(pick('立即运行', 'Run now'), 'event-task-run', ['M8 5v14l11-7z'], () => {
+    closeTaskMenu();
+    runTaskNow(task);
+  });
+  addItem(
+    pick('历史', 'History'),
+    'event-task-history',
+    ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18', 'M12 7v5l3 2'],
+    () => {
+      closeTaskMenu();
+      openHistory(task.id);
+    },
+  );
+  addItem(pick('编辑', 'Edit'), 'event-task-edit', ['M4 20h4L19 9l-4-4L4 16z', 'M13 6l4 4'], () => {
+    closeTaskMenu();
+    openForm('edit', task);
+  });
+  addItem(
+    task.enabled ? pick('停用', 'Disable') : pick('启用', 'Enable'),
+    'event-task-toggle',
+    task.enabled ? ['M8 5v14', 'M16 5v14'] : ['M8 5v14l11-7z'],
+    () => {
+      closeTaskMenu();
+      toggleTask(task);
+    },
+  );
+  menu.append(make('div', { className: 'zpe-menu-sep', attrs: { role: 'separator' } }));
+  addItem(
+    pendingDeleteId === task.id ? pick('确认删除', 'Confirm delete') : pick('删除', 'Delete'),
+    'event-task-delete',
+    ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+    (button) => {
+      if (pendingDeleteId !== task.id) {
+        pendingDeleteId = task.id;
+        if (pendingDeleteTimer !== undefined) window.clearTimeout(pendingDeleteTimer);
+        pendingDeleteTimer = window.setTimeout(() => {
+          pendingDeleteId = null;
+          pendingDeleteTimer = undefined;
+          if (openMenu?.taskId === task.id) {
+            const label = button.querySelector<HTMLElement>('.zpe-menu-label');
+            if (label) label.textContent = pick('删除', 'Delete');
+          }
+        }, 4000);
+        const label = button.querySelector<HTMLElement>('.zpe-menu-label');
+        if (label) label.textContent = pick('确认删除', 'Confirm delete');
+        return;
+      }
+      pendingDeleteId = null;
+      if (pendingDeleteTimer !== undefined) window.clearTimeout(pendingDeleteTimer);
+      pendingDeleteTimer = undefined;
+      closeTaskMenu();
+      removeTask(task);
+    },
+    true,
+  );
+  document.body.append(menu);
+  const rect = anchor.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = rect.right - menuRect.width;
+  if (left < 8) left = 8;
+  let top = rect.bottom + 4;
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - menuRect.height - 4);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  anchor.setAttribute('aria-expanded', 'true');
+  const onPointerDown = (event: PointerEvent) => {
+    const target = event.target as Node | null;
+    if (target && (menu.contains(target) || anchor.contains(target))) return;
+    closeTaskMenu();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    closeTaskMenu();
+    anchor.focus();
+  };
+  const onViewportChange = () => closeTaskMenu();
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('scroll', onViewportChange, true);
+  openMenu = { taskId: task.id, anchor, element: menu, onPointerDown, onKeyDown, onViewportChange };
+}
+
+function cardStatus(task: EventTask): {
+  label: string;
+  paths: string[];
+  className: string;
+  dimmed: boolean;
+  title: string;
+} {
+  if (!task.enabled) {
+    return {
+      label: pick('已停用', 'Disabled'),
+      paths: ['M8 5v14', 'M16 5v14'],
+      className: 'is-off',
+      dimmed: true,
+      title: statusLabel(task.lastStatus),
+    };
+  }
+  if (task.lastStatus === 'failed') {
+    return {
+      label: statusLabel('failed'),
+      paths: ['M12 4 21 20H3Z', 'M12 10v4', 'M12 17h.01'],
+      className: 'is-failed',
+      dimmed: true,
+      title: task.lastError || statusLabel('failed'),
+    };
+  }
+  if (task.lastStatus === 'running' || task.lastStatus === 'starting') {
+    return {
+      label: statusLabel(task.lastStatus),
+      paths: ['M8 5v14l11-7z'],
+      className: 'is-running',
+      dimmed: false,
+      title: statusLabel(task.lastStatus),
+    };
+  }
+  return {
+    label: pick('已启用', 'Enabled'),
+    paths: ['M5 12l4 4L19 6'],
+    className: 'is-active',
+    dimmed: false,
+    title: statusLabel(task.lastStatus),
+  };
+}
+
+function sourceLabel(source: EventTask['source']): string {
+  if (source.module) {
+    const name = source.module.split('/').filter(Boolean).pop() ?? source.module;
+    return pick(`模块：${name}`, `Module: ${name}`);
+  }
+  return pick('内联脚本', 'Inline script');
+}
+
 function renderTaskCard(task: EventTask): HTMLElement {
   const card = make('div', {
     className: 'zpe-card',
     testid: 'event-task-card',
-    attrs: { 'data-task-id': task.id },
+    attrs: { 'data-task-id': task.id, role: 'button', tabindex: '0' },
   });
-  const head = make('div', { className: 'zpe-card-head' });
-  const titleWrap = make('div', { className: 'zpe-card-title-wrap' });
-  titleWrap.append(
-    make('span', {
-      className: 'zpe-card-title',
-      text: task.title || pick('未命名事件任务', 'Untitled event task'),
-    }),
-    make('span', {
-      className: `zpe-badge ${task.enabled ? 'is-on' : 'is-off'}`,
-      text: task.enabled ? pick('已启用', 'Enabled') : pick('已停用', 'Disabled'),
-    }),
-  );
-  const switchButton = makeButton(
-    task.enabled ? pick('停用', 'Disable') : pick('启用', 'Enable'),
-    'zpe-btn zpe-btn-sm',
-    () => {
-      void bridge()
-        ?.setEnabled(task.id, !task.enabled)
-        .then(() => refreshData())
-        .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
-    },
-    'event-task-toggle',
-  );
-  head.append(titleWrap, switchButton);
-
-  const prompt = make('p', {
-    className: 'zpe-card-prompt',
-    text: task.prompt.length > 180 ? `${task.prompt.slice(0, 180)}…` : task.prompt,
+  const titleText = task.title || pick('未命名事件任务', 'Untitled event task');
+  const promptText = task.prompt.replace(/\s+/g, ' ').trim();
+  const statusInfo = cardStatus(task);
+  const main = make('div', { className: 'zpe-card-main' });
+  const title = make('span', { className: 'zpe-card-title', text: titleText });
+  title.setAttribute('title', titleText);
+  const prompt = make('p', { className: 'zpe-card-prompt', text: promptText });
+  prompt.setAttribute('title', promptText);
+  const footer = make('div', { className: 'zpe-card-footer' });
+  const footerLeft = make('div', { className: 'zpe-card-footer-left' });
+  const status = make('span', {
+    className: `zpe-card-status ${statusInfo.className}`,
+    attrs: { title: statusInfo.title },
   });
-  const meta = make('div', { className: 'zpe-card-meta' });
-  const metaItems = [
-    pick(`事件源：${summarizeSource(task.source, 'zh')}`, `Source: ${summarizeSource(task.source, 'en')}`),
-    pick(`工作区：${task.workspacePath}`, `Workspace: ${task.workspacePath}`),
-    pick(
-      `模型：${modelLabel(task)} · 权限：${modeLabel(task.mode)}`,
-      `Model: ${modelLabel(task)} · Mode: ${modeLabel(task.mode)}`,
-    ),
-    pick(
-      `防抖：${task.debounceMs}ms · 忙时：${busyPolicyLabel(task.busyPolicy)} · 每小时上限：${task.maxPerHour || '不限'}`,
-      `Debounce: ${task.debounceMs}ms · Busy: ${busyPolicyLabel(task.busyPolicy)} · Hourly cap: ${task.maxPerHour || 'off'}`,
-    ),
-  ];
-  for (const text of metaItems) {
-    meta.append(make('span', { className: 'zpe-meta-item', text }));
-  }
-  const state = make('div', { className: 'zpe-card-state' });
-  state.append(
-    make('span', {
-      className: 'zpe-status',
-      text: statusLabel(task.lastStatus),
-      attrs: { 'data-status': task.lastStatus ?? 'idle' },
-    }),
-    make('span', {
-      className: 'zpe-meta-item',
-      text: pick(
-        `已运行 ${task.runCount} 次${task.lastRunAt ? ` · ${formatTime(task.lastRunAt)}` : ''}`,
-        `Runs: ${task.runCount}${task.lastRunAt ? ` · ${formatTime(task.lastRunAt)}` : ''}`,
+  const statusIcon = make('span', { className: 'zpe-icon-box' });
+  statusIcon.append(icon(statusInfo.paths));
+  status.append(statusIcon, make('span', { text: statusInfo.label }));
+  const sourceChip = make('span', {
+    className: `zpe-source-chip${statusInfo.dimmed ? ' is-dimmed' : ''}`,
+    attrs: {
+      title: pick(
+        `事件源：${summarizeSource(task.source, 'zh')}`,
+        `Source: ${summarizeSource(task.source, 'en')}`,
       ),
-    }),
+    },
+  });
+  const sourceIcon = make('span', { className: 'zpe-icon-box' });
+  sourceIcon.append(icon(['M3 12h4l3-7 4 14 3-7h4']));
+  sourceChip.append(
+    sourceIcon,
+    make('span', { className: 'zpe-source-chip-text', text: sourceLabel(task.source) }),
   );
-  if (task.lastError) {
-    state.append(make('span', { className: 'zpe-inline-error', text: task.lastError }));
-  }
+  const runCount = make('span', {
+    className: `zpe-run-count${statusInfo.dimmed ? ' is-dimmed' : ''}`,
+    text: pick(`已运行 ${task.runCount} 次`, `Runs: ${task.runCount}`),
+    attrs: {
+      title: task.lastRunAt
+        ? pick(`上次运行：${formatTime(task.lastRunAt)}`, `Last run: ${formatTime(task.lastRunAt)}`)
+        : pick('尚未运行', 'Never run'),
+    },
+  });
+  footerLeft.append(status, sourceChip);
+  footer.append(footerLeft, runCount);
+  main.append(title, prompt, footer);
 
-  const actions = make('div', { className: 'zpe-card-actions' });
-  const api = bridge();
-  actions.append(
-    makeButton(
-      pick('立即运行', 'Run now'),
-      'zpe-btn zpe-btn-sm',
-      () => {
-        if (!api) return;
-        void api
-          .runNow(task.id)
-          .then((result) => {
-            showNotice(
-              result.started
-                ? pick('已启动运行', 'Run started')
-                : result.queued
-                  ? pick('已加入排队', 'Queued')
-                  : pick('未能运行（队列已满）', 'Not started (queue is full)'),
-            );
-            void refreshData();
-          })
-          .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
-      },
-      'event-task-run',
-    ),
-    makeButton(
-      pick('历史', 'History'),
-      'zpe-btn zpe-btn-sm',
-      () => openHistory(task.id),
-      'event-task-history',
-    ),
-    makeButton(pick('编辑', 'Edit'), 'zpe-btn zpe-btn-sm', () => openForm('edit', task), 'event-task-edit'),
-    makeButton(
-      pendingDeleteId === task.id ? pick('确认删除', 'Confirm delete') : pick('删除', 'Delete'),
-      `zpe-btn zpe-btn-sm ${pendingDeleteId === task.id ? 'zpe-btn-danger' : ''}`,
-      () => {
-        if (pendingDeleteId !== task.id) {
-          pendingDeleteId = task.id;
-          if (pendingDeleteTimer !== undefined) window.clearTimeout(pendingDeleteTimer);
-          pendingDeleteTimer = window.setTimeout(() => {
-            pendingDeleteId = null;
-            pendingDeleteTimer = undefined;
-            scheduleRender();
-          }, 4000);
-          scheduleRender();
-          return;
-        }
-        pendingDeleteId = null;
-        if (pendingDeleteTimer !== undefined) window.clearTimeout(pendingDeleteTimer);
-        pendingDeleteTimer = undefined;
-        void api
-          ?.remove(task.id)
-          .then(() => {
-            showNotice(pick('事件任务已删除', 'Event task deleted'));
-            void refreshData();
-          })
-          .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
-      },
-      'event-task-delete',
-    ),
-  );
+  const menuWrap = make('div', { className: 'zpe-card-menu-wrap' });
+  const menuButton = make('button', {
+    className: 'zpe-card-menu-btn',
+    testid: 'event-task-menu',
+    attrs: {
+      'aria-label': pick('更多操作', 'More actions'),
+      'aria-haspopup': 'menu',
+      'aria-expanded': openMenu?.taskId === task.id ? 'true' : 'false',
+    },
+  });
+  menuButton.type = 'button';
+  menuButton.append(icon(['M5 12h.01', 'M12 12h.01', 'M19 12h.01'], { strokeWidth: 2.5 }));
+  menuButton.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openTaskMenu(task, menuButton);
+  });
+  menuWrap.append(menuButton);
 
-  card.append(head, prompt, meta, state, actions);
+  card.addEventListener('click', () => openForm('edit', task));
+  card.addEventListener('keydown', (event) => {
+    if (event.target !== card) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    openForm('edit', task);
+  });
+  card.append(main, menuWrap);
   return card;
 }
 
 function renderList(container: HTMLElement): void {
-  const toolbar = make('div', { className: 'zpe-toolbar' });
-  const summary = make('span', {
-    className: 'zpe-muted',
-    text: pick(`共 ${tasks.length} 个事件任务`, `${tasks.length} event task${tasks.length === 1 ? '' : 's'}`),
-  });
-  toolbar.append(
-    summary,
-    makeButton(
-      pick('刷新', 'Refresh'),
-      'zpe-btn zpe-btn-sm',
-      () => void refreshData(),
-      'event-tasks-refresh',
-    ),
-    makeButton(
-      pick('新建事件任务', 'New event task'),
-      'zpe-btn zpe-btn-primary',
-      () => openForm('create'),
-      'event-tasks-create',
-    ),
-  );
-  container.append(toolbar);
+  if (tasks.length > 0) {
+    const head = make('div', { className: 'zpe-list-head' });
+    const title = make('h2', { className: 'zpe-list-title' });
+    title.append(
+      make('span', { text: pick('已创建事件任务', 'Created event tasks') }),
+      make('span', { className: 'zpe-count', text: String(tasks.length) }),
+    );
+    head.append(title);
+    container.append(head);
+  }
   if (notice) container.append(make('div', { className: 'zpe-notice', text: notice }));
   if (errorText) container.append(make('div', { className: 'zpe-error', text: errorText }));
 
   if (tasks.length === 0) {
     const empty = make('div', { className: 'zpe-empty' });
-    empty.append(
-      make('p', { text: pick('还没有事件任务', 'No event tasks yet') }),
-      make('p', {
-        className: 'zpe-muted',
-        text: pick(
-          '点击「新建事件任务」手动创建，或在对话中让 agent 用 event_task_* 工具创建、修改。每个任务用自己的事件源模块定义什么算一件事发生。',
-          'Create one here, or ask the agent in chat to create or edit tasks with the event_task_* tools. Each task defines what counts as an event with its own source module.',
-        ),
-      }),
+    const emptyActions = make('div', { className: 'zpe-empty-actions' });
+    emptyActions.append(
       makeButton(
         pick('新建事件任务', 'New event task'),
         'zpe-btn zpe-btn-primary',
         () => openForm('create'),
         'event-tasks-empty-create',
       ),
+    );
+    empty.append(
+      make('p', {
+        className: 'zpe-empty-title',
+        text: pick('还没有事件任务', 'No event tasks yet'),
+      }),
+      make('p', {
+        className: 'zpe-empty-hint',
+        text: pick(
+          '点击「新建事件任务」手动创建，或在对话中让 agent 用 event_task_* 工具创建、修改。每个任务用自己的事件源模块定义什么算一件事发生。',
+          'Create one here, or ask the agent in chat to create or edit tasks with the event_task_* tools. Each task defines what counts as an event with its own source module.',
+        ),
+      }),
+      emptyActions,
     );
     container.append(empty);
     return;
@@ -689,6 +874,56 @@ function renderList(container: HTMLElement): void {
   const list = make('div', { className: 'zpe-list', testid: 'event-tasks-list' });
   for (const task of tasks) list.append(renderTaskCard(task));
   container.append(list);
+}
+
+function buildRowActions(): HTMLElement {
+  const actions = make('div', { className: 'zpe-row-actions', attrs: { [ACTIONS_ATTR]: 'true' } });
+  const refresh = make('button', {
+    className: 'zpe-icon-btn',
+    testid: 'event-tasks-refresh',
+    attrs: {
+      'aria-label': pick('刷新', 'Refresh'),
+      title: pick('刷新', 'Refresh'),
+    },
+  });
+  refresh.type = 'button';
+  refresh.append(icon(['M21 12a9 9 0 1 1-2.64-6.36L21 8', 'M21 3v5h-5'], { size: 14, strokeWidth: 2 }));
+  refresh.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void refreshData();
+  });
+  actions.append(
+    refresh,
+    makeButton(
+      pick('新建事件任务', 'New event task'),
+      'zpe-btn zpe-btn-primary',
+      () => openForm('create'),
+      'event-tasks-create',
+    ),
+  );
+  return actions;
+}
+
+function syncRowActions(): void {
+  if (!root) return;
+  if (!eventViewActive || currentScreen.kind !== 'list') {
+    rowActions?.remove();
+    return;
+  }
+  if (!rowActions) rowActions = buildRowActions();
+  const officialRow = root.querySelector<HTMLElement>('[data-testid="offpeak-tab"]');
+  const host =
+    officialRow && officialRow.parentElement && officialRow.parentElement !== root
+      ? officialRow.parentElement
+      : root.querySelector<HTMLElement>(`[${TABBAR_ATTR}]`);
+  if (!host) {
+    rowActions.remove();
+    return;
+  }
+  if (rowActions.parentElement !== host || host.lastElementChild !== rowActions) {
+    host.append(rowActions);
+  }
 }
 
 function buildField(label: string, control: HTMLElement, hint?: string): HTMLElement {
@@ -1271,29 +1506,19 @@ function renderPanel(): void {
   if (!panel || !root) return;
   const active = flag(EVENT_TASKS_UNIT, false);
   if (!active) {
+    closeTaskMenu();
     panel.replaceChildren();
     root.removeAttribute(VIEW_ATTR);
     return;
   }
+  closeTaskMenu();
   panel.replaceChildren();
-  const head = make('div', { className: 'zpe-head' });
-  const title = make('div', { className: 'zpe-head-title' });
-  title.append(
-    make('h2', { text: pick('事件任务', 'Event tasks') }),
-    make('p', {
-      className: 'zpe-muted',
-      text: pick(
-        '每个任务自带事件源模块，自己定义什么算一件事发生；事件发生后就按设定开一个对话去处理，并记住看过的事件不重复触发。',
-        'Each task carries its own event source module defining what counts as an event; when it fires, open a conversation to handle it and remember seen events so nothing fires twice.',
-      ),
-    }),
-  );
-  head.append(title);
   const body = make('div', { className: 'zpe-body' });
   if (currentScreen.kind === 'list') renderList(body);
   else if (currentScreen.kind === 'form') renderForm(body, currentScreen);
   else renderHistory(body, currentScreen.taskId);
-  panel.append(head, body);
+  panel.append(body);
+  syncRowActions();
 }
 
 function ensureStandaloneTabBar(): void {
@@ -1301,35 +1526,75 @@ function ensureStandaloneTabBar(): void {
   const existing = root.querySelector<HTMLElement>(`[${TABBAR_ATTR}]`);
   const hasOfficial = Boolean(root.querySelector('[data-testid="offpeak-tab"]'));
   if (hasOfficial) {
-    if (existing) existing.remove();
+    existing?.remove();
     return;
   }
-  const label = pick('事件任务', 'Event tasks');
-  if (existing) {
-    const button = existing.querySelector<HTMLButtonElement>('button');
-    if (button && button.textContent !== label) button.textContent = label;
-    return;
+  const scheduledLabel = pick('定时任务', 'Scheduled tasks');
+  const eventLabel = pick('事件任务', 'Event tasks');
+  let bar = existing;
+  if (!bar) {
+    bar = make('div', { className: 'zpe-tabbar', attrs: { [TABBAR_ATTR]: 'true' } });
+    const tabs = make('div', { className: 'zpe-tabbar-tabs' });
+    const scheduled = make('button', {
+      className: 'zpe-tab-btn',
+      text: scheduledLabel,
+      testid: 'scheduled-tasks-tab-standalone',
+    });
+    scheduled.type = 'button';
+    scheduled.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setView(null);
+    });
+    const eventButton = make('button', {
+      className: 'zpe-tab-btn',
+      text: eventLabel,
+      testid: 'event-tasks-tab-standalone',
+    });
+    eventButton.type = 'button';
+    eventButton.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setView('events');
+    });
+    tabs.append(scheduled, eventButton);
+    bar.append(tabs);
+    const header = root.firstElementChild;
+    if (header && header.nextSibling) root.insertBefore(bar, header.nextSibling);
+    else root.append(bar);
   }
-  const bar = make('div', { className: 'zpe-tabbar', attrs: { [TABBAR_ATTR]: 'true' } });
-  const button = make('button', {
-    className: `zpe-tab-btn${eventViewActive ? ' is-active' : ''}`,
-    text: label,
-    testid: 'event-tasks-tab-standalone',
-  });
-  button.type = 'button';
-  button.setAttribute('aria-pressed', eventViewActive ? 'true' : 'false');
-  button.addEventListener('click', () => setView(eventViewActive ? null : 'events'));
-  bar.append(button);
+  const scheduled = bar.querySelector<HTMLButtonElement>('[data-testid="scheduled-tasks-tab-standalone"]');
+  const eventButton = bar.querySelector<HTMLButtonElement>('[data-testid="event-tasks-tab-standalone"]');
+  if (scheduled) {
+    if (scheduled.textContent !== scheduledLabel) scheduled.textContent = scheduledLabel;
+    const cls = `zpe-tab-btn${!eventViewActive ? ' is-active' : ''}`;
+    if (scheduled.className !== cls) scheduled.className = cls;
+    const pressed = !eventViewActive ? 'true' : 'false';
+    if (scheduled.getAttribute('aria-pressed') !== pressed) scheduled.setAttribute('aria-pressed', pressed);
+  }
+  if (eventButton) {
+    if (eventButton.textContent !== eventLabel) eventButton.textContent = eventLabel;
+    const cls = `zpe-tab-btn${eventViewActive ? ' is-active' : ''}`;
+    if (eventButton.className !== cls) eventButton.className = cls;
+    const pressed = eventViewActive ? 'true' : 'false';
+    if (eventButton.getAttribute('aria-pressed') !== pressed)
+      eventButton.setAttribute('aria-pressed', pressed);
+  }
   const header = root.firstElementChild;
-  if (header && header.nextSibling) root.insertBefore(bar, header.nextSibling);
-  else root.append(bar);
+  if (header && header !== bar && bar.previousElementSibling !== header) {
+    if (header.nextSibling) root.insertBefore(bar, header.nextSibling);
+    else root.append(bar);
+  }
 }
 
 function ensureTabButton(): void {
   if (!root) return;
   ensureStandaloneTabBar();
   const row = root.querySelector<HTMLElement>('[data-testid="offpeak-tab"]');
-  if (!row) return;
+  if (!row) {
+    syncRowActions();
+    return;
+  }
   let button = row.querySelector<HTMLButtonElement>('[data-testid="event-tasks-tab"]');
   if (!button) {
     button = make('button', { className: 'zpe-tab-btn', testid: 'event-tasks-tab' });
@@ -1382,24 +1647,18 @@ function ensureTabButton(): void {
       true,
     );
   }
+  syncRowActions();
 }
 
 function setView(view: 'events' | null): void {
+  closeTaskMenu();
   eventViewActive = view === 'events';
   if (root) {
     if (eventViewActive) root.setAttribute(VIEW_ATTR, 'events');
     else root.removeAttribute(VIEW_ATTR);
   }
   ensureTabButton();
-  const standalone = root?.querySelector<HTMLElement>(`[${TABBAR_ATTR}] button`);
-  if (standalone) {
-    const nextClass = `zpe-tab-btn${eventViewActive ? ' is-active' : ''}`;
-    if (standalone.className !== nextClass) standalone.className = nextClass;
-    const pressed = eventViewActive ? 'true' : 'false';
-    if (standalone.getAttribute('aria-pressed') !== pressed) {
-      standalone.setAttribute('aria-pressed', pressed);
-    }
-  }
+  syncRowActions();
   if (eventViewActive) {
     if (currentScreen.kind === 'list') {
       void refreshData();
@@ -1426,14 +1685,26 @@ function ensurePanel(): void {
 }
 
 function teardown(): void {
+  closeTaskMenu();
   if (root) root.removeAttribute(VIEW_ATTR);
   panel?.remove();
   panel = null;
+  rowActions?.remove();
+  rowActions = null;
   root = null;
   eventViewActive = false;
   wasActive = false;
+  currentScreen = { kind: 'list' };
+  notice = '';
+  errorText = '';
+  formError = '';
+  pendingDeleteId = null;
+  if (pendingDeleteTimer !== undefined) {
+    window.clearTimeout(pendingDeleteTimer);
+    pendingDeleteTimer = undefined;
+  }
   for (const node of document.querySelectorAll(
-    `[data-testid="event-tasks-tab"], [data-testid="event-tasks-tab-standalone"], [${TABBAR_ATTR}], [${PANEL_ATTR}]`,
+    `[data-testid="event-tasks-tab"], [data-testid="event-tasks-tab-standalone"], [data-testid="scheduled-tasks-tab-standalone"], [${TABBAR_ATTR}], [${PANEL_ATTR}], [${ACTIONS_ATTR}]`,
   )) {
     node.remove();
   }
@@ -1454,7 +1725,7 @@ function mount(): void {
   if (!active || !nextRoot) {
     if (!active) {
       const injected = document.querySelector(
-        `[data-testid="event-tasks-tab"], [data-testid="event-tasks-tab-standalone"], [${TABBAR_ATTR}], [${PANEL_ATTR}]`,
+        `[data-testid="event-tasks-tab"], [data-testid="event-tasks-tab-standalone"], [data-testid="scheduled-tasks-tab-standalone"], [${TABBAR_ATTR}], [${PANEL_ATTR}], [${ACTIONS_ATTR}]`,
       );
       if (root || panel || injected) teardown();
       else wasActive = false;
