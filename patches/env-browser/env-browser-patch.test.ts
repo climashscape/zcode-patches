@@ -14,7 +14,7 @@ import {
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 
@@ -320,6 +320,7 @@ interface FakeElectronHarness {
   revealedPaths: string[];
   execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }>;
   cookieJar: Map<string, Record<string, unknown>>;
+  partitionJars: Map<string, Map<string, Record<string, unknown>>>;
   cookiePartition: { value: string };
   sessionFetch: { handler: ((url: string, init?: unknown) => unknown) | null };
   protocolHandlers: Map<string, (request: unknown) => unknown>;
@@ -340,6 +341,7 @@ interface FakeElectronHarness {
   setNativeTheme(dark: boolean): void;
   emitCookieChange(cookie: Record<string, unknown>, removed?: boolean): void;
   emitSession(event: string, ...args: unknown[]): void;
+  setClearStorageFailure(partition: string, error: Error | null): void;
 }
 
 function createFakeElectron(): FakeElectronHarness {
@@ -355,7 +357,18 @@ function createFakeElectron(): FakeElectronHarness {
   const nativeThemeListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const execCalls: Array<{ file: string; args: string[]; options: { timeout?: number } }> = [];
   const cookieJar = new Map<string, Record<string, unknown>>();
+  const partitionJars = new Map<string, Map<string, Record<string, unknown>>>();
+  partitionJars.set('persist:zcode-embedded-browser', cookieJar);
+  const jarForPartition = (partition: string): Map<string, Record<string, unknown>> => {
+    let jar = partitionJars.get(partition);
+    if (!jar) {
+      jar = new Map<string, Record<string, unknown>>();
+      partitionJars.set(partition, jar);
+    }
+    return jar;
+  };
   const cookiePartition = { value: '' };
+  let clearStorageFailure: { partition: string; error: Error } | null = null;
   const sessionFetch: { handler: ((url: string, init?: unknown) => unknown) | null } = { handler: null };
   const protocolHandlers = new Map<string, (request: unknown) => unknown>();
   const cookieKey = (domain: string, pathValue: string, name: string): string =>
@@ -364,8 +377,11 @@ function createFakeElectron(): FakeElectronHarness {
   const emitCookieChange = (cookie: Record<string, unknown>, removed = false): void => {
     for (const listener of [...cookieListeners]) listener({}, cookie, 'explicit', removed);
   };
-  const cookies = {
-    get: () => Promise.resolve([...cookieJar.values()].map((cookie) => ({ ...cookie }))),
+  const createCookiesApi = (
+    jar: Map<string, Record<string, unknown>>,
+    listeners?: Set<(...args: unknown[]) => void>,
+  ) => ({
+    get: () => Promise.resolve([...jar.values()].map((cookie) => ({ ...cookie }))),
     set: (details: {
       url: string;
       name: string;
@@ -391,28 +407,29 @@ function createFakeElectron(): FakeElectronHarness {
         sameSite: details.sameSite || 'unspecified',
       };
       if (details.expirationDate !== undefined) cookie.expirationDate = details.expirationDate;
-      cookieJar.set(cookieKey(domain, pathValue, details.name), cookie);
+      jar.set(cookieKey(domain, pathValue, details.name), cookie);
       return Promise.resolve();
     },
     remove: (url: string, name: string) => {
       const parsed = new URL(url);
       const host = parsed.hostname;
-      for (const [key, cookie] of [...cookieJar.entries()]) {
+      for (const [key, cookie] of [...jar.entries()]) {
         const domain = typeof cookie.domain === 'string' ? cookie.domain : '';
         if (cookie.name === name && (domain === host || domain === `.${host}` || host.endsWith(domain))) {
-          cookieJar.delete(key);
+          jar.delete(key);
         }
       }
       return Promise.resolve();
     },
     flushStore: () => Promise.resolve(),
     on(event: string, listener: (...args: unknown[]) => void) {
-      if (event === 'changed') cookieListeners.add(listener);
+      if (event === 'changed') listeners?.add(listener);
     },
     removeListener(event: string, listener: (...args: unknown[]) => void) {
-      if (event === 'changed') cookieListeners.delete(listener);
+      if (event === 'changed') listeners?.delete(listener);
     },
-  };
+  });
+  const cookies = createCookiesApi(cookieJar, cookieListeners);
   let nextWindowId = 100;
 
   class FakeWindow implements FakeBrowserWindow {
@@ -531,12 +548,23 @@ function createFakeElectron(): FakeElectronHarness {
     session: {
       fromPartition(partition: string) {
         cookiePartition.value = partition;
+        const jar = jarForPartition(partition);
+        const partitionCookies =
+          partition === 'persist:zcode-embedded-browser' ? cookies : createCookiesApi(jar);
         return {
-          cookies,
-          clearStorageData: () => {
-            cookieJar.clear();
+          cookies: partitionCookies,
+          clearStorageData: (options?: unknown) => {
+            if (clearStorageFailure && clearStorageFailure.partition === partition) {
+              return Promise.reject(clearStorageFailure.error);
+            }
+            const record =
+              options && typeof options === 'object' ? (options as Record<string, unknown>) : null;
+            const storages = record && Array.isArray(record.storages) ? record.storages : null;
+            if (!storages || storages.includes('cookies')) jar.clear();
             return Promise.resolve();
           },
+          clearCache: () => Promise.resolve(),
+          clearAuthCache: () => Promise.resolve(),
           fetch: (url: string, init?: unknown) => {
             if (!sessionFetch.handler) return Promise.reject(new Error('session fetch unavailable'));
             return Promise.resolve(sessionFetch.handler(url, init));
@@ -642,6 +670,7 @@ function createFakeElectron(): FakeElectronHarness {
     revealedPaths,
     execCalls,
     cookieJar,
+    partitionJars,
     cookiePartition,
     sessionFetch,
     protocolHandlers,
@@ -655,6 +684,9 @@ function createFakeElectron(): FakeElectronHarness {
     setNativeTheme,
     emitCookieChange,
     emitSession,
+    setClearStorageFailure(partition: string, error: Error | null) {
+      clearStorageFailure = error ? { partition, error } : null;
+    },
   };
 }
 
@@ -1357,13 +1389,18 @@ describe('env-browser launcher mode', () => {
     const wrapper = readFileSync(mainScriptPath, 'utf8');
     expect(() => new Script(wrapper)).not.toThrow();
     const ownUserDataDir = join(envRoot, 'apps', 'browser', 'runtime-userdata', key);
+    const sessionDataDir = join(stateDir, 'session-data');
     expect(statSync(ownUserDataDir).mode & 0o777).toBe(0o700);
+    expect(statSync(sessionDataDir).mode & 0o777).toBe(0o700);
     expect(wrapper).toContain("const { app } = require('electron');");
     expect(wrapper).toContain("const fs = require('node:fs');");
     expect(wrapper).toContain("const path = require('node:path');");
     expect(wrapper).toContain(`app.setPath('userData', ${JSON.stringify(ownUserDataDir)});`);
     expect(wrapper).toContain(
-      `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
+      `try { fs.mkdirSync(${JSON.stringify(sessionDataDir)}, { recursive: true, mode: 0o700 }); } catch {}`,
+    );
+    expect(wrapper).toContain(
+      `try { app.setPath('sessionData', ${JSON.stringify(sessionDataDir)}); } catch {}`,
     );
     expect(wrapper).toContain(`const sharedSessionDir = ${JSON.stringify(zcodeUserData)};`);
     expect(wrapper).toContain(
@@ -1371,7 +1408,7 @@ describe('env-browser launcher mode', () => {
     );
     expect(wrapper).toContain("const sharedCookies = path.join(sharedPartition, 'Cookies');");
     expect(wrapper).toContain(
-      `const privatePartition = path.join(${JSON.stringify(ownUserDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
+      `const privatePartition = path.join(${JSON.stringify(sessionDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
     );
     expect(wrapper).toContain('fs.symlinkSync(sharedCookies, privateCookies);');
     expect(wrapper).toContain('if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }');
@@ -1411,16 +1448,19 @@ describe('env-browser launcher mode', () => {
     expect((globalThis as { __zcodeEnvBrowser?: BrowserController }).__zcodeEnvBrowser).toBe(controller);
   });
 
-  it('keeps private session storage and symlinks only the shared Cookies database from Electron sessionData', async () => {
-    const { harness, controller, envRoot } = setupLauncher({ enabled: true, omitZcodeUserData: true });
+  it('keeps stable private session storage and symlinks only the shared Cookies database from Electron sessionData', async () => {
+    const { harness, controller, stateDir } = setupLauncher({
+      enabled: true,
+      omitZcodeUserData: true,
+    });
     await controller.ready;
     const spawn = harness.spawnCalls[0]!;
     const runtimeRoot = dirname(spawn.command);
     const wrapper = readFileSync(join(runtimeRoot, 'resources', 'app', 'main.cjs'), 'utf8');
-    const ownUserDataDir = join(envRoot, 'apps', 'browser', 'runtime-userdata', basename(runtimeRoot));
+    const sessionDataDir = join(stateDir, 'session-data');
     expect(wrapper).toContain('const sharedSessionDir = "/tmp/zcode-fake-session";');
     expect(wrapper).toContain(
-      `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
+      `try { app.setPath('sessionData', ${JSON.stringify(sessionDataDir)}); } catch {}`,
     );
     expect(wrapper).toContain('fs.symlinkSync(sharedCookies, privateCookies);');
     expect(wrapper).toContain('fs.mkdirSync(sharedPartition, { recursive: true, mode: 0o700 });');
@@ -4805,6 +4845,227 @@ describe('env-browser Firefox local import', () => {
     };
     expect(afterDelete.backups.some((item) => item.path === extra.path)).toBe(false);
     expect(() => harness.call('cookies', 'deleteBackup', ['/tmp/outside-backup'])).toThrow(/备份路径无效/);
+  });
+
+  it('creates, renames, recolors and removes account profiles with isolated sessions', async () => {
+    const { harness, controller, stateDir } = setup({ enabled: true });
+    await controller.ready;
+    const initial = (await harness.call('profiles', 'list')) as {
+      ok: boolean;
+      profiles: Array<{ id: string; name: string; color: string; isDefault?: boolean; partition?: string }>;
+    };
+    expect(initial.profiles).toEqual([
+      {
+        id: 'default',
+        name: '默认配置',
+        color: '#3b82f6',
+        isDefault: true,
+        partition: 'persist:zcode-embedded-browser',
+      },
+    ]);
+
+    const created = (await harness.call('profiles', 'create', [{ name: '工作', color: '#22c55e' }])) as {
+      ok: boolean;
+      profile: { id: string; name: string; color: string; partition: string };
+    };
+    expect(created.ok).toBe(true);
+    expect(created.profile).toMatchObject({ name: '工作', color: '#22c55e' });
+    const profileId = created.profile.id;
+    expect(created.profile.partition).toBe(`persist:zcode-env-browser-profile-${profileId}`);
+
+    const renamed = (await harness.call('profiles', 'rename', [profileId, '工作账号'])) as {
+      profile: { name: string };
+    };
+    expect(renamed.profile.name).toBe('工作账号');
+    const recolored = (await harness.call('profiles', 'setColor', [profileId, '#EF4444'])) as {
+      profile: { color: string };
+    };
+    expect(recolored.profile.color).toBe('#ef4444');
+    const savedProfiles = JSON.parse(readFileSync(join(stateDir, 'profiles.json'), 'utf8')) as {
+      schemaVersion: number;
+      profiles: Array<{ id: string; name: string; color: string }>;
+    };
+    expect(savedProfiles.schemaVersion).toBe(1);
+    expect(savedProfiles.profiles.find((profile) => profile.id === profileId)).toMatchObject({
+      name: '工作账号',
+      color: '#ef4444',
+    });
+    await expect(Promise.resolve(harness.call('profiles', 'remove', ['default']))).rejects.toThrow(
+      /默认配置不可删除/,
+    );
+
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/', profileId, activate: true },
+    ])) as EnvBrowserTabInfo;
+    expect(tab.profileId).toBe(profileId);
+    const storedTabs = JSON.parse(readFileSync(join(stateDir, 'tabs.json'), 'utf8')) as {
+      tabs: Array<{ id: string; profileId?: string }>;
+    };
+    expect(storedTabs.tabs.find((item) => item.id === tab.id)?.profileId).toBe(profileId);
+
+    const added = (await harness.call('cookies', 'add', [
+      { domain: '.example.com', name: 'sid', value: 'work', path: '/', secure: true },
+      profileId,
+    ])) as { ok: boolean; backup: string };
+    expect(added.ok).toBe(true);
+    const partition = `persist:zcode-env-browser-profile-${profileId}`;
+    expect(harness.partitionJars.get(partition)?.size).toBe(1);
+    expect(harness.cookieJar.size).toBe(0);
+    const defaults = (await harness.call('cookies', 'list', ['default'])) as { cookies: unknown[] };
+    expect(defaults.cookies).toHaveLength(0);
+    await harness.call('cookies', 'add', [
+      { domain: 'other.example.com', name: 'pref', value: '1', path: '/' },
+      'default',
+    ]);
+    const available = (await harness.call('profiles', 'availableForUrl', ['https://www.example.com/a'])) as {
+      matches: string[];
+    };
+    expect(available.matches).toEqual([profileId]);
+
+    harness.setClearStorageFailure(partition, new Error('clear denied'));
+    await expect(Promise.resolve(harness.call('profiles', 'remove', [profileId]))).rejects.toThrow(
+      'clear denied',
+    );
+    const afterFailure = (await harness.call('profiles', 'list')) as {
+      profiles: Array<{ id: string }>;
+    };
+    expect(afterFailure.profiles.some((profile) => profile.id === profileId)).toBe(true);
+    expect(harness.partitionJars.get(partition)?.size).toBe(1);
+    harness.setClearStorageFailure(partition, null);
+
+    const removed = (await harness.call('profiles', 'remove', [profileId])) as {
+      ok: boolean;
+      removedTabs: number;
+    };
+    expect(removed).toMatchObject({ ok: true, removedTabs: 0 });
+    expect(harness.partitionJars.get(partition)?.size).toBe(0);
+    const tabsAfter = (await harness.call('tabs', 'list')) as EnvBrowserTabsPayload;
+    expect(tabsAfter.tabs.some((item) => item.id === tab.id)).toBe(false);
+    const after = (await harness.call('profiles', 'list')) as { profiles: Array<{ id: string }> };
+    expect(after.profiles.map((profile) => profile.id)).toEqual(['default']);
+  });
+
+  it('manages single cookies per profile with automatic backups, import and export', async () => {
+    const { harness, controller, temp } = setup({ enabled: true });
+    await controller.ready;
+    const created = (await harness.call('profiles', 'create', [{ name: '小号', color: '#8b5cf6' }])) as {
+      profile: { id: string };
+    };
+    const profileId = created.profile.id;
+    const backupRoot = join(temp, 'cookie-backups', 'profiles', profileId);
+
+    const added = (await harness.call('cookies', 'add', [
+      {
+        domain: '.example.org',
+        name: 'token',
+        value: 'abc',
+        path: '/',
+        secure: true,
+        httpOnly: false,
+        sameSite: 'lax',
+      },
+      profileId,
+    ])) as { ok: boolean; backup: string };
+    expect(added.ok).toBe(true);
+    expect(added.backup.startsWith(backupRoot)).toBe(true);
+    expect(existsSync(added.backup)).toBe(true);
+    const listed = (await harness.call('cookies', 'list', [profileId])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(listed.cookies).toEqual([
+      expect.objectContaining({
+        domain: '.example.org',
+        name: 'token',
+        value: 'abc',
+        path: '/',
+        secure: true,
+        httpOnly: false,
+        sameSite: 'lax',
+      }),
+    ]);
+
+    const updated = (await harness.call('cookies', 'update', [
+      { domain: '.example.org', name: 'token', path: '/' },
+      { value: 'def', httpOnly: true, expirationDate: 1893456000 },
+      profileId,
+    ])) as { ok: boolean; cookie: Record<string, unknown>; backup: string };
+    expect(updated.cookie).toMatchObject({ value: 'def', httpOnly: true, expirationDate: 1893456000 });
+    const afterUpdate = (await harness.call('cookies', 'list', [profileId])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(afterUpdate.cookies[0]).toMatchObject({ value: 'def', httpOnly: true });
+
+    await harness.call('cookies', 'add', [
+      { domain: '.example.net', name: 'pref', value: 'zh', path: '/', secure: false },
+      profileId,
+    ]);
+    const jsonExport = (await harness.call('cookies', 'exportJson', [profileId])) as string;
+    expect(JSON.parse(jsonExport)).toMatchObject({
+      schemaVersion: 1,
+      profileId,
+      cookies: expect.arrayContaining([
+        expect.objectContaining({ domain: '.example.org', name: 'token', value: 'def' }),
+        expect.objectContaining({ domain: '.example.net', name: 'pref', value: 'zh' }),
+      ]),
+    });
+    const netscape = (await harness.call('cookies', 'exportNetscape', [profileId])) as string;
+    expect(netscape).toContain('.example.org\tTRUE\t/\tTRUE\t1893456000\ttoken\tdef');
+
+    const removed = (await harness.call('cookies', 'remove', [
+      { domain: '.example.org', name: 'token', path: '/' },
+      profileId,
+    ])) as { ok: boolean; removed: number; backup: string };
+    expect(removed).toMatchObject({ ok: true, removed: 1 });
+    const afterRemove = (await harness.call('cookies', 'list', [profileId])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(afterRemove.cookies).toHaveLength(1);
+
+    const importedNetscape = (await harness.call('cookies', 'importFile', [
+      '# Netscape HTTP Cookie File\n#HttpOnly_.import.example\tTRUE\t/\tTRUE\t0\timp\tval\n',
+      profileId,
+    ])) as { imported: number; failed: number; backup: string };
+    expect(importedNetscape).toMatchObject({ imported: 1, failed: 0 });
+    const afterImport = (await harness.call('cookies', 'list', [profileId])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(afterImport.cookies.find((cookie) => cookie.name === 'imp')).toMatchObject({
+      domain: '.import.example',
+      value: 'val',
+      httpOnly: true,
+      secure: true,
+    });
+    const importedJson = (await harness.call('cookies', 'importFile', [
+      JSON.stringify({ cookies: [{ domain: 'json.example', name: 'j', value: 'v', path: '/' }] }),
+      profileId,
+    ])) as { imported: number };
+    expect(importedJson.imported).toBe(1);
+
+    const backups = (await harness.call('cookies', 'listBackups', [profileId])) as {
+      backups: Array<{ path: string; count: number }>;
+    };
+    expect(backups.backups.length).toBeGreaterThanOrEqual(6);
+    const undone = (await harness.call('cookies', 'undo', [profileId])) as { restored: number };
+    expect(undone.restored).toBeGreaterThanOrEqual(1);
+    const afterUndo = (await harness.call('cookies', 'list', [profileId])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(afterUndo.cookies.some((cookie) => cookie.name === 'j')).toBe(false);
+    expect(afterUndo.cookies.some((cookie) => cookie.name === 'imp')).toBe(true);
+
+    await harness.call('cookies', 'add', [
+      { domain: '.default.example', name: 'keep', value: '1', path: '/' },
+      'default',
+    ]);
+    const cleared = (await harness.call('cookies', 'clearAll', [profileId])) as { ok: boolean };
+    expect(cleared.ok).toBe(true);
+    expect(
+      ((await harness.call('cookies', 'list', [profileId])) as { cookies: unknown[] }).cookies,
+    ).toHaveLength(0);
+    const defaultAfter = (await harness.call('cookies', 'list', ['default'])) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(defaultAfter.cookies).toHaveLength(1);
   });
 
   it('runs capability actions and exposes host page and download channels', async () => {

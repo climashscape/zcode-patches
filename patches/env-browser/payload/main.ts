@@ -157,6 +157,7 @@ import {
   CAPABILITY_SCHEME,
   CAPABILITY_SCHEME_HOST,
   CAPABILITY_WORLD_ID,
+  DEFAULT_BROWSER_PROFILE_ID,
   ENV_BROWSER_HANDOFF_ARG,
   ENV_BROWSER_IPC,
   ENV_BROWSER_UNIT,
@@ -166,6 +167,7 @@ import {
   type EnvBrowserCapabilityResponse,
   type EnvBrowserOpenSessionHandoff,
   type EnvBrowserPageContextMenu,
+  type EnvBrowserProfileInfo,
   type EnvBrowserTabInfo,
   type EnvBrowserTabsPayload,
   type EnvBrowserTranslationResponse,
@@ -328,6 +330,8 @@ interface ElectronWebRequestLike {
 interface ElectronBrowserSessionLike {
   cookies?: ElectronCookiesLike;
   clearStorageData?(options?: unknown): Promise<unknown>;
+  clearCache?(): Promise<unknown>;
+  clearAuthCache?(): Promise<unknown>;
   fetch?(url: string, init?: unknown): Promise<unknown>;
   webRequest?: ElectronWebRequestLike;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -464,7 +468,30 @@ interface StoredTab {
   url: string;
   title: string;
   faviconUrl?: string;
+  profileId?: string;
 }
+
+interface BrowserProfile {
+  id: string;
+  name: string;
+  color: string;
+}
+
+const DEFAULT_PROFILE_NAME = '默认配置';
+const DEFAULT_PROFILE_COLOR = '#3b82f6';
+const PROFILE_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const PROFILE_COLORS = [
+  '#ef4444',
+  '#f97316',
+  '#eab308',
+  '#22c55e',
+  '#06b6d4',
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#64748b',
+] as const;
+const MAX_PROFILE_NAME_LENGTH = 40;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_CAPABILITY_FILES = 100;
@@ -1271,6 +1298,7 @@ function cloneTab(tab: EnvBrowserTabInfo): EnvBrowserTabInfo {
     title: tab.title,
     owner: tab.owner,
     loading: tab.loading,
+    profileId: tab.profileId ?? DEFAULT_BROWSER_PROFILE_ID,
   };
   if (tab.faviconUrl !== undefined) copy.faviconUrl = tab.faviconUrl;
   if (tab.sessionId !== undefined) copy.sessionId = tab.sessionId;
@@ -1290,6 +1318,9 @@ function normalizeStoredTab(raw: unknown): StoredTab | null {
     title: typeof record.title === 'string' ? record.title : '',
   };
   if (typeof record.faviconUrl === 'string') tab.faviconUrl = record.faviconUrl;
+  if (typeof record.profileId === 'string' && record.profileId.trim()) {
+    tab.profileId = record.profileId.trim();
+  }
   return tab;
 }
 
@@ -1379,6 +1410,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const themePreferenceFile = join(stateDir, 'theme-mode.json');
   const downloadsFile = join(stateDir, 'downloads.json');
   const browserSettingsFile = join(stateDir, 'browser-settings.json');
+  const profilesFile = join(stateDir, 'profiles.json');
   const reloadPollIntervalMs = resolveReloadPollInterval(data.pollIntervalMs);
   const browserIpcDirs: BrowserIpcPaths = browserIpcPaths(stateDir, join);
   const browserIpcFs = fs as unknown as BrowserIpcFs;
@@ -1714,6 +1746,231 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     : null;
 
   // -------------------------------------------------------------------------
+  // Account profiles
+  // -------------------------------------------------------------------------
+
+  let browserProfiles: BrowserProfile[] | null = null;
+
+  function defaultProfileRecord(): BrowserProfile {
+    return {
+      id: DEFAULT_BROWSER_PROFILE_ID,
+      name: DEFAULT_PROFILE_NAME,
+      color: DEFAULT_PROFILE_COLOR,
+    };
+  }
+
+  function normalizeProfileName(raw: unknown): string {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) throw new Error('配置名称不能为空');
+    if (value.length > MAX_PROFILE_NAME_LENGTH) {
+      throw new Error(`配置名称不能超过 ${MAX_PROFILE_NAME_LENGTH} 个字符`);
+    }
+    return value;
+  }
+
+  function normalizeProfileColor(raw: unknown, fallback: string): string {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    return PROFILE_COLOR_PATTERN.test(value) ? value.toLowerCase() : fallback;
+  }
+
+  function normalizeStoredProfile(raw: unknown): BrowserProfile | null {
+    const record = readObject(raw);
+    if (!record) return null;
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    if (!id || !SAFE_SEGMENT.test(id)) return null;
+    const isDefault = id === DEFAULT_BROWSER_PROFILE_ID;
+    let name = isDefault ? DEFAULT_PROFILE_NAME : '未命名配置';
+    if (typeof record.name === 'string' && record.name.trim()) {
+      name = record.name.trim().slice(0, MAX_PROFILE_NAME_LENGTH);
+    }
+    const color = normalizeProfileColor(record.color, isDefault ? DEFAULT_PROFILE_COLOR : PROFILE_COLORS[0]);
+    return { id, name, color };
+  }
+
+  function ensureProfilesLoaded(): BrowserProfile[] {
+    if (browserProfiles) return browserProfiles;
+    const profiles: BrowserProfile[] = [];
+    try {
+      if (fs.existsSync(profilesFile)) {
+        const parsed = readObject(JSON.parse(fs.readFileSync(profilesFile, 'utf8')));
+        const list = parsed && Array.isArray(parsed.profiles) ? parsed.profiles : [];
+        for (const item of list) {
+          const profile = normalizeStoredProfile(item);
+          if (!profile) continue;
+          const existingIndex = profiles.findIndex((entry) => entry.id === profile.id);
+          if (existingIndex >= 0) profiles[existingIndex] = profile;
+          else profiles.push(profile);
+        }
+      }
+    } catch (error) {
+      logBrowser(`load profiles failed: ${errorMessage(error)}`);
+    }
+    const defaultIndex = profiles.findIndex((profile) => profile.id === DEFAULT_BROWSER_PROFILE_ID);
+    if (defaultIndex < 0) {
+      profiles.unshift(defaultProfileRecord());
+    } else if (defaultIndex > 0) {
+      profiles.unshift(profiles.splice(defaultIndex, 1)[0]!);
+    }
+    browserProfiles = profiles;
+    return profiles;
+  }
+
+  function saveProfiles(nextProfiles: BrowserProfile[]): void {
+    ensurePrivateDir(fs, stateDir);
+    writeFileAtomic(
+      fs,
+      profilesFile,
+      `${JSON.stringify({ schemaVersion: 1, profiles: nextProfiles }, null, 2)}\n`,
+      0o600,
+    );
+    browserProfiles = nextProfiles;
+  }
+
+  function partitionForProfileId(profileId: string): string {
+    return profileId === DEFAULT_BROWSER_PROFILE_ID
+      ? SHARED_COOKIE_PARTITION
+      : `persist:zcode-env-browser-profile-${profileId}`;
+  }
+
+  function profileView(profile: BrowserProfile): EnvBrowserProfileInfo {
+    return {
+      id: profile.id,
+      name: profile.name,
+      color: profile.color,
+      isDefault: profile.id === DEFAULT_BROWSER_PROFILE_ID,
+      partition: partitionForProfileId(profile.id),
+    };
+  }
+
+  function findProfile(raw: unknown): BrowserProfile | undefined {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (!id) return undefined;
+    return ensureProfilesLoaded().find((profile) => profile.id === id);
+  }
+
+  function requireProfile(raw: unknown): BrowserProfile {
+    const id = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : DEFAULT_BROWSER_PROFILE_ID;
+    const profile = findProfile(id);
+    if (!profile) throw new Error('账号配置不存在');
+    return profile;
+  }
+
+  function profilesCall(method: string, args: unknown[]): unknown {
+    switch (method) {
+      case 'list':
+        return { ok: true, profiles: ensureProfilesLoaded().map(profileView) };
+      case 'create': {
+        const input = readObject(args[0]) ?? {};
+        const profiles = ensureProfilesLoaded();
+        const name = normalizeProfileName(input.name);
+        const fallbackColor = PROFILE_COLORS[profiles.length % PROFILE_COLORS.length]!;
+        const color = normalizeProfileColor(input.color, fallbackColor);
+        let id = '';
+        do {
+          id = `p-${crypto.randomBytes(4).toString('hex')}`;
+        } while (profiles.some((profile) => profile.id === id));
+        const profile: BrowserProfile = { id, name, color };
+        saveProfiles([...profiles, profile]);
+        return { ok: true, profile: profileView(profile) };
+      }
+      case 'rename': {
+        const id = nonEmptyString(args[0], 'profile id');
+        const profiles = ensureProfilesLoaded();
+        const profile = requireProfile(id);
+        const name = normalizeProfileName(args[1]);
+        const updated: BrowserProfile = { ...profile, name };
+        saveProfiles(profiles.map((entry) => (entry.id === profile.id ? updated : entry)));
+        return { ok: true, profile: profileView(updated) };
+      }
+      case 'setColor': {
+        const id = nonEmptyString(args[0], 'profile id');
+        const profiles = ensureProfilesLoaded();
+        const profile = requireProfile(id);
+        const rawColor = typeof args[1] === 'string' ? args[1].trim() : '';
+        if (!PROFILE_COLOR_PATTERN.test(rawColor)) throw new Error('颜色格式无效');
+        const updated: BrowserProfile = { ...profile, color: rawColor.toLowerCase() };
+        saveProfiles(profiles.map((entry) => (entry.id === profile.id ? updated : entry)));
+        return { ok: true, profile: profileView(updated) };
+      }
+      case 'remove':
+        return (async () => {
+          const id = nonEmptyString(args[0], 'profile id');
+          const profile = requireProfile(id);
+          if (profile.id === DEFAULT_BROWSER_PROFILE_ID) throw new Error('默认配置不可删除');
+          const profiles = ensureProfilesLoaded();
+          let removedTabs = 0;
+          for (const tab of [...tabs]) {
+            if (tab.owner === 'session') continue;
+            if ((tab.profileId ?? DEFAULT_BROWSER_PROFILE_ID) === profile.id) {
+              const guest = guestForTab(tab.id);
+              closeTab(tab.id);
+              try {
+                guest?.destroy?.();
+              } catch {
+                // The renderer may already have destroyed the guest webview.
+              }
+              removedTabs += 1;
+            }
+          }
+          const sessionApi = electron?.session?.fromPartition?.(partitionForProfileId(profile.id));
+          if (sessionApi?.clearStorageData) await sessionApi.clearStorageData();
+          if (sessionApi?.clearCache) await sessionApi.clearCache();
+          if (sessionApi?.clearAuthCache) await sessionApi.clearAuthCache();
+          const sessionData =
+            electron?.app?.getPath?.('sessionData') || electron?.app?.getPath?.('userData') || '';
+          if (isSafeAbsolutePath(sessionData)) {
+            const partitionsRoot = join(sessionData, 'Partitions');
+            const dirName = partitionForProfileId(profile.id).replace(/^persist:/, '');
+            const target = join(partitionsRoot, dirName);
+            if (target !== partitionsRoot && isPathWithin(partitionsRoot, target)) {
+              fs.rmSync(target, { recursive: true, force: true });
+            }
+          }
+          const backupRoot = cookiesBackupRoot();
+          const profileBackups = join(backupRoot, 'profiles', profile.id);
+          if (profileBackups !== backupRoot && isPathWithin(backupRoot, profileBackups)) {
+            fs.rmSync(profileBackups, { recursive: true, force: true });
+          }
+          saveProfiles(profiles.filter((entry) => entry.id !== profile.id));
+          return { ok: true, removedTabs };
+        })();
+      case 'availableForUrl':
+        return (async () => {
+          const rawUrl = typeof args[0] === 'string' ? args[0].trim() : '';
+          let host = '';
+          try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              return { ok: true, matches: [] };
+            }
+            host = parsed.hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
+          } catch {
+            return { ok: true, matches: [] };
+          }
+          if (!host) return { ok: true, matches: [] };
+          const matches: string[] = [];
+          for (const profile of ensureProfilesLoaded()) {
+            try {
+              const sessionApi = electron?.session?.fromPartition?.(partitionForProfileId(profile.id));
+              const raw = await sessionApi?.cookies?.get({});
+              if (!Array.isArray(raw)) continue;
+              const hasCookie = raw.some((entry) => {
+                const cookie = normalizeCookieRecord(entry);
+                return !!cookie && cookieMatchesHost(cookie, host);
+              });
+              if (hasCookie) matches.push(profile.id);
+            } catch {
+              // A missing profile session simply has no saved cookies.
+            }
+          }
+          return { ok: true, matches };
+        })();
+      default:
+        throw new Error(`env-browser: unknown profiles method: ${method}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Tabs state
   // -------------------------------------------------------------------------
 
@@ -1745,7 +2002,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       const stored: StoredTab[] = [];
       for (const tab of tabs) {
         if (tab.owner !== 'user') continue;
-        const item: StoredTab = { id: tab.id, url: tab.url, title: tab.title };
+        const item: StoredTab = {
+          id: tab.id,
+          url: tab.url,
+          title: tab.title,
+          profileId: tab.profileId ?? DEFAULT_BROWSER_PROFILE_ID,
+        };
         if (tab.faviconUrl !== undefined) item.faviconUrl = tab.faviconUrl;
         stored.push(item);
       }
@@ -1774,12 +2036,14 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       for (const item of list) {
         const tab = normalizeStoredTab(item);
         if (!tab || tabs.some((existing) => existing.id === tab.id)) continue;
+        const storedProfile = findProfile(tab.profileId);
         const info: EnvBrowserTabInfo = {
           id: tab.id,
           url: tab.url,
           title: tab.title,
           owner: 'user',
           loading: false,
+          profileId: storedProfile ? storedProfile.id : DEFAULT_BROWSER_PROFILE_ID,
         };
         if (tab.faviconUrl !== undefined) info.faviconUrl = tab.faviconUrl;
         tabs.push(info);
@@ -1846,15 +2110,39 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       throw new Error(`env-browser: unsupported tab URL protocol: ${rawUrl}`);
     }
     loadTabsOnce();
+    const requestedProfile =
+      typeof input?.profileId === 'string' && input.profileId.trim() ? input.profileId.trim() : undefined;
+    let profileId = DEFAULT_BROWSER_PROFILE_ID;
+    if (requestedProfile !== undefined) {
+      const profile = findProfile(requestedProfile);
+      if (!profile) throw new Error(`env-browser: profile not found: ${requestedProfile}`);
+      profileId = profile.id;
+    } else {
+      const active = activeTabId ? findTab(activeTabId) : undefined;
+      if (active?.profileId && findProfile(active.profileId)) profileId = active.profileId;
+    }
     const tab: EnvBrowserTabInfo = {
       id: newTabId(),
       url: rawUrl,
       title: '',
       owner: 'user' as const,
       loading: false,
+      profileId,
     };
     tabs.push(tab);
     if (input?.activate !== false) activeTabId = tab.id;
+    sendTabsChanged();
+    persistTabs();
+    return cloneTab(tab);
+  }
+
+  function setTabProfile(id: string, rawProfileId: unknown): EnvBrowserTabInfo {
+    const tab = findTab(id);
+    if (!tab) throw new Error(`env-browser: tab not found: ${id}`);
+    if (tab.owner === 'session') throw codedError('session-tab', 'env-browser: 会话标签不可切换配置');
+    const profile = requireProfile(rawProfileId);
+    if ((tab.profileId ?? DEFAULT_BROWSER_PROFILE_ID) === profile.id) return cloneTab(tab);
+    tab.profileId = profile.id;
     sendTabsChanged();
     persistTabs();
     return cloneTab(tab);
@@ -2695,9 +2983,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     'co.nz',
   ]);
 
-  function sharedBrowserSession(): ElectronBrowserSessionLike {
-    const sessionApi = electron?.session?.fromPartition?.(SHARED_COOKIE_PARTITION);
-    if (!sessionApi || !sessionApi.cookies) throw new Error('共享浏览器会话不可用');
+  function profileSession(profileId: string): ElectronBrowserSessionLike {
+    const sessionApi = electron?.session?.fromPartition?.(partitionForProfileId(profileId));
+    if (!sessionApi || !sessionApi.cookies) throw new Error('账号配置会话不可用');
     return sessionApi;
   }
 
@@ -2736,8 +3024,22 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return result;
   }
 
-  async function readSharedCookies(): Promise<ElectronCookieRecord[]> {
-    const sessionApi = sharedBrowserSession();
+  function cookieMatchesHost(cookie: ElectronCookieRecord, host: string): boolean {
+    const target = host
+      .trim()
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '');
+    if (!target) return false;
+    const rawDomain = (cookie.domain || '').trim().toLowerCase();
+    const cookieHost = rawDomain.replace(/^\.+|\.+$/g, '');
+    if (!cookieHost) return false;
+    if (cookieHost === target) return true;
+    const domainCookie = cookie.hostOnly !== true && rawDomain.startsWith('.');
+    return domainCookie && target.endsWith(`.${cookieHost}`);
+  }
+
+  async function readProfileCookies(profileId: string): Promise<ElectronCookieRecord[]> {
+    const sessionApi = profileSession(profileId);
     const raw = await sessionApi.cookies!.get({});
     if (!Array.isArray(raw)) return [];
     const cookies: ElectronCookieRecord[] = [];
@@ -2781,25 +3083,25 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return `${cookie.secure ? 'https' : 'http'}://${host}${cookiePath}`;
   }
 
-  async function setSharedCookie(details: ElectronCookieSetDetails): Promise<void> {
-    await sharedBrowserSession().cookies!.set(details);
+  async function setProfileCookie(profileId: string, details: ElectronCookieSetDetails): Promise<void> {
+    await profileSession(profileId).cookies!.set(details);
   }
 
-  async function flushSharedCookies(): Promise<void> {
+  async function flushProfileCookies(profileId: string): Promise<void> {
     try {
-      await sharedBrowserSession().cookies!.flushStore?.();
+      await profileSession(profileId).cookies!.flushStore?.();
     } catch {
       // Flush is best-effort; Chromium also commits after cookie mutations settle.
     }
   }
 
-  async function clearSharedCookies(): Promise<void> {
-    const sessionApi = sharedBrowserSession();
+  async function clearProfileCookies(profileId: string): Promise<void> {
+    const sessionApi = profileSession(profileId);
     if (typeof sessionApi.clearStorageData === 'function') {
       await sessionApi.clearStorageData({ storages: ['cookies'] });
       return;
     }
-    const cookies = await readSharedCookies();
+    const cookies = await readProfileCookies(profileId);
     for (const cookie of cookies) {
       try {
         await sessionApi.cookies!.remove(cookieRemovalUrl(cookie), cookie.name);
@@ -2807,6 +3109,124 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         // Skip cookies that vanish concurrently.
       }
     }
+  }
+
+  function parseNetscapeCookieText(text: string): ElectronCookieRecord[] {
+    const cookies: ElectronCookieRecord[] = [];
+    for (const rawLine of String(text || '').split(/\r?\n/)) {
+      let line = rawLine.replace(/\r$/u, '');
+      if (!line.trim()) continue;
+      let httpOnly = false;
+      if (line.startsWith('#HttpOnly_')) {
+        httpOnly = true;
+        line = line.slice('#HttpOnly_'.length);
+      } else if (line.startsWith('#')) {
+        continue;
+      }
+      const parts = line.split('\t');
+      if (parts.length < 7) continue;
+      const domainRaw = parts[0]!.trim();
+      const includeSubdomains = parts[1]!.trim().toUpperCase() === 'TRUE';
+      const pathRaw = parts[2]!.trim();
+      const secure = parts[3]!.trim().toUpperCase() === 'TRUE';
+      const expiresRaw = parts[4]!.trim();
+      const name = parts[5]!.trim();
+      if (!domainRaw || !name) continue;
+      const domain = includeSubdomains && !domainRaw.startsWith('.') ? `.${domainRaw}` : domainRaw;
+      const cookie: ElectronCookieRecord = {
+        name,
+        value: parts.slice(6).join('\t'),
+        domain,
+        path: pathRaw.startsWith('/') ? pathRaw : '/',
+        secure,
+        httpOnly,
+      };
+      const expires = Number(expiresRaw);
+      if (Number.isFinite(expires) && expires > 0) cookie.expirationDate = expires;
+      cookies.push(cookie);
+    }
+    return cookies;
+  }
+
+  function parseCookieImportText(text: string): ElectronCookieRecord[] {
+    const raw = typeof text === 'string' ? text.trim() : '';
+    if (!raw) throw new Error('导入内容为空');
+    if (raw.startsWith('{') || raw.startsWith('[')) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error('Cookie JSON 格式无效');
+      }
+      const record = readObject(parsed);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : record && Array.isArray(record.cookies)
+          ? record.cookies
+          : null;
+      if (!list) throw new Error('Cookie JSON 缺少 cookies 数组');
+      const cookies: ElectronCookieRecord[] = [];
+      for (const item of list) {
+        const cookie = normalizeCookieRecord(item);
+        if (cookie) cookies.push(cookie);
+      }
+      return cookies;
+    }
+    return parseNetscapeCookieText(raw);
+  }
+
+  function cookieKeyOf(cookie: { domain?: string; path?: string; name?: string }): {
+    domain: string;
+    path: string;
+    name: string;
+  } {
+    const domain = (cookie.domain || '').trim().toLowerCase();
+    const path = cookie.path && cookie.path.startsWith('/') ? cookie.path : '/';
+    const name = (cookie.name || '').trim();
+    return { domain, path, name };
+  }
+
+  function findMatchingCookie(
+    cookies: readonly ElectronCookieRecord[],
+    key: { domain: string; path: string; name: string },
+  ): ElectronCookieRecord | undefined {
+    return cookies.find((cookie) => {
+      const current = cookieKeyOf(cookie);
+      return current.domain === key.domain && current.path === key.path && current.name === key.name;
+    });
+  }
+
+  function normalizeCookieInput(raw: unknown, action: string): ElectronCookieRecord {
+    const record = readObject(raw);
+    if (!record) throw new Error(`${action}需要 Cookie 数据`);
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    if (!name) throw new Error('Cookie 名称不能为空');
+    const rawHost =
+      typeof record.domain === 'string' ? record.domain : typeof record.host === 'string' ? record.host : '';
+    const host = rawHost.trim().toLowerCase();
+    const cleanHost = host.replace(/^\.+/, '');
+    if (!cleanHost || !/^[a-z0-9.-]+$/.test(cleanHost)) throw new Error('Cookie 域名无效');
+    const cookiePath =
+      typeof record.path === 'string' && record.path.trim().startsWith('/') ? record.path.trim() : '/';
+    if (!/^[a-z0-9._/-]+$/i.test(cookiePath)) throw new Error('Cookie 路径无效');
+    const result: ElectronCookieRecord = {
+      name,
+      value: typeof record.value === 'string' ? record.value : '',
+      domain: host.startsWith('.') ? host : cleanHost,
+      path: cookiePath,
+      secure: record.secure === true,
+      httpOnly: record.httpOnly === true,
+    };
+    if (typeof record.expirationDate === 'number' && Number.isFinite(record.expirationDate)) {
+      if (record.expirationDate > 0) result.expirationDate = record.expirationDate;
+    }
+    if (typeof record.sameSite === 'string') {
+      const allowed = ['unspecified', 'no_restriction', 'lax', 'strict'];
+      result.sameSite = allowed.includes(record.sameSite) ? record.sameSite : 'unspecified';
+    }
+    if (typeof record.session === 'boolean') result.session = record.session;
+    if (typeof record.hostOnly === 'boolean') result.hostOnly = record.hostOnly;
+    return result;
   }
 
   function cookiesBackupRoot(): string {
@@ -2817,6 +3237,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     } catch {
       return join(stateDir, 'cookie-backups');
     }
+  }
+
+  function profileCookieBackupRoot(profileId: string): string {
+    const root = cookiesBackupRoot();
+    if (profileId === DEFAULT_BROWSER_PROFILE_ID) return root;
+    return join(root, 'profiles', profileId);
   }
 
   function backupStamp(): string {
@@ -2887,9 +3313,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     };
   }
 
-  function pruneSharedCookieBackups(root: string): void {
+  function pruneProfileCookieBackups(profileId: string, root: string): void {
     try {
-      const backups = listSharedCookieBackups();
+      const backups = listProfileCookieBackups(profileId);
       for (const backup of backups.slice(MAX_COOKIE_BACKUPS)) {
         if (!isPathWithin(root, backup.path)) continue;
         try {
@@ -2903,14 +3329,17 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
-  async function backupSharedCookies(label = '手动备份'): Promise<{
+  async function backupProfileCookies(
+    profileId: string,
+    label = '手动备份',
+  ): Promise<{
     ok: true;
     path: string;
     count: number;
     label: string;
   }> {
-    const cookies = await readSharedCookies();
-    const root = cookiesBackupRoot();
+    const cookies = await readProfileCookies(profileId);
+    const root = profileCookieBackupRoot(profileId);
     ensurePrivateDir(fs, root);
     const cleaned =
       String(label || '手动备份')
@@ -2936,7 +3365,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     } catch {
       // Best-effort mode.
     }
-    pruneSharedCookieBackups(root);
+    pruneProfileCookieBackups(profileId, root);
     return { ok: true, path: dir, count: cookies.length, label: cleaned };
   }
 
@@ -3019,7 +3448,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
-  function listSharedCookieBackups(): Array<{
+  function listProfileCookieBackups(profileId: string): Array<{
     path: string;
     name: string;
     label: string;
@@ -3027,7 +3456,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     count: number;
     legacy: boolean;
   }> {
-    const root = cookiesBackupRoot();
+    const root = profileCookieBackupRoot(profileId);
     if (!fs.existsSync(root)) return [];
     let names: string[] = [];
     try {
@@ -3076,18 +3505,22 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
       backups.push({ path: dir, name, label, createdAt, count, legacy });
     }
-    backups.sort((left, right) => right.name.localeCompare(left.name));
+    backups.sort((left, right) => right.createdAt - left.createdAt || right.name.localeCompare(left.name));
     return backups;
   }
 
-  function deleteSharedCookieBackup(rawPath: unknown): { ok: true; path: string } {
-    const root = cookiesBackupRoot().replace(/\/+$/u, '');
-    const requested = typeof rawPath === 'string' ? rawPath.trim().replace(/\/+$/u, '') : '';
-    if (!requested || !isSafeAbsolutePath(requested) || !isPathWithin(root, requested)) {
-      throw new Error('备份路径无效');
-    }
+  function isDirectCookieBackupChild(rootRaw: string, requestedRaw: string): boolean {
+    const root = rootRaw.replace(/\/+$/u, '');
+    const requested = requestedRaw.trim().replace(/\/+$/u, '');
+    if (!requested || !isSafeAbsolutePath(requested) || !isPathWithin(root, requested)) return false;
     const slash = requested.lastIndexOf('/');
-    if (slash <= 0 || requested.slice(0, slash) !== root || requested === root) {
+    return slash > 0 && requested.slice(0, slash) === root && requested !== root;
+  }
+
+  function deleteProfileCookieBackup(profileId: string, rawPath: unknown): { ok: true; path: string } {
+    const root = profileCookieBackupRoot(profileId).replace(/\/+$/u, '');
+    const requested = typeof rawPath === 'string' ? rawPath.trim().replace(/\/+$/u, '') : '';
+    if (!isDirectCookieBackupChild(root, requested)) {
       throw new Error('备份路径无效');
     }
     let stat: { isDirectory(): boolean; isSymbolicLink(): boolean };
@@ -3104,16 +3537,16 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true, path: requested };
   }
 
-  async function restoreSharedCookiesFromBackup(rawPath: unknown): Promise<unknown> {
-    const root = cookiesBackupRoot();
+  async function restoreProfileCookiesFromBackup(profileId: string, rawPath: unknown): Promise<unknown> {
+    const root = profileCookieBackupRoot(profileId);
     const requested = typeof rawPath === 'string' ? rawPath.trim() : '';
     let dir = requested;
     if (!dir) {
-      const latest = listSharedCookieBackups()[0];
+      const latest = listProfileCookieBackups(profileId)[0];
       if (!latest) throw new Error('没有可回滚的登录状态备份');
       dir = latest.path;
     }
-    if (!isSafeAbsolutePath(dir) || !isPathWithin(root, dir)) {
+    if (!isDirectCookieBackupChild(root, dir)) {
       throw new Error('备份路径无效');
     }
     const jsonFile = join(dir, 'cookies.json');
@@ -3132,20 +3565,20 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     } else {
       throw new Error('备份目录中没有 Cookie 数据');
     }
-    const safety = await backupSharedCookies('回滚前');
-    await clearSharedCookies();
+    const safety = await backupProfileCookies(profileId, '回滚前');
+    await clearProfileCookies(profileId);
     let restored = 0;
     let failed = 0;
     for (const cookie of cookies) {
       try {
-        await setSharedCookie(cookieDetailsFromRecord(cookie));
+        await setProfileCookie(profileId, cookieDetailsFromRecord(cookie));
         restored += 1;
       } catch {
         failed += 1;
       }
     }
-    await flushSharedCookies();
-    const applied = await reloadSharedCookieNetwork();
+    await flushProfileCookies(profileId);
+    const applied = await reloadProfileCookieNetwork(profileId);
     return {
       ok: true,
       restored,
@@ -3283,11 +3716,36 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     }
   }
 
+  async function reloadProfileCookieNetwork(profileId: string): Promise<{
+    ok: boolean;
+    reloaded: boolean;
+    message?: string;
+    pid?: number;
+  }> {
+    if (profileId !== DEFAULT_BROWSER_PROFILE_ID) return { ok: true, reloaded: false };
+    return reloadSharedCookieNetwork();
+  }
+
+  function normalizeCookieKeyInput(raw: unknown): { domain: string; path: string; name: string } {
+    const record = readObject(raw);
+    if (!record) throw new Error('缺少 Cookie 标识');
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    if (!name) throw new Error('Cookie 名称不能为空');
+    const rawDomain =
+      typeof record.domain === 'string' ? record.domain : typeof record.host === 'string' ? record.host : '';
+    const domain = rawDomain.trim().toLowerCase();
+    if (!domain || !/^[a-z0-9.-]+$/.test(domain)) throw new Error('Cookie 域名无效');
+    const cookiePath =
+      typeof record.path === 'string' && record.path.trim().startsWith('/') ? record.path.trim() : '/';
+    return { domain, path: cookiePath, name };
+  }
+
   function cookiesCall(method: string, args: unknown[]): unknown {
     switch (method) {
       case 'status':
         return (async () => {
-          const cookies = await readSharedCookies();
+          const profile = requireProfile(args[0]);
+          const cookies = await readProfileCookies(profile.id);
           const counts = new Map<string, number>();
           for (const cookie of cookies) {
             const site = cookieSiteBase(cookie.domain || '');
@@ -3297,35 +3755,137 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
           const sites = [...counts.entries()]
             .map(([domain, count]) => ({ domain, count }))
             .sort((left, right) => right.count - left.count || left.domain.localeCompare(right.domain));
-          return { ok: true, total: cookies.length, sites, partition: SHARED_COOKIE_PARTITION };
+          return {
+            ok: true,
+            total: cookies.length,
+            sites,
+            partition: partitionForProfileId(profile.id),
+            profileId: profile.id,
+          };
         })();
-      case 'importFirefox':
+      case 'list':
         return (async () => {
-          const profile = resolveFirefoxProfilePath(args[0]);
-          const read = readFirefoxCookies(profile, createFirefoxRunner());
-          if (!read.ok) throw new Error(describeFirefoxError('读取 Firefox 登录状态', read.error));
-          const before = await readSharedCookies();
-          const beforeSites = new Set(
-            before.map((cookie) => cookieSiteBase(cookie.domain || '')).filter(Boolean),
-          );
-          const backup = await backupSharedCookies('导入前');
+          const profile = requireProfile(args[0]);
+          const cookies = await readProfileCookies(profile.id);
+          return {
+            ok: true,
+            cookies,
+            profileId: profile.id,
+            partition: partitionForProfileId(profile.id),
+          };
+        })();
+      case 'add':
+        return (async () => {
+          const profile = requireProfile(args[1]);
+          const cookie = normalizeCookieInput(args[0], '新增 Cookie ');
+          const backup = await backupProfileCookies(profile.id, '新增前');
+          await setProfileCookie(profile.id, cookieDetailsFromRecord(cookie));
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
+          return { ok: true, cookie, backup: backup.path, applied };
+        })();
+      case 'update':
+        return (async () => {
+          const profile = requireProfile(args[2]);
+          const key = normalizeCookieKeyInput(args[0]);
+          const patch = readObject(args[1]) ?? {};
+          const existingList = await readProfileCookies(profile.id);
+          const existing = findMatchingCookie(existingList, key);
+          if (!existing) throw new Error('Cookie 不存在或已被删除');
+          const merged: AnyRecord = { ...existing, ...patch };
+          if (
+            Object.hasOwn(patch, 'expirationDate') &&
+            (patch.expirationDate === null || patch.expirationDate === 0 || patch.expirationDate === '')
+          ) {
+            delete merged.expirationDate;
+          }
+          const next = normalizeCookieInput(merged, '修改 Cookie ');
+          const backup = await backupProfileCookies(profile.id, '修改前');
+          const oldKey = cookieKeyOf(existing);
+          const nextKey = cookieKeyOf(next);
+          if (
+            oldKey.domain !== nextKey.domain ||
+            oldKey.path !== nextKey.path ||
+            oldKey.name !== nextKey.name
+          ) {
+            await profileSession(profile.id).cookies!.remove(cookieRemovalUrl(existing), existing.name);
+          }
+          await setProfileCookie(profile.id, cookieDetailsFromRecord(next));
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
+          return { ok: true, cookie: next, backup: backup.path, applied };
+        })();
+      case 'remove':
+        return (async () => {
+          const profile = requireProfile(args[1]);
+          const key = normalizeCookieKeyInput(args[0]);
+          const cookies = await readProfileCookies(profile.id);
+          const existing = findMatchingCookie(cookies, key);
+          if (!existing) return { ok: true, removed: 0, applied: { ok: true, reloaded: false } };
+          const backup = await backupProfileCookies(profile.id, '删除前');
+          await profileSession(profile.id).cookies!.remove(cookieRemovalUrl(existing), existing.name);
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
+          return { ok: true, removed: 1, backup: backup.path, applied };
+        })();
+      case 'importFile':
+        return (async () => {
+          const profile = requireProfile(args[1]);
+          const cookies = parseCookieImportText(typeof args[0] === 'string' ? args[0] : '');
+          if (!cookies.length) throw new Error('没有可导入的 Cookie');
+          const backup = await backupProfileCookies(profile.id, '导入前');
           let imported = 0;
           let failed = 0;
-          for (const record of read.records) {
+          for (const cookie of cookies) {
             try {
-              await setSharedCookie(cookieDetailsFromRecord(record));
+              await setProfileCookie(profile.id, cookieDetailsFromRecord(cookie));
               imported += 1;
             } catch {
               failed += 1;
             }
           }
-          await flushSharedCookies();
-          const after = await readSharedCookies();
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
+          return { ok: true, imported, failed, backup: backup.path, applied };
+        })();
+      case 'exportJson':
+        return (async () => {
+          const profile = requireProfile(args[0]);
+          const cookies = await readProfileCookies(profile.id);
+          return JSON.stringify(
+            { schemaVersion: 1, profileId: profile.id, exportedAt: Date.now(), cookies },
+            null,
+            2,
+          );
+        })();
+      case 'importFirefox':
+        return (async () => {
+          const profile = requireProfile(args[1]);
+          const firefoxProfile = resolveFirefoxProfilePath(args[0]);
+          const read = readFirefoxCookies(firefoxProfile, createFirefoxRunner());
+          if (!read.ok) throw new Error(describeFirefoxError('读取 Firefox 登录状态', read.error));
+          const before = await readProfileCookies(profile.id);
+          const beforeSites = new Set(
+            before.map((cookie) => cookieSiteBase(cookie.domain || '')).filter(Boolean),
+          );
+          const backup = await backupProfileCookies(profile.id, '导入前');
+          let imported = 0;
+          let failed = 0;
+          for (const record of read.records) {
+            try {
+              await setProfileCookie(profile.id, cookieDetailsFromRecord(record));
+              imported += 1;
+            } catch {
+              failed += 1;
+            }
+          }
+          await flushProfileCookies(profile.id);
+          const after = await readProfileCookies(profile.id);
           const afterSites = new Set(
             after.map((cookie) => cookieSiteBase(cookie.domain || '')).filter(Boolean),
           );
           const newSites = [...afterSites].filter((site) => !beforeSites.has(site)).length;
-          const applied = await reloadSharedCookieNetwork();
+          const applied = await reloadProfileCookieNetwork(profile.id);
           return {
             ok: true,
             imported,
@@ -3333,23 +3893,24 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
             newSites,
             total: after.length,
             sites: afterSites.size,
-            profile,
+            profile: firefoxProfile,
             backup: backup.path,
             applied,
           };
         })();
       case 'removeSite':
         return (async () => {
+          const profile = requireProfile(args[1]);
           const target = (typeof args[0] === 'string' ? args[0] : '').trim().toLowerCase().replace(/^\./, '');
           if (!target || !/^[a-z0-9.-]+$/.test(target)) throw new Error('域名无效');
-          const cookies = await readSharedCookies();
+          const cookies = await readProfileCookies(profile.id);
           const matched = cookies.filter((cookie) => {
             const host = (cookie.domain || '').trim().toLowerCase().replace(/^\./, '');
             return cookieSiteBase(host) === target || host === target || host.endsWith(`.${target}`);
           });
           if (!matched.length) return { ok: true, removed: 0, applied: { ok: true, reloaded: false } };
-          const backup = await backupSharedCookies('删除前');
-          const sessionApi = sharedBrowserSession();
+          const backup = await backupProfileCookies(profile.id, '删除前');
+          const sessionApi = profileSession(profile.id);
           let removed = 0;
           for (const cookie of matched) {
             try {
@@ -3359,32 +3920,48 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
               // Skip cookies that disappear concurrently.
             }
           }
-          await flushSharedCookies();
-          const applied = await reloadSharedCookieNetwork();
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
           return { ok: true, removed, backup: backup.path, applied };
         })();
       case 'clearAll':
         return (async () => {
-          const backup = await backupSharedCookies('清空前');
-          await clearSharedCookies();
-          await flushSharedCookies();
-          const applied = await reloadSharedCookieNetwork();
+          const profile = requireProfile(args[0]);
+          const backup = await backupProfileCookies(profile.id, '清空前');
+          await clearProfileCookies(profile.id);
+          await flushProfileCookies(profile.id);
+          const applied = await reloadProfileCookieNetwork(profile.id);
           return { ok: true, backup: backup.path, applied };
         })();
       case 'exportNetscape':
-        return (async () => serializeNetscapeCookies(await readSharedCookies()))();
-      case 'backup':
-        return backupSharedCookies(typeof args[0] === 'string' ? args[0] : '手动备份');
-      case 'listBackups':
-        return Promise.resolve({ ok: true, backups: listSharedCookieBackups() });
-      case 'restoreBackup':
-        return restoreSharedCookiesFromBackup(args[0]);
-      case 'deleteBackup':
-        return deleteSharedCookieBackup(args[0]);
-      case 'undo':
-        return restoreSharedCookiesFromBackup(undefined);
-      case 'apply':
-        return reloadSharedCookieNetwork();
+        return (async () => {
+          const profile = requireProfile(args[0]);
+          return serializeNetscapeCookies(await readProfileCookies(profile.id));
+        })();
+      case 'backup': {
+        const profile = requireProfile(args[1]);
+        return backupProfileCookies(profile.id, typeof args[0] === 'string' ? args[0] : '手动备份');
+      }
+      case 'listBackups': {
+        const profile = requireProfile(args[0]);
+        return Promise.resolve({ ok: true, backups: listProfileCookieBackups(profile.id) });
+      }
+      case 'restoreBackup': {
+        const profile = requireProfile(args[1]);
+        return restoreProfileCookiesFromBackup(profile.id, args[0]);
+      }
+      case 'deleteBackup': {
+        const profile = requireProfile(args[1]);
+        return deleteProfileCookieBackup(profile.id, args[0]);
+      }
+      case 'undo': {
+        const profile = requireProfile(args[0]);
+        return restoreProfileCookiesFromBackup(profile.id, undefined);
+      }
+      case 'apply': {
+        const profile = requireProfile(args[0]);
+        return reloadProfileCookieNetwork(profile.id);
+      }
       default:
         throw new Error(`env-browser: unknown cookies method: ${method}`);
     }
@@ -5461,6 +6038,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         title: typeof tab.title === 'string' ? tab.title.slice(0, 512) : '',
         owner: 'session',
         loading: false,
+        profileId: DEFAULT_BROWSER_PROFILE_ID,
         delivered: false,
       };
       const sessionId =
@@ -7787,6 +8365,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         }
         return updateTab(id, allowed);
       }
+      case 'setProfile':
+        return setTabProfile(nonEmptyString(args[0], 'tab id'), args[1]);
       case 'attachGuest': {
         const id = nonEmptyString(args[0], 'tab id');
         attachGuest(id, args[1]);
@@ -9117,6 +9697,8 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         return passwordsCall(method, args);
       case 'cookies':
         return cookiesCall(method, args);
+      case 'profiles':
+        return profilesCall(method, args);
       case 'capabilities':
         return capabilitiesCall(method, args);
       case 'downloads':

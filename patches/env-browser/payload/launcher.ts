@@ -358,10 +358,11 @@ export function buildStandaloneWrapperScript(options: {
   baseData: Record<string, unknown>;
   browserMainCode: string;
   ownUserDataDir: string;
+  sessionDataDir: string;
   zcodeUserDataDir: string;
   runtimeKey: string;
 }): string {
-  const { baseData, browserMainCode, ownUserDataDir, zcodeUserDataDir, runtimeKey } = options;
+  const { baseData, browserMainCode, ownUserDataDir, sessionDataDir, zcodeUserDataDir, runtimeKey } = options;
   return [
     "'use strict';",
     "const { app } = require('electron');",
@@ -370,12 +371,13 @@ export function buildStandaloneWrapperScript(options: {
     `const data = ${JSON.stringify(baseData)};`,
     `const sharedSessionDir = ${JSON.stringify(zcodeUserDataDir)};`,
     `app.setPath('userData', ${JSON.stringify(ownUserDataDir)});`,
-    `try { app.setPath('sessionData', ${JSON.stringify(ownUserDataDir)}); } catch {}`,
+    `try { fs.mkdirSync(${JSON.stringify(sessionDataDir)}, { recursive: true, mode: 0o700 }); } catch {}`,
+    `try { app.setPath('sessionData', ${JSON.stringify(sessionDataDir)}); } catch {}`,
     'try {',
     '  if (sharedSessionDir) {',
     "    const sharedPartition = path.join(sharedSessionDir, 'Partitions', 'zcode-embedded-browser');",
     "    const sharedCookies = path.join(sharedPartition, 'Cookies');",
-    `    const privatePartition = path.join(${JSON.stringify(ownUserDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
+    `    const privatePartition = path.join(${JSON.stringify(sessionDataDir)}, 'Partitions', 'zcode-embedded-browser');`,
     "    const privateCookies = path.join(privatePartition, 'Cookies');",
     '    let linked = false;',
     '    try { linked = fs.lstatSync(privateCookies).isSymbolicLink(); } catch {}',
@@ -521,6 +523,8 @@ export function materializeRuntime(options: MaterializeRuntimeOptions): RuntimeL
   ensurePrivateDir(fs, layout.appDir);
   ensurePrivateDir(fs, layout.userDataDir);
   ensurePrivateDir(fs, stateDir);
+  const sessionDataDir = path.join(stateDir, 'session-data');
+  ensurePrivateDir(fs, sessionDataDir);
   const uiRecord = readRecord(data.uiAssets);
   materializeBrowserIcon({ fs, iconPath: layout.iconPath, iconBase64: uiRecord?.icon });
 
@@ -573,6 +577,7 @@ export function materializeRuntime(options: MaterializeRuntimeOptions): RuntimeL
     baseData,
     browserMainCode,
     ownUserDataDir: layout.userDataDir,
+    sessionDataDir,
     zcodeUserDataDir,
     runtimeKey: layout.key,
   });

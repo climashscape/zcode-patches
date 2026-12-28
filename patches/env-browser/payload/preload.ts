@@ -97,6 +97,8 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       reload: (id: string): Promise<unknown> => call('tabs', 'reload', id),
       stop: (id: string): Promise<unknown> => call('tabs', 'stop', id),
       updateState: (id: string, patch: unknown): Promise<unknown> => call('tabs', 'updateState', id, patch),
+      setProfile: (id: string, profileId: string): Promise<unknown> =>
+        call('tabs', 'setProfile', id, profileId),
       attachGuest: (id: string, webContentsId: number): Promise<unknown> =>
         call('tabs', 'attachGuest', id, webContentsId),
       pageCommand: (id: string, command: PageEditCommand): Promise<unknown> =>
@@ -109,6 +111,14 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
           listener(payload as EnvBrowserTranslationState);
         }),
       onChanged: onTabsChanged,
+    },
+    profiles: {
+      list: (): Promise<unknown> => call('profiles', 'list'),
+      create: (input: unknown): Promise<unknown> => call('profiles', 'create', input),
+      rename: (id: string, name: string): Promise<unknown> => call('profiles', 'rename', id, name),
+      setColor: (id: string, color: string): Promise<unknown> => call('profiles', 'setColor', id, color),
+      remove: (id: string): Promise<unknown> => call('profiles', 'remove', id),
+      availableForUrl: (url: string): Promise<unknown> => call('profiles', 'availableForUrl', url),
     },
     bookmarks: {
       getTree: (): Promise<unknown> => call('bookmarks', 'getTree'),
@@ -126,17 +136,32 @@ export default function preloadPayload(host: PreloadHost, _data?: unknown): void
       exportHtml: (): Promise<unknown> => call('bookmarks', 'exportHtml'),
     },
     cookies: {
-      status: (): Promise<unknown> => call('cookies', 'status'),
-      importFirefox: (profileDir?: string): Promise<unknown> => call('cookies', 'importFirefox', profileDir),
-      removeSite: (domain: string): Promise<unknown> => call('cookies', 'removeSite', domain),
-      clearAll: (): Promise<unknown> => call('cookies', 'clearAll'),
-      exportNetscape: (): Promise<unknown> => call('cookies', 'exportNetscape'),
-      backup: (label?: string): Promise<unknown> => call('cookies', 'backup', label),
-      listBackups: (): Promise<unknown> => call('cookies', 'listBackups'),
-      restoreBackup: (path: string): Promise<unknown> => call('cookies', 'restoreBackup', path),
-      deleteBackup: (path: string): Promise<unknown> => call('cookies', 'deleteBackup', path),
-      undo: (): Promise<unknown> => call('cookies', 'undo'),
-      apply: (): Promise<unknown> => call('cookies', 'apply'),
+      status: (profileId?: string): Promise<unknown> => call('cookies', 'status', profileId),
+      list: (profileId?: string): Promise<unknown> => call('cookies', 'list', profileId),
+      add: (cookie: unknown, profileId?: string): Promise<unknown> =>
+        call('cookies', 'add', cookie, profileId),
+      update: (original: unknown, patch: unknown, profileId?: string): Promise<unknown> =>
+        call('cookies', 'update', original, patch, profileId),
+      remove: (cookie: unknown, profileId?: string): Promise<unknown> =>
+        call('cookies', 'remove', cookie, profileId),
+      importFile: (text: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'importFile', text, profileId),
+      exportJson: (profileId?: string): Promise<unknown> => call('cookies', 'exportJson', profileId),
+      importFirefox: (profileDir?: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'importFirefox', profileDir, profileId),
+      removeSite: (domain: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'removeSite', domain, profileId),
+      clearAll: (profileId?: string): Promise<unknown> => call('cookies', 'clearAll', profileId),
+      exportNetscape: (profileId?: string): Promise<unknown> => call('cookies', 'exportNetscape', profileId),
+      backup: (label?: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'backup', label, profileId),
+      listBackups: (profileId?: string): Promise<unknown> => call('cookies', 'listBackups', profileId),
+      restoreBackup: (path: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'restoreBackup', path, profileId),
+      deleteBackup: (path: string, profileId?: string): Promise<unknown> =>
+        call('cookies', 'deleteBackup', path, profileId),
+      undo: (profileId?: string): Promise<unknown> => call('cookies', 'undo', profileId),
+      apply: (profileId?: string): Promise<unknown> => call('cookies', 'apply', profileId),
     },
     history: {
       count: (query: string): Promise<unknown> => call('history', 'count', query),

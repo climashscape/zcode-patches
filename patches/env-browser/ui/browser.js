@@ -22,6 +22,20 @@
   };
 
   const STORAGE_PARTITION = 'persist:zcode-embedded-browser';
+  const DEFAULT_PROFILE_ID = 'default';
+  const DEFAULT_PROFILE_NAME = '默认配置';
+  const DEFAULT_PROFILE_COLOR = '#3b82f6';
+  const PROFILE_COLORS = [
+    '#ef4444',
+    '#f97316',
+    '#eab308',
+    '#22c55e',
+    '#06b6d4',
+    '#3b82f6',
+    '#8b5cf6',
+    '#ec4899',
+    '#64748b',
+  ];
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const SEARCH_URL = 'https://www.bing.com/search?q=';
   const LIST_PAGE_SIZE = 50;
@@ -76,7 +90,22 @@
       dropPosition: null,
       listPage: 0,
     },
-    cookies: { loaded: false, loading: false, error: '', total: 0, sites: [], backups: [], page: 0 },
+    profiles: [],
+    profilesLoaded: false,
+    cookies: {
+      loaded: false,
+      loading: false,
+      error: '',
+      profileId: DEFAULT_PROFILE_ID,
+      partition: '',
+      total: 0,
+      sites: [],
+      items: [],
+      backups: [],
+      page: 0,
+      itemPage: 0,
+      loadSeq: 0,
+    },
     newtabLoaded: false,
     newtabLoading: false,
     recentHistory: [],
@@ -137,6 +166,7 @@
   };
 
   const els = {};
+  let profilesLoadPromise = null;
 
   function cacheElements() {
     els.app = document.getElementById('app');
@@ -151,6 +181,10 @@
     els.stopGlyph = els.reloadBtn ? els.reloadBtn.querySelector('.stop-glyph') : null;
     els.addressForm = document.getElementById('address-form');
     els.addressInput = document.getElementById('address-input');
+    els.profileChip = document.getElementById('profile-chip');
+    els.profileChipDot = document.getElementById('profile-chip-dot');
+    els.profileChipLabel = document.getElementById('profile-chip-label');
+    els.cookieImportFile = document.getElementById('cookie-import-file');
     els.siteIndicator = document.getElementById('site-indicator');
     els.indicatorGlobe = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-globe') : null;
     els.indicatorLock = els.siteIndicator ? els.siteIndicator.querySelector('.indicator-lock') : null;
@@ -576,6 +610,7 @@
     downloads: 'downloads',
     passwords: 'passwords',
     capabilities: 'capabilities',
+    cookies: 'cookies',
     about: 'about',
     settings: 'about',
   };
@@ -585,6 +620,7 @@
     downloads: STRINGS.downloads,
     passwords: STRINGS.passwords,
     capabilities: STRINGS.capabilities,
+    cookies: 'Cookie 管理',
     about: STRINGS.about,
   };
 
@@ -971,6 +1007,251 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 账号配置
+  // ---------------------------------------------------------------------------
+
+  function defaultProfile() {
+    return {
+      id: DEFAULT_PROFILE_ID,
+      name: DEFAULT_PROFILE_NAME,
+      color: DEFAULT_PROFILE_COLOR,
+      isDefault: true,
+      partition: STORAGE_PARTITION,
+    };
+  }
+
+  function normalizeProfile(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!id) return null;
+    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id;
+    const color =
+      typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color)
+        ? raw.color
+        : DEFAULT_PROFILE_COLOR;
+    const profile = {
+      id,
+      name,
+      color,
+      isDefault: raw.isDefault === true || id === DEFAULT_PROFILE_ID,
+    };
+    if (typeof raw.partition === 'string' && raw.partition) profile.partition = raw.partition;
+    return profile;
+  }
+
+  function profilesList() {
+    if (Array.isArray(state.profiles) && state.profiles.length) return state.profiles;
+    return [defaultProfile()];
+  }
+
+  function findProfileById(id) {
+    if (id === null || id === undefined) return null;
+    return profilesList().find((profile) => sameId(profile.id, id)) || null;
+  }
+
+  function partitionForProfile(profileId) {
+    if (!profileId || sameId(profileId, DEFAULT_PROFILE_ID)) return STORAGE_PARTITION;
+    return `persist:zcode-env-browser-profile-${profileId}`;
+  }
+
+  function tabProfile(tab) {
+    if (!tab) return defaultProfile();
+    const id = tab.profileId || DEFAULT_PROFILE_ID;
+    if (sameId(id, DEFAULT_PROFILE_ID)) return defaultProfile();
+    const found = findProfileById(id);
+    if (found) return found;
+    return { id: String(id), name: String(id), color: '#64748b', isDefault: false, missing: true };
+  }
+
+  /** Profile used to pick a webview partition; unknown non-default profiles stay unloaded. */
+  function profileForTabWebview(tab) {
+    const id = tab && tab.profileId ? String(tab.profileId) : DEFAULT_PROFILE_ID;
+    if (sameId(id, DEFAULT_PROFILE_ID)) return defaultProfile();
+    const found = findProfileById(id);
+    if (found) return found;
+    if (!state.profilesLoaded && !profilesLoadPromise) void loadProfiles();
+    return null;
+  }
+
+  async function loadProfiles() {
+    if (profilesLoadPromise) return profilesLoadPromise;
+    profilesLoadPromise = (async () => {
+      if (!hasBridgeMethod('profiles', 'list')) {
+        if (!state.profiles.length) state.profiles = [defaultProfile()];
+        state.profilesLoaded = true;
+        return profilesList();
+      }
+      try {
+        const result = await callBridge('profiles', 'list');
+        const rawList = result && Array.isArray(result.profiles) ? result.profiles : [];
+        const profiles = rawList.map(normalizeProfile).filter(Boolean);
+        if (!profiles.some((profile) => sameId(profile.id, DEFAULT_PROFILE_ID))) {
+          profiles.unshift(defaultProfile());
+        }
+        state.profiles = profiles;
+        state.profilesLoaded = true;
+      } catch {
+        if (!state.profiles.length) state.profiles = [defaultProfile()];
+        state.profilesLoaded = false;
+      }
+      if (!findProfileById(state.cookies.profileId)) state.cookies.profileId = DEFAULT_PROFILE_ID;
+      return profilesList();
+    })();
+    try {
+      return await profilesLoadPromise;
+    } finally {
+      profilesLoadPromise = null;
+    }
+  }
+
+  function profileDot(profile, className) {
+    const color = profile && profile.color ? profile.color : DEFAULT_PROFILE_COLOR;
+    return el('span', {
+      class: `profile-dot${className ? ` ${className}` : ''}`,
+      styles: { background: color },
+      attrs: { 'aria-hidden': 'true' },
+    });
+  }
+
+  async function setTabProfileId(tabId, profileId, options = {}) {
+    const tab = findTab(tabId);
+    if (!tab) return;
+    if (tab.owner === 'session') throw new Error('会话标签不可切换账号配置');
+    const profile = findProfileById(profileId) || defaultProfile();
+    if (sameId(tab.profileId || DEFAULT_PROFILE_ID, profile.id)) return;
+    if (hasBridgeMethod('tabs', 'setProfile')) {
+      await callBridge('tabs', 'setProfile', tab.id, profile.id);
+    }
+    tab.profileId = profile.id;
+    refreshUi();
+    if (options.toast) showToast(`已切换到「${profile.name}」`);
+  }
+
+  async function openUrlInProfile(url, profileId) {
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!target) return;
+    closePopovers();
+    closeBookmarkPopover();
+    closeSessionStack();
+    await createTab(target, profileId);
+  }
+
+  async function openProfilePicker(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    await loadProfiles();
+    const targetUrl = typeof opts.url === 'string' ? opts.url.trim() : '';
+    let siteMatches = [];
+    if (targetUrl && hasBridgeMethod('profiles', 'availableForUrl')) {
+      try {
+        const result = await callBridge('profiles', 'availableForUrl', targetUrl);
+        if (result && Array.isArray(result.matches)) siteMatches = result.matches.map(String);
+      } catch {
+        siteMatches = [];
+      }
+    }
+    const profiles = profilesList();
+    const body = el('div', { class: 'profile-picker' });
+    if (targetUrl) {
+      body.append(el('p', { class: 'form-hint profile-picker-target', text: targetUrl }));
+    }
+    const list = el('div', {
+      class: 'profile-picker-list',
+      dataset: { profilePicker: '1' },
+      attrs: { role: 'listbox', 'aria-label': '账号配置' },
+    });
+    for (const profile of profiles) {
+      const saved = siteMatches.includes(String(profile.id));
+      const button = el('button', {
+        type: 'button',
+        class: 'profile-picker-item',
+        dataset: { profileId: String(profile.id) },
+        attrs: { role: 'option' },
+      });
+      button.append(
+        profileDot(profile),
+        el(
+          'span',
+          { class: 'profile-picker-main' },
+          el('span', { class: 'profile-picker-name', text: profile.name }),
+          el('span', {
+            class: 'profile-picker-meta',
+            text: profile.isDefault ? '默认 · 与内置浏览器共用登录' : '独立登录状态 · 仅独立浏览器',
+          }),
+        ),
+      );
+      if (saved) button.append(el('span', { class: 'profile-saved-badge', text: '此站点有 Cookie' }));
+      button.addEventListener('click', () => {
+        closeModal();
+        if (typeof opts.onSelect === 'function') {
+          void invokeAction(() => opts.onSelect(String(profile.id)), '操作失败');
+        }
+      });
+      list.append(button);
+    }
+    body.append(list);
+    const title =
+      opts.title ||
+      (opts.purpose === 'openBookmark'
+        ? '在这个配置里打开书签'
+        : opts.purpose === 'openLink'
+          ? '在这个配置里打开链接'
+          : '选择账号配置');
+    openModal({
+      title,
+      body,
+      actions: [{ label: '取消', onClick: (_event, close) => close() }],
+    });
+  }
+
+  function openProfilePickerForUrl(url, title, purpose) {
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!target) return Promise.resolve();
+    return openProfilePicker({
+      title,
+      url: target,
+      purpose,
+      onSelect: (profileId) => openUrlInProfile(target, profileId),
+    });
+  }
+
+  async function navigateFromNewtab(url) {
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!target) return;
+    const internalPanel = internalPanelForUrl(target);
+    if (internalPanel) {
+      await openInternalPanel(internalPanel);
+      return;
+    }
+    let matches = [];
+    if (hasBridgeMethod('profiles', 'availableForUrl')) {
+      try {
+        const result = await callBridge('profiles', 'availableForUrl', target);
+        if (result && Array.isArray(result.matches)) matches = result.matches;
+      } catch {
+        matches = [];
+      }
+    }
+    if (matches.length >= 2) {
+      await openProfilePicker({
+        title: '选择账号配置',
+        url: target,
+        purpose: 'navigateNewTab',
+        onSelect: async (profileId) => {
+          const tab = activeTab();
+          if (tab && isBlankUrl(tab.url)) {
+            await setTabProfileId(tab.id, profileId);
+            await navigateActive(target);
+          } else {
+            await openUrlInProfile(target, profileId);
+          }
+        },
+      });
+      return;
+    }
+    await navigateActive(target);
+  }
+
+  // ---------------------------------------------------------------------------
   // 标签页与工具栏
   // ---------------------------------------------------------------------------
 
@@ -984,6 +1265,7 @@
       loading: !!raw.loading,
     };
     if (typeof raw.faviconUrl === 'string') tab.faviconUrl = raw.faviconUrl;
+    if (typeof raw.profileId === 'string' && raw.profileId) tab.profileId = raw.profileId;
     if (typeof raw.sessionId === 'string') tab.sessionId = raw.sessionId;
     if (typeof raw.sessionTitle === 'string') tab.sessionTitle = raw.sessionTitle;
     if (raw.delivered === true) tab.delivered = true;
@@ -1307,6 +1589,17 @@
       if (els.addressInput.value !== nextAddress) els.addressInput.value = nextAddress;
       els.addressInput.removeAttribute('aria-invalid');
       state.addressTabId = activeId;
+    }
+    if (els.profileChip) {
+      const activeProfile = active ? tabProfile(active) : defaultProfile();
+      const color = activeProfile.color || DEFAULT_PROFILE_COLOR;
+      els.profileChip.disabled = !connected || (active !== null && active.owner === 'session');
+      els.profileChip.title = `账号配置：${activeProfile.name}`;
+      els.profileChip.setAttribute('aria-label', `账号配置：${activeProfile.name}`);
+      els.profileChip.dataset.profileId = activeProfile.id;
+      els.profileChip.style.setProperty('--profile-color', color);
+      if (els.profileChipDot) els.profileChipDot.style.background = color;
+      if (els.profileChipLabel) els.profileChipLabel.textContent = activeProfile.name;
     }
 
     let scheme = '';
@@ -1736,8 +2029,7 @@
           void runSafe(() => navigateActive(url), '导航失败');
         });
         button.addEventListener('contextmenu', (event) => {
-          event.preventDefault();
-          openBookmarkInNewTab(url);
+          openBookmarkContextMenu(url, event);
         });
         bindBookmarkDragSource(button, childId);
         bindBookmarkPositionDrop(button, rootId, childId, { horizontal: true });
@@ -1924,8 +2216,7 @@
           void runSafe(() => navigateActive(url), '导航失败');
         });
         link.addEventListener('contextmenu', (event) => {
-          event.preventDefault();
-          openBookmarkInNewTab(url);
+          openBookmarkContextMenu(url, event);
         });
         wrap.append(link);
         rendered += 1;
@@ -2076,8 +2367,7 @@
           void runSafe(() => navigateActive(url), '导航失败');
         });
         link.addEventListener('contextmenu', (event) => {
-          event.preventDefault();
-          openBookmarkInNewTab(url);
+          openBookmarkContextMenu(url, event);
         });
         bindBookmarkDragSource(link, nodeId);
         bindBookmarkPositionDrop(link, rootId, nodeId);
@@ -2206,7 +2496,17 @@
         continue;
       }
       const key = String(tab.id);
-      const existing = state.webviews.get(key);
+      const profile = profileForTabWebview(tab);
+      if (!profile) {
+        removeWebview(tab.id);
+        continue;
+      }
+      const profileKey = String(profile.id || DEFAULT_PROFILE_ID);
+      let existing = state.webviews.get(key);
+      if (existing && existing.dataset.profileId !== profileKey) {
+        removeWebview(tab.id);
+        existing = undefined;
+      }
       // Restored and background tabs stay unloaded until first activation:
       // creating every webview up front starts every tab's page (and stream)
       // at once, starving the foreground tab and the rest of the machine.
@@ -2215,10 +2515,11 @@
       let webview = existing;
       if (!webview) {
         webview = document.createElement('webview');
-        webview.setAttribute('partition', STORAGE_PARTITION);
+        webview.setAttribute('partition', partitionForProfile(profile.id));
         webview.setAttribute('allowpopups', '');
         webview.setAttribute('nodeintegrationinsubframes', '');
         webview.dataset.tabId = key;
+        webview.dataset.profileId = profileKey;
         attachWebviewEvents(webview, tab.id);
         webview.addEventListener('dom-ready', () => {
           try {
@@ -2342,7 +2643,7 @@
     }
   }
 
-  async function createTab(url) {
+  async function createTab(url, profileId) {
     if (!state.connected) {
       showToast(STRINGS.disconnected, 'error');
       return null;
@@ -2350,8 +2651,12 @@
     if (!requireBridgeMethod('tabs', 'create')) return null;
     try {
       const params = url ? { url, activate: true } : { activate: true };
+      if (profileId) params.profileId = profileId;
       const created = await callBridge('tabs', 'create', params);
       const tab = cloneTab(created);
+      if (tab && !tab.profileId) {
+        tab.profileId = profileId || (activeTab() ? tabProfile(activeTab()).id : DEFAULT_PROFILE_ID);
+      }
       if (tab) {
         if (!state.tabs.some((item) => sameId(item.id, tab.id))) state.tabs.push(tab);
         state.activeTabId = tab.id;
@@ -2649,7 +2954,12 @@
     }
     els.addressInput.removeAttribute('aria-invalid');
     state.addressDirty = false;
-    await navigateActive(parsed.url);
+    const currentTab = activeTab();
+    if (currentTab && isBlankUrl(currentTab.url)) {
+      await navigateFromNewtab(parsed.url);
+    } else {
+      await navigateActive(parsed.url);
+    }
     if (els.addressInput) {
       try {
         els.addressInput.blur();
@@ -2931,6 +3241,9 @@
     } else if (linkUrl) {
       fragment.append(
         pageMenuItem('在新标签页打开链接', openInTab(linkUrl)),
+        pageMenuItem('在这个配置里打开', () =>
+          openProfilePickerForUrl(linkUrl, '在这个配置里打开链接', 'openLink'),
+        ),
         pageMenuItem('复制链接地址', () => void copyToClipboard(linkUrl)),
       );
     }
@@ -3122,9 +3435,11 @@
       void runSafe(checkPasswordStatus, '读取密码库状态失败');
     } else if (panel === 'capabilities') {
       void runSafe(loadCapabilities, '读取能力列表失败');
+    } else if (panel === 'cookies') {
+      void runSafe(() => loadCookiesPanel(), '读取 Cookie 失败');
     } else if (panel === 'about') {
-      void runSafe(loadCookieStatus, '读取登录状态失败');
       void loadDownloadSettings();
+      void runSafe(loadProfiles, '读取账号配置失败');
     }
   }
 
@@ -3147,6 +3462,7 @@
           desired === 'downloads' ||
           desired === 'passwords' ||
           desired === 'capabilities' ||
+          desired === 'cookies' ||
           desired === 'about'
         ) {
           loadInternalPanelData(desired);
@@ -3188,6 +3504,9 @@
         break;
       case 'capabilities':
         content = buildCapabilitiesPanel();
+        break;
+      case 'cookies':
+        content = buildCookiesPanel();
         break;
       case 'about':
         content = buildAboutPanel();
@@ -3235,6 +3554,13 @@
     if (panel === 'capabilities') {
       state.capabilities.error = '';
       state.capabilities.loading = true;
+    }
+    if (panel === 'cookies') {
+      state.cookies.loaded = false;
+      state.cookies.error = '';
+      state.cookies.page = 0;
+      state.cookies.itemPage = 0;
+      state.cookies.loading = true;
     }
     const alreadyOpen = state.panelMode === panel;
     const existing = state.tabs.find((tab) => tab.owner === 'user' && internalPanelForUrl(tab.url) === panel);
@@ -3393,7 +3719,7 @@
         el('span', { class: 'quick-card-url', text: item.url }),
       );
       card.addEventListener('click', () => {
-        void runSafe(() => navigateActive(item.url), '导航失败');
+        void runSafe(() => navigateFromNewtab(item.url), '导航失败');
       });
       quickFragment.append(card);
     }
@@ -3424,7 +3750,7 @@
           el('span', { class: 'recent-item-time', text: formatTime(entry.lastVisitAt) }),
         );
         button.addEventListener('click', () => {
-          void runSafe(() => navigateActive(url), '导航失败');
+          void runSafe(() => navigateFromNewtab(url), '导航失败');
         });
         recentFragment.append(button);
       }
@@ -3460,7 +3786,7 @@
     let target;
     if (!parsed.error && parsed.url && !isBlankUrl(parsed.url)) target = parsed.url;
     else target = `${SEARCH_URL}${encodeURIComponent(value)}`;
-    await navigateActive(target);
+    await navigateFromNewtab(target);
   }
 
   // ---------------------------------------------------------------------------
@@ -3660,6 +3986,40 @@
     closePopovers();
     closeBookmarkPopover();
     void runSafe(() => createTab(target), '新建标签页失败');
+  }
+
+  function positionFloatingMenu(menu, x, y) {
+    if (!menu) return;
+    const root = document.documentElement;
+    const viewportWidth = (root && root.clientWidth) || window.innerWidth || 1024;
+    const viewportHeight = (root && root.clientHeight) || window.innerHeight || 768;
+    const measured = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(Number(x) || 0, viewportWidth - measured.width - 8));
+    const top = Math.max(8, Math.min(Number(y) || 0, viewportHeight - measured.height - 8));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  function openBookmarkContextMenu(url, event) {
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!target) return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (!els.pageMenu) return;
+    closeMenuPopover();
+    closeBookmarkPopover();
+    closePageMenu();
+    els.pageMenu.replaceChildren(
+      pageMenuItem('在新标签页打开', () => openBookmarkInNewTab(target)),
+      pageMenuItem('在这个配置里打开', () =>
+        openProfilePickerForUrl(target, '在这个配置里打开书签', 'openBookmark'),
+      ),
+      pageMenuItem('复制链接地址', () => void copyToClipboard(target)),
+    );
+    els.pageMenu.hidden = false;
+    const x = event && typeof event.clientX === 'number' ? event.clientX : 8;
+    const y = event && typeof event.clientY === 'number' ? event.clientY : 8;
+    positionFloatingMenu(els.pageMenu, x, y);
+    syncPopoverDismissLayer();
   }
 
   function bookmarkDropPosition(element, event, horizontal = false) {
@@ -3971,8 +4331,7 @@
         void runSafe(() => navigateActive(node.url.trim()), '导航失败');
       });
       mainBtn.addEventListener('contextmenu', (event) => {
-        event.preventDefault();
-        openBookmarkInNewTab(node.url.trim());
+        openBookmarkContextMenu(node.url.trim(), event);
       });
     }
     const folderId =
@@ -5936,38 +6295,79 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 设置 / 关于
+  // Cookie 管理（按账号配置分开）
   // ---------------------------------------------------------------------------
 
-  async function loadCookieStatus() {
+  function activeCookieProfile() {
+    return findProfileById(state.cookies.profileId) || defaultProfile();
+  }
+
+  async function loadCookiesPanel(profileId) {
     if (!state.connected) return;
     const cookies = state.cookies;
+    await loadProfiles();
+    if (typeof profileId === 'string' && profileId) {
+      const found = findProfileById(profileId);
+      cookies.profileId = found ? found.id : DEFAULT_PROFILE_ID;
+    }
+    if (!findProfileById(cookies.profileId)) cookies.profileId = DEFAULT_PROFILE_ID;
+    const selected = cookies.profileId;
+    const seq = (cookies.loadSeq || 0) + 1;
+    cookies.loadSeq = seq;
     cookies.loading = true;
     cookies.error = '';
-    if (state.panelMode === 'about') renderInternalPanel();
+    if (state.panelMode === 'cookies') renderInternalPanel();
     try {
       if (!hasBridgeMethod('cookies', 'status')) throw new Error('当前主进程未提供登录状态接口');
-      const statusResult = await callBridge('cookies', 'status');
+      const statusResult = await callBridge('cookies', 'status', selected);
       let backupsResult = null;
       if (hasBridgeMethod('cookies', 'listBackups')) {
         try {
-          backupsResult = await callBridge('cookies', 'listBackups');
+          backupsResult = await callBridge('cookies', 'listBackups', selected);
         } catch {
           backupsResult = null;
         }
       }
+      let listResult = null;
+      if (hasBridgeMethod('cookies', 'list')) {
+        try {
+          listResult = await callBridge('cookies', 'list', selected);
+        } catch {
+          listResult = null;
+        }
+      }
+      if (cookies.loadSeq !== seq || cookies.profileId !== selected) return;
       const status = statusResult && typeof statusResult === 'object' ? statusResult : {};
       cookies.total = typeof status.total === 'number' ? status.total : 0;
       cookies.sites = Array.isArray(status.sites) ? status.sites : [];
+      cookies.partition =
+        typeof status.partition === 'string' && status.partition
+          ? status.partition
+          : partitionForProfile(selected);
       cookies.backups = backupsResult && Array.isArray(backupsResult.backups) ? backupsResult.backups : [];
+      cookies.items = listResult && Array.isArray(listResult.cookies) ? listResult.cookies : [];
       cookies.loaded = true;
     } catch (error) {
+      if (cookies.loadSeq !== seq || cookies.profileId !== selected) return;
       cookies.error = errorText(error);
       cookies.loaded = true;
     } finally {
-      cookies.loading = false;
-      if (state.panelMode === 'about') renderInternalPanel();
+      if (cookies.loadSeq === seq && cookies.profileId === selected) {
+        cookies.loading = false;
+        if (state.panelMode === 'cookies') renderInternalPanel();
+      }
     }
+  }
+
+  function selectCookieProfile(profileId) {
+    const found = findProfileById(profileId);
+    const nextId = found ? found.id : DEFAULT_PROFILE_ID;
+    if (state.cookies.profileId === nextId && state.cookies.loaded) return;
+    state.cookies.profileId = nextId;
+    state.cookies.loaded = false;
+    state.cookies.page = 0;
+    state.cookies.itemPage = 0;
+    return loadCookiesPanel(nextId);
   }
 
   function cookieApplyHint(applied) {
@@ -5979,17 +6379,18 @@
 
   async function importCookiesFromFirefox() {
     if (!requireBridgeMethod('cookies', 'importFirefox')) return;
+    const profileId = activeCookieProfile().id;
     showToast('正在从 Firefox 导入登录状态…');
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
-      const result = await callBridge('cookies', 'importFirefox');
+      const result = await callBridge('cookies', 'importFirefox', undefined, profileId);
       const imported = result && typeof result.imported === 'number' ? result.imported : 0;
       const failed = result && typeof result.failed === 'number' ? result.failed : 0;
       const appliedHint = cookieApplyHint(result && result.applied);
       showToast(
         `已导入 ${imported} 条登录凭据${failed ? `，${failed} 条失败` : ''}${appliedHint}；刷新页面即可使用`,
       );
-      await loadCookieStatus();
+      await loadCookiesPanel(profileId);
     } catch (error) {
       showToast(`导入 Firefox 登录状态失败：${errorText(error)}`, 'error');
     }
@@ -5997,88 +6398,97 @@
 
   function confirmRemoveCookieSite(domain, count) {
     if (!requireBridgeMethod('cookies', 'removeSite')) return;
+    const profileId = activeCookieProfile().id;
     confirmAction({
       title: '退出站点登录',
-      message: `确认移除「${domain}」的 ${count} 条登录凭据？`,
+      message: `确认移除「${domain}」的 ${count} 条登录凭据？修改前会自动备份。`,
       confirmLabel: '移除',
       onConfirm: async () => {
-        const result = await callBridge('cookies', 'removeSite', domain);
+        const result = await callBridge('cookies', 'removeSite', domain, profileId);
         const removed = result && typeof result.removed === 'number' ? result.removed : 0;
         showToast(`已移除 ${removed} 条凭据${cookieApplyHint(result && result.applied)}`);
-        await loadCookieStatus();
+        await loadCookiesPanel(profileId);
       },
     });
   }
 
   function confirmClearCookies() {
     if (!requireBridgeMethod('cookies', 'clearAll')) return;
+    const profileId = activeCookieProfile().id;
+    const profile = activeCookieProfile();
     confirmAction({
       title: '清空全部登录状态',
-      message: '确认清空共享浏览器分区中的全部 Cookie？手工登录的站点也会退出，清空前会自动备份。',
+      message: `确认清空配置「${profile.name}」的全部 Cookie？手工登录的站点也会退出，清空前会自动备份。`,
       confirmLabel: '清空',
       onConfirm: async () => {
-        const result = await callBridge('cookies', 'clearAll');
+        const result = await callBridge('cookies', 'clearAll', profileId);
         showToast(`已清空登录状态${cookieApplyHint(result && result.applied)}`);
-        await loadCookieStatus();
+        await loadCookiesPanel(profileId);
       },
     });
   }
 
   async function backupCookiesNow() {
     if (!requireBridgeMethod('cookies', 'backup')) return;
-    const result = await callBridge('cookies', 'backup', '手动备份');
+    const profileId = activeCookieProfile().id;
+    const result = await callBridge('cookies', 'backup', '手动备份', profileId);
     const count = result && typeof result.count === 'number' ? result.count : 0;
     showToast(`已备份 ${count} 条登录凭据`);
-    await loadCookieStatus();
+    await loadCookiesPanel(profileId);
   }
 
   function confirmRestoreCookieBackup(path, name) {
     if (!requireBridgeMethod('cookies', 'restoreBackup')) return;
+    const profileId = activeCookieProfile().id;
     confirmAction({
       title: '恢复登录状态备份',
       message: `确认恢复到备份「${name || path}」？当前状态会先自动备份。`,
       confirmLabel: '恢复',
       onConfirm: async () => {
-        const result = await callBridge('cookies', 'restoreBackup', path);
+        const result = await callBridge('cookies', 'restoreBackup', path, profileId);
         const restored = result && typeof result.restored === 'number' ? result.restored : 0;
         showToast(`已恢复 ${restored} 条凭据${cookieApplyHint(result && result.applied)}`);
-        await loadCookieStatus();
+        await loadCookiesPanel(profileId);
       },
     });
   }
 
   function confirmDeleteCookieBackup(path, name) {
     if (!requireBridgeMethod('cookies', 'deleteBackup')) return;
+    const profileId = activeCookieProfile().id;
     confirmAction({
       title: '删除登录状态备份',
       message: `确认删除备份「${name || path}」？删除后无法恢复。`,
       confirmLabel: '删除',
       onConfirm: async () => {
-        await callBridge('cookies', 'deleteBackup', path);
+        await callBridge('cookies', 'deleteBackup', path, profileId);
         showToast('已删除备份');
-        await loadCookieStatus();
+        await loadCookiesPanel(profileId);
       },
     });
   }
 
   function confirmUndoCookieBackup() {
     if (!requireBridgeMethod('cookies', 'undo')) return;
+    const profileId = activeCookieProfile().id;
+    const profile = activeCookieProfile();
     confirmAction({
       title: '回滚最近登录状态备份',
-      message: '确认将共享浏览器分区恢复为最近一份登录状态备份？当前状态会先自动备份。',
+      message: `确认将配置「${profile.name}」恢复为最近一份登录状态备份？当前状态会先自动备份。`,
       confirmLabel: '回滚',
       onConfirm: async () => {
-        const result = await callBridge('cookies', 'undo');
+        const result = await callBridge('cookies', 'undo', profileId);
         const restored = result && typeof result.restored === 'number' ? result.restored : 0;
         showToast(`已回滚 ${restored} 条凭据${cookieApplyHint(result && result.applied)}`);
-        await loadCookieStatus();
+        await loadCookiesPanel(profileId);
       },
     });
   }
 
   async function exportCookiesNetscape() {
     if (!requireBridgeMethod('cookies', 'exportNetscape')) return;
-    const text = await callBridge('cookies', 'exportNetscape');
+    const profileId = activeCookieProfile().id;
+    const text = await callBridge('cookies', 'exportNetscape', profileId);
     if (typeof text !== 'string' || !text) throw new Error('导出内容为空');
     if (downloadText('cookies.txt', text, 'text/plain;charset=utf-8')) {
       showToast('已导出 cookies.txt');
@@ -6093,11 +6503,261 @@
     }
   }
 
-  function buildCookieCard() {
+  async function exportCookiesJson() {
+    if (!requireBridgeMethod('cookies', 'exportJson')) return;
+    const profileId = activeCookieProfile().id;
+    const text = await callBridge('cookies', 'exportJson', profileId);
+    if (typeof text !== 'string' || !text) throw new Error('导出内容为空');
+    if (downloadText('cookies.json', text, 'application/json;charset=utf-8')) {
+      showToast('已导出 cookies.json');
+    } else {
+      openTextExportModal(
+        '导出 Cookie（JSON）',
+        text,
+        'cookies.json',
+        'application/json;charset=utf-8',
+        '文件包含可直接登录的 Cookie，请仅保存在本机，不要分享或上传。',
+      );
+    }
+  }
+
+  async function handleCookieImportFile() {
+    const input = els.cookieImportFile;
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    try {
+      if (!requireBridgeMethod('cookies', 'importFile')) return;
+      const text =
+        typeof file.text === 'function'
+          ? await file.text()
+          : await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+              reader.readAsText(file);
+            });
+      const profileId = activeCookieProfile().id;
+      const result = await callBridge('cookies', 'importFile', text, profileId);
+      const imported = result && typeof result.imported === 'number' ? result.imported : 0;
+      const failed = result && typeof result.failed === 'number' ? result.failed : 0;
+      showToast(
+        `已导入 ${imported} 条 Cookie${failed ? `，${failed} 条失败` : ''}${cookieApplyHint(result && result.applied)}`,
+      );
+      await loadCookiesPanel(profileId);
+    } catch (error) {
+      showToast(`导入 Cookie 文件失败：${errorText(error)}`, 'error');
+    } finally {
+      if (input) input.value = '';
+    }
+  }
+
+  function parseCookieExpiration(raw) {
+    const text = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!text) return undefined;
+    if (/^\d+(?:\.\d+)?$/.test(text)) {
+      const value = Number(text);
+      return value > 0 ? value : undefined;
+    }
+    const ms = Date.parse(text);
+    if (Number.isFinite(ms) && ms > 0) return Math.floor(ms / 1000);
+    throw new Error('过期时间格式无效，请填 Unix 秒或 ISO 时间');
+  }
+
+  function buildCookieFormBody(body, cookie) {
+    const source = cookie && typeof cookie === 'object' ? cookie : {};
+    const domainInput = el('input', {
+      class: 'input',
+      type: 'text',
+      value: typeof source.domain === 'string' ? source.domain : '',
+      placeholder: 'example.com 或 .example.com',
+      dataset: { cookieField: 'domain' },
+    });
+    const nameInput = el('input', {
+      class: 'input',
+      type: 'text',
+      value: typeof source.name === 'string' ? source.name : '',
+      dataset: { cookieField: 'name' },
+    });
+    const valueInput = el('input', {
+      class: 'input',
+      type: 'text',
+      value: typeof source.value === 'string' ? source.value : '',
+      dataset: { cookieField: 'value' },
+    });
+    const pathInput = el('input', {
+      class: 'input',
+      type: 'text',
+      value: typeof source.path === 'string' && source.path ? source.path : '/',
+      dataset: { cookieField: 'path' },
+    });
+    const sameSiteSelect = el('select', { class: 'select', dataset: { cookieField: 'sameSite' } });
+    for (const option of [
+      ['unspecified', '未指定'],
+      ['lax', 'Lax'],
+      ['strict', 'Strict'],
+      ['no_restriction', 'None（需 Secure）'],
+    ]) {
+      const node = el('option', { value: option[0], text: option[1] });
+      if ((source.sameSite || 'unspecified') === option[0]) node.selected = true;
+      sameSiteSelect.append(node);
+    }
+    const secureInput = el('input', { type: 'checkbox', dataset: { cookieField: 'secure' } });
+    secureInput.checked = source.secure === true;
+    const httpOnlyInput = el('input', { type: 'checkbox', dataset: { cookieField: 'httpOnly' } });
+    httpOnlyInput.checked = source.httpOnly === true;
+    const expirationInput = el('input', {
+      class: 'input',
+      type: 'text',
+      value:
+        typeof source.expirationDate === 'number' && source.expirationDate > 0
+          ? String(Math.floor(source.expirationDate))
+          : '',
+      placeholder: '留空表示会话 Cookie',
+      dataset: { cookieField: 'expiration' },
+    });
+    const checks = el(
+      'div',
+      { class: 'form-checks' },
+      el('label', { class: 'check-field' }, secureInput, el('span', { text: 'Secure' })),
+      el('label', { class: 'check-field' }, httpOnlyInput, el('span', { text: 'HttpOnly' })),
+    );
+    body.append(
+      formField('域名', domainInput, '带前导点（如 .example.com）对子域生效'),
+      formField('名称', nameInput),
+      formField('值', valueInput),
+      formField('路径', pathInput),
+      formField('SameSite', sameSiteSelect),
+      checks,
+      formField('过期时间', expirationInput, 'Unix 秒或 ISO 时间；留空表示会话 Cookie'),
+    );
+    return () => {
+      const expirationDate = parseCookieExpiration(expirationInput.value);
+      const next = {
+        domain: domainInput.value.trim(),
+        name: nameInput.value.trim(),
+        value: valueInput.value,
+        path: pathInput.value.trim() || '/',
+        sameSite: sameSiteSelect.value || 'unspecified',
+        secure: secureInput.checked === true,
+        httpOnly: httpOnlyInput.checked === true,
+        expirationDate: expirationDate === undefined ? null : expirationDate,
+      };
+      return next;
+    };
+  }
+
+  function openCookieForm(cookie) {
+    const editing = !!cookie;
+    const method = editing ? 'update' : 'add';
+    if (!requireBridgeMethod('cookies', method)) return;
+    let collect = () => ({});
+    openFormModal({
+      title: editing ? '编辑 Cookie' : '新增 Cookie',
+      build: (body) => {
+        collect = buildCookieFormBody(body, cookie);
+      },
+      submitLabel: editing ? '保存' : '新增',
+      onSubmit: async () => {
+        const profileId = activeCookieProfile().id;
+        const next = collect();
+        const result = editing
+          ? await callBridge('cookies', 'update', cookie, next, profileId)
+          : await callBridge('cookies', 'add', next, profileId);
+        showToast(`${editing ? '已修改' : '已新增'} Cookie${cookieApplyHint(result && result.applied)}`);
+        await loadCookiesPanel(profileId);
+      },
+    });
+  }
+
+  function confirmRemoveCookie(cookie) {
+    if (!requireBridgeMethod('cookies', 'remove')) return;
+    const profileId = activeCookieProfile().id;
+    const name = cookie && typeof cookie.name === 'string' ? cookie.name : '';
+    const domain = cookie && typeof cookie.domain === 'string' ? cookie.domain : '';
+    confirmAction({
+      title: '删除 Cookie',
+      message: `确认删除 Cookie「${name}」（${domain}）？删除前会自动备份。`,
+      confirmLabel: '删除',
+      onConfirm: async () => {
+        const result = await callBridge('cookies', 'remove', cookie, profileId);
+        const removed = result && typeof result.removed === 'number' ? result.removed : 0;
+        showToast(`已删除 ${removed} 条 Cookie${cookieApplyHint(result && result.applied)}`);
+        await loadCookiesPanel(profileId);
+      },
+    });
+  }
+
+  function cookieFlagsText(cookie) {
+    const flags = [];
+    if (cookie && cookie.secure === true) flags.push('Secure');
+    if (cookie && cookie.httpOnly === true) flags.push('HttpOnly');
+    if (cookie && typeof cookie.sameSite === 'string' && cookie.sameSite !== 'unspecified') {
+      flags.push(cookie.sameSite);
+    }
+    if (cookie && typeof cookie.expirationDate === 'number' && cookie.expirationDate > 0) {
+      flags.push(`exp ${Math.floor(cookie.expirationDate)}`);
+    }
+    return flags.join(' · ') || '—';
+  }
+
+  function formatBackupName(name) {
+    const match = /^(\d{4})(\d{2})(\d{2})[-T](\d{2})(\d{2})(?:\d{2})?-(.*)$/.exec(name);
+    if (!match) return name;
+    const label = match[6] || '';
+    const time = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
+    return label ? `${time} · ${label}` : time;
+  }
+
+  function buildCookiesPanel() {
+    const root = pageRoot('cookies');
     const cookies = state.cookies;
-    const card = el('section', { class: 'card about-card cookie-card', dataset: { cookieCard: '1' } });
-    card.append(el('h2', { text: '登录状态' }));
-    const summary = `共享分区 ${STORAGE_PARTITION} · 共 ${cookies.total} 条凭据 · ${cookies.sites.length} 个站点${
+    const profile = activeCookieProfile();
+    const headerActions = [
+      buttonNode('新增 Cookie', {
+        kind: 'btn-primary cookie-action',
+        dataset: { testid: 'cookie-add' },
+        onClick: () => openCookieForm(),
+      }),
+      buttonNode('导入文件', {
+        kind: 'cookie-action',
+        dataset: { testid: 'cookie-import-file' },
+        onClick: () => {
+          if (els.cookieImportFile) els.cookieImportFile.click();
+        },
+      }),
+    ];
+    root.append(pageHeader('Cookie 管理', '按账号配置查看与管理 Cookie、登录状态与备份', headerActions));
+    const card = el('section', {
+      class: 'card cookie-card',
+      dataset: { cookieCard: '1', cookieProfile: profile.id },
+    });
+    const switcher = el('div', {
+      class: 'cookie-profile-tabs',
+      attrs: { role: 'tablist', 'aria-label': '账号配置' },
+    });
+    for (const item of profilesList()) {
+      const active = sameId(item.id, profile.id);
+      const tab = el(
+        'button',
+        {
+          type: 'button',
+          class: `cookie-profile-tab${active ? ' is-active' : ''}`,
+          attrs: { role: 'tab', 'aria-selected': active ? 'true' : 'false' },
+          dataset: { cookieProfileOption: String(item.id) },
+        },
+        profileDot(item),
+        el('span', { text: item.name }),
+      );
+      tab.addEventListener('click', () => {
+        if (!sameId(item.id, cookies.profileId)) {
+          void runSafe(() => selectCookieProfile(item.id), '切换配置失败');
+        }
+      });
+      switcher.append(tab);
+    }
+    card.append(switcher);
+    const partition = cookies.partition || partitionForProfile(profile.id);
+    const summary = `${profile.name} · ${partition} · 共 ${cookies.total} 条凭据 · ${cookies.sites.length} 个站点${
       cookies.backups.length ? ` · 备份 ${cookies.backups.length} 份` : ''
     }`;
     card.append(el('p', { class: 'cookie-summary', text: summary }));
@@ -6108,28 +6768,101 @@
         dataset: { testid: 'cookies-import-firefox' },
         onClick: () => importCookiesFromFirefox(),
       }),
-      buttonNode('刷新', { kind: 'cookie-action', onClick: () => loadCookieStatus() }),
-      buttonNode('导出', { kind: 'cookie-action', onClick: () => exportCookiesNetscape() }),
+      buttonNode('刷新', { kind: 'cookie-action', onClick: () => loadCookiesPanel(profile.id) }),
+      buttonNode('导出 Netscape', { kind: 'cookie-action', onClick: () => exportCookiesNetscape() }),
+      buttonNode('导出 JSON', { kind: 'cookie-action', onClick: () => exportCookiesJson() }),
       buttonNode('备份', { kind: 'cookie-action', onClick: () => backupCookiesNow() }),
       buttonNode('回滚最近备份', {
         kind: 'btn-danger cookie-action',
         onClick: () => confirmUndoCookieBackup(),
       }),
-      buttonNode('清空全部登录', { kind: 'btn-danger cookie-action', onClick: () => confirmClearCookies() }),
+      buttonNode('清空全部登录', {
+        kind: 'btn-danger cookie-action',
+        onClick: () => confirmClearCookies(),
+      }),
     );
     card.append(actions);
-    if (cookies.error) card.append(buildInlineError(cookies.error, () => void loadCookieStatus()));
+    if (cookies.error) card.append(buildInlineError(cookies.error, () => void loadCookiesPanel(profile.id)));
     if (cookies.loading && !cookies.loaded) {
-      card.append(el('p', { class: 'form-hint', text: '正在读取登录状态…' }));
-      return card;
+      card.append(el('p', { class: 'form-hint', text: '正在读取 Cookie…' }));
+      root.append(card);
+      return root;
     }
-    const formatBackupName = (name) => {
-      const match = /^(\d{4})(\d{2})(\d{2})[-T](\d{2})(\d{2})(?:\d{2})?-(.*)$/.exec(name);
-      if (!match) return name;
-      const label = match[6] || '';
-      const time = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
-      return label ? `${time} · ${label}` : time;
-    };
+    const cookieSection = el('div', { class: 'cookie-section' });
+    cookieSection.append(
+      el('h3', { class: 'cookie-section-title', text: `Cookie（${cookies.items.length}）` }),
+    );
+    if (!cookies.items.length) {
+      cookieSection.append(el('p', { class: 'form-hint', text: '当前配置没有 Cookie' }));
+    } else {
+      const itemPage = paginateList(cookies.items, cookies.itemPage);
+      cookies.itemPage = itemPage.page;
+      const itemList = el('div', { class: 'cookie-item-list', dataset: { cookieItems: '1' } });
+      for (const rawCookie of itemPage.items) {
+        const item = rawCookie && typeof rawCookie === 'object' ? rawCookie : {};
+        const name = typeof item.name === 'string' ? item.name : '';
+        const domain = typeof item.domain === 'string' ? item.domain : '';
+        if (!name) continue;
+        const value = typeof item.value === 'string' ? item.value : '';
+        const row = el('div', {
+          class: 'cookie-item-row',
+          dataset: { cookieName: name, cookieDomain: domain },
+        });
+        row.append(
+          el('span', { class: 'cookie-item-domain', text: domain || '—', title: domain }),
+          el('span', { class: 'cookie-item-name', text: name, title: name }),
+          el('span', { class: 'cookie-item-value', text: value || '—', title: value }),
+          el('span', { class: 'cookie-item-flags', text: cookieFlagsText(item) }),
+          buttonNode('编辑', { kind: 'cookie-row-btn', onClick: () => openCookieForm(item) }),
+          buttonNode('删除', {
+            kind: 'cookie-row-btn btn-danger',
+            onClick: () => confirmRemoveCookie(item),
+          }),
+        );
+        itemList.append(row);
+      }
+      cookieSection.append(itemList);
+      const itemPager = buildPager(itemPage, (next) => {
+        state.cookies.itemPage = Math.max(0, next);
+        renderInternalPanel();
+      });
+      if (itemPager) cookieSection.append(itemPager);
+    }
+    card.append(cookieSection);
+
+    const siteSection = el('div', { class: 'cookie-section' });
+    siteSection.append(el('h3', { class: 'cookie-section-title', text: `站点（${cookies.sites.length}）` }));
+    if (!cookies.sites.length) {
+      siteSection.append(el('p', { class: 'form-hint', text: '当前配置没有登录凭据' }));
+    } else {
+      const sitePage = paginateList(cookies.sites, cookies.page);
+      state.cookies.page = sitePage.page;
+      const list = el('div', { class: 'cookie-site-list' });
+      for (const rawSite of sitePage.items) {
+        const site = rawSite && typeof rawSite === 'object' ? rawSite : {};
+        const domain = typeof site.domain === 'string' ? site.domain : '';
+        const count = typeof site.count === 'number' ? site.count : 0;
+        if (!domain) continue;
+        const row = el('div', { class: 'cookie-site-row', dataset: { siteDomain: domain } });
+        row.append(
+          el('span', { class: 'cookie-site-name', text: domain, title: domain }),
+          el('span', { class: 'cookie-count', text: `${count} 条` }),
+          buttonNode('退出', {
+            kind: 'cookie-row-btn btn-danger',
+            onClick: () => confirmRemoveCookieSite(domain, count),
+          }),
+        );
+        list.append(row);
+      }
+      siteSection.append(list);
+      const sitePager = buildPager(sitePage, (next) => {
+        state.cookies.page = Math.max(0, next);
+        renderInternalPanel();
+      });
+      if (sitePager) siteSection.append(sitePager);
+    }
+    card.append(siteSection);
+
     if (cookies.backups.length) {
       const backupSection = el('div', { class: 'cookie-section' });
       backupSection.append(
@@ -6171,39 +6904,213 @@
         card.append(backupSection);
       }
     }
-    const siteSection = el('div', { class: 'cookie-section' });
-    siteSection.append(el('h3', { class: 'cookie-section-title', text: `站点（${cookies.sites.length}）` }));
-    if (!cookies.sites.length) {
-      siteSection.append(el('p', { class: 'form-hint', text: '当前共享分区没有登录凭据' }));
-      card.append(siteSection);
-      return card;
+    root.append(card);
+    return root;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 设置 / 关于
+  // ---------------------------------------------------------------------------
+
+  function buildProfileFormBody(body, options = {}) {
+    const { name = '', color = PROFILE_COLORS[0], showName = true, showColor = true } = options;
+    let nameInput = null;
+    let getColor = () => color;
+    if (showName) {
+      nameInput = el('input', {
+        class: 'input',
+        type: 'text',
+        value: name,
+        placeholder: '例如：工作、个人、小号',
+        dataset: { profileField: 'name' },
+      });
+      body.append(formField('配置名称', nameInput));
     }
-    const sitePage = paginateList(cookies.sites, cookies.page);
-    state.cookies.page = sitePage.page;
-    const list = el('div', { class: 'cookie-site-list' });
-    for (const rawSite of sitePage.items) {
-      const site = rawSite && typeof rawSite === 'object' ? rawSite : {};
-      const domain = typeof site.domain === 'string' ? site.domain : '';
-      const count = typeof site.count === 'number' ? site.count : 0;
-      if (!domain) continue;
-      const row = el('div', { class: 'cookie-site-row', dataset: { siteDomain: domain } });
-      row.append(
-        el('span', { class: 'cookie-site-name', text: domain, title: domain }),
-        el('span', { class: 'cookie-count', text: `${count} 条` }),
-        buttonNode('退出', {
-          kind: 'cookie-row-btn btn-danger',
-          onClick: () => confirmRemoveCookieSite(domain, count),
+    if (showColor) {
+      const palette = el('div', {
+        class: 'color-palette',
+        attrs: { role: 'radiogroup', 'aria-label': '配置颜色' },
+      });
+      let selected = color || PROFILE_COLORS[0];
+      const inputs = [];
+      for (const swatch of PROFILE_COLORS) {
+        const input = el('input', {
+          type: 'radio',
+          name: 'profile-color',
+          value: swatch,
+          class: 'color-swatch-input',
+          attrs: { 'aria-label': swatch },
+        });
+        input.checked = swatch === selected;
+        input.addEventListener('change', () => {
+          if (input.checked) selected = swatch;
+        });
+        inputs.push(input);
+        const label = el(
+          'label',
+          { class: 'color-swatch', title: swatch, styles: { background: swatch } },
+          input,
+        );
+        if (swatch === selected) label.classList.add('is-selected');
+        palette.append(label);
+      }
+      getColor = () => {
+        const checked = inputs.find((input) => input.checked);
+        return checked ? checked.value : selected;
+      };
+      body.append(formField('配置颜色', palette));
+    }
+    return () => ({
+      name: nameInput ? nameInput.value.trim() : name,
+      color: getColor(),
+    });
+  }
+
+  async function refreshProfileUi() {
+    await loadProfiles();
+    renderToolbar();
+    if (state.panelMode === 'about' || state.panelMode === 'cookies') renderInternalPanel();
+  }
+
+  function buildProfilesCard() {
+    const card = el('section', {
+      class: 'card about-card profile-card',
+      dataset: { profileCard: '1' },
+    });
+    const header = el(
+      'div',
+      { class: 'profile-card-header' },
+      el('h2', { text: '账号配置' }),
+      buttonNode('新建配置', {
+        kind: 'btn-sm btn-primary',
+        dataset: { testid: 'profile-create' },
+        onClick: () => {
+          if (!requireBridgeMethod('profiles', 'create')) return;
+          let collect = () => ({});
+          openFormModal({
+            title: '新建账号配置',
+            build: (body) => {
+              collect = buildProfileFormBody(body, { color: PROFILE_COLORS[0] });
+            },
+            submitLabel: '创建',
+            onSubmit: async () => {
+              const values = collect();
+              await callBridge('profiles', 'create', values);
+              await refreshProfileUi();
+              showToast(`已创建配置「${values.name}」`);
+            },
+          });
+        },
+      }),
+    );
+    card.append(header);
+    card.append(
+      el('p', {
+        class: 'form-hint',
+        text: '默认配置与 ZCode 内置浏览器共用登录；其他配置拥有独立登录状态，仅存在于独立浏览器。',
+      }),
+    );
+    const list = el('div', { class: 'profile-list', dataset: { profileList: '1' } });
+    for (const profile of profilesList()) {
+      const row = el('div', {
+        class: 'profile-row',
+        dataset: { profileRow: String(profile.id) },
+      });
+      const info = el(
+        'div',
+        { class: 'profile-row-main' },
+        profileDot(profile, 'profile-dot-lg'),
+        el(
+          'span',
+          { class: 'profile-row-text' },
+          el('span', { class: 'profile-row-name', text: profile.name }),
+          el('span', {
+            class: 'profile-row-meta',
+            text: profile.isDefault ? '默认 · 与内置浏览器共用登录' : '独立登录状态 · 仅独立浏览器',
+          }),
+        ),
+      );
+      const actions = el('div', { class: 'profile-row-actions' });
+      actions.append(
+        buttonNode('重命名', {
+          kind: 'cookie-row-btn',
+          dataset: { profileAction: 'rename' },
+          onClick: () => {
+            if (!requireBridgeMethod('profiles', 'rename')) return;
+            let collect = () => ({ name: profile.name });
+            openFormModal({
+              title: `重命名配置 · ${profile.name}`,
+              build: (body) => {
+                collect = buildProfileFormBody(body, {
+                  name: profile.name,
+                  showColor: false,
+                });
+              },
+              submitLabel: '保存',
+              onSubmit: async () => {
+                const values = collect();
+                await callBridge('profiles', 'rename', profile.id, values.name);
+                await refreshProfileUi();
+                showToast('已重命名配置');
+              },
+            });
+          },
+        }),
+        buttonNode('改色', {
+          kind: 'cookie-row-btn',
+          dataset: { profileAction: 'color' },
+          onClick: () => {
+            if (!requireBridgeMethod('profiles', 'setColor')) return;
+            let collect = () => ({ name: profile.name, color: profile.color });
+            openFormModal({
+              title: `配置颜色 · ${profile.name}`,
+              build: (body) => {
+                collect = buildProfileFormBody(body, {
+                  name: profile.name,
+                  color: profile.color,
+                  showName: false,
+                });
+              },
+              submitLabel: '保存',
+              onSubmit: async () => {
+                const values = collect();
+                await callBridge('profiles', 'setColor', profile.id, values.color);
+                await refreshProfileUi();
+                showToast('已修改配置颜色');
+              },
+            });
+          },
         }),
       );
+      if (!profile.isDefault) {
+        actions.append(
+          buttonNode('删除', {
+            kind: 'cookie-row-btn btn-danger',
+            dataset: { profileAction: 'delete' },
+            onClick: () => {
+              if (!requireBridgeMethod('profiles', 'remove')) return;
+              confirmAction({
+                title: '删除账号配置',
+                message: `确认删除配置「${profile.name}」？该配置的全部登录数据（Cookie、站点存储与备份）会被清除，且无法恢复。`,
+                confirmLabel: '删除',
+                onConfirm: async () => {
+                  await callBridge('profiles', 'remove', profile.id);
+                  if (state.cookies.profileId === profile.id) state.cookies.profileId = DEFAULT_PROFILE_ID;
+                  await loadProfiles();
+                  await reloadTabsList().catch(() => {});
+                  refreshUi();
+                  if (state.panelMode === 'about' || state.panelMode === 'cookies') renderInternalPanel();
+                  showToast('已删除配置并清除登录数据');
+                },
+              });
+            },
+          }),
+        );
+      }
+      row.append(info, actions);
       list.append(row);
     }
-    siteSection.append(list);
-    const sitePager = buildPager(sitePage, (next) => {
-      state.cookies.page = Math.max(0, next);
-      renderInternalPanel();
-    });
-    if (sitePager) siteSection.append(sitePager);
-    card.append(siteSection);
+    card.append(list);
     return card;
   }
 
@@ -6222,6 +7129,7 @@
       ['主进程桥', state.connected ? '已连接（window.zcodeEnvBrowser）' : '未连接'],
       ['主题', state.theme === 'dark' ? '深色' : '浅色'],
       ['共享分区', STORAGE_PARTITION],
+      ['账号配置', `共 ${profilesList().length} 个`],
       ['标签', `用户 ${userCount} · 会话 ${sessionCount}`],
       ['书签', state.bookmarksLoaded ? `${bookmarkCount} 条` : '未加载'],
     ];
@@ -6252,7 +7160,7 @@
     for (const [key, desc] of shortcuts) list.append(el('dt', { text: key }), el('dd', { text: desc }));
     shortcutCard.append(list);
     grid.append(infoCard, buildDownloadSettingsCard(), shortcutCard);
-    root.append(buildCookieCard(), grid);
+    root.append(buildProfilesCard(), grid);
     return root;
   }
 
@@ -6727,6 +7635,33 @@
           void runSafe(toggleDownloadsPopover, '打开下载列表失败');
         },
         { signal },
+      );
+    }
+    if (els.profileChip) {
+      els.profileChip.addEventListener(
+        'click',
+        () => {
+          const tab = activeTab();
+          if (!tab) return;
+          if (tab.owner === 'session') {
+            showToast('会话标签不可切换账号配置');
+            return;
+          }
+          const targetUrl = isBlankUrl(tab.url) ? '' : tab.url;
+          void runSafe(
+            () =>
+              openProfilePicker({
+                title: '切换账号配置',
+                url: targetUrl,
+                onSelect: async (profileId) => {
+                  await setTabProfileId(tab.id, profileId, { toast: true });
+                },
+              }),
+            '切换账号配置失败',
+          );
+        },
+        { signal },
+      );
     }
     if (els.sessionHereBtn) {
       els.sessionHereBtn.addEventListener('click', () => void runSafe(openSessionHere, '打开会话失败'), {
@@ -6790,6 +7725,15 @@
       },
       { signal },
     );
+    if (els.cookieImportFile) {
+      els.cookieImportFile.addEventListener(
+        'change',
+        () => {
+          void runSafe(handleCookieImportFile, '导入 Cookie 失败');
+        },
+        { signal },
+      );
+    }
     if (els.bookmarksBar) {
       els.bookmarksBar.addEventListener(
         'dragover',
@@ -6962,6 +7906,7 @@
     subscribeUiEvent('onCapabilityUi', 'capabilityUiUnsubscribe', applyCapabilityUiEvent);
     subscribeUiEvent('onCapabilityNotify', 'capabilityNotifyUnsubscribe', applyCapabilityNotification);
     await Promise.allSettled([
+      loadProfiles(),
       loadInitialTabs(),
       refreshBookmarks({ silent: true, skipRender: true }),
       loadCapabilities(),

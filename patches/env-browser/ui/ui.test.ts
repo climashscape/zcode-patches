@@ -11,9 +11,29 @@ interface MockTab {
   faviconUrl?: string;
   loading?: boolean;
   owner: 'user' | 'session';
+  profileId?: string;
   sessionId?: string;
   sessionTitle?: string;
   delivered?: boolean;
+}
+
+interface MockProfile {
+  id: string;
+  name: string;
+  color: string;
+  isDefault?: boolean;
+  partition?: string;
+}
+
+interface MockCookie {
+  domain: string;
+  name: string;
+  value: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: string;
+  expirationDate?: number;
 }
 
 interface BookmarkTreeNode {
@@ -115,7 +135,7 @@ interface MockDownloadItem {
 interface MockBridge {
   tabs: {
     list(): Promise<{ tabs: MockTab[]; activeTabId: string | null }>;
-    create(input?: { url?: string; activate?: boolean }): Promise<MockTab>;
+    create(input?: { url?: string; activate?: boolean; profileId?: string }): Promise<MockTab>;
     close(id: string): Promise<void>;
     activate(id: string): Promise<void>;
     navigate(id: string, url: string): Promise<void>;
@@ -127,8 +147,17 @@ interface MockBridge {
     translatePage?(id: string, enabled: boolean): Promise<unknown>;
     translateSelection?(id: string): Promise<unknown>;
     onTranslateState?(listener: (state: unknown) => void): () => void;
+    setProfile?(id: string, profileId: string): Promise<unknown>;
     onChanged(cb: (payload: { tabs: MockTab[]; activeTabId: string | null }) => void): () => void;
     updateState?: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  };
+  profiles: {
+    list(): Promise<{ ok: boolean; profiles: MockProfile[] }>;
+    create(input: { name?: string; color?: string }): Promise<unknown>;
+    rename(id: string, name: string): Promise<unknown>;
+    setColor(id: string, color: string): Promise<unknown>;
+    remove(id: string): Promise<unknown>;
+    availableForUrl(url: string): Promise<{ ok: boolean; matches: string[] }>;
   };
   bookmarks: {
     getTree(): Promise<BookmarkTreeNode>;
@@ -143,22 +172,31 @@ interface MockBridge {
     exportHtml(): Promise<string>;
   };
   cookies: {
-    status(): Promise<{
+    status(profileId?: string): Promise<{
       ok: boolean;
       total: number;
       sites: Array<{ domain: string; count: number }>;
       partition: string;
+      profileId?: string;
     }>;
-    importFirefox(profileDir?: string): Promise<unknown>;
-    removeSite(domain: string): Promise<unknown>;
-    clearAll(): Promise<unknown>;
-    exportNetscape(): Promise<string>;
-    backup(label?: string): Promise<unknown>;
-    listBackups(): Promise<{ ok: boolean; backups: Array<{ path: string; count: number }> }>;
-    restoreBackup(path: string): Promise<unknown>;
-    deleteBackup(path: string): Promise<unknown>;
-    undo(): Promise<unknown>;
-    apply(): Promise<unknown>;
+    list(profileId?: string): Promise<{ ok: boolean; cookies: MockCookie[]; profileId?: string }>;
+    add(cookie: MockCookie, profileId?: string): Promise<unknown>;
+    update(original: MockCookie, patch: Partial<MockCookie>, profileId?: string): Promise<unknown>;
+    remove(cookie: MockCookie, profileId?: string): Promise<unknown>;
+    importFile(text: string, profileId?: string): Promise<unknown>;
+    exportJson(profileId?: string): Promise<string>;
+    importFirefox(profileDir?: string, profileId?: string): Promise<unknown>;
+    removeSite(domain: string, profileId?: string): Promise<unknown>;
+    clearAll(profileId?: string): Promise<unknown>;
+    exportNetscape(profileId?: string): Promise<string>;
+    backup(label?: string, profileId?: string): Promise<unknown>;
+    listBackups(
+      profileId?: string,
+    ): Promise<{ ok: boolean; backups: Array<{ path: string; count: number }> }>;
+    restoreBackup(path: string, profileId?: string): Promise<unknown>;
+    deleteBackup(path: string, profileId?: string): Promise<unknown>;
+    undo(profileId?: string): Promise<unknown>;
+    apply(profileId?: string): Promise<unknown>;
   };
   history: {
     count(query: string): Promise<number>;
@@ -228,6 +266,7 @@ interface MockBridge {
 interface MockState {
   tabs: MockTab[];
   activeTabId: string | null;
+  profiles: MockProfile[];
   tree: BookmarkTreeNode;
   history: MockHistoryItem[];
   passwords: MockPassword[];
@@ -245,6 +284,9 @@ interface MockState {
 interface MockOptions {
   tabs?: MockTab[];
   activeTabId?: string | null;
+  profiles?: MockProfile[];
+  cookies?: MockCookie[];
+  profileMatches?: string[];
   tree?: BookmarkTreeNode;
   history?: MockHistoryItem[];
   passwords?: MockPassword[];
@@ -272,9 +314,22 @@ function createMockBridge(options: MockOptions = {}) {
     return copy;
   };
   const tabs = (options.tabs ?? []).map((tab) => ({ ...tab }));
+  const defaultProfiles: MockProfile[] = [
+    {
+      id: 'default',
+      name: '默认配置',
+      color: '#3b82f6',
+      isDefault: true,
+      partition: 'persist:zcode-embedded-browser',
+    },
+    ...(options.profiles ?? [])
+      .filter((profile) => profile.id !== 'default')
+      .map((profile) => ({ ...profile, isDefault: false })),
+  ];
   const state: MockState = {
     tabs,
     activeTabId: options.activeTabId === undefined ? (tabs[0]?.id ?? null) : options.activeTabId,
+    profiles: defaultProfiles,
     tree: options.tree ? cloneTree(options.tree) : { id: 'root', title: '书签', children: [] },
     history: (options.history ?? []).map((entry) => ({ ...entry })),
     passwords: (options.passwords ?? []).map((entry) => ({ ...entry })),
@@ -350,9 +405,61 @@ function createMockBridge(options: MockOptions = {}) {
     defaultSaveDir: options.downloadSettings?.defaultSaveDir ?? '/tmp/downloads',
   };
   let faviconCalls = 0;
-  let cookieTotal = 0;
-  let cookieSites: Array<{ domain: string; count: number }> = [];
-  let cookieBackups: Array<{ path: string; count: number }> = [];
+  const cookieStore = new Map<
+    string,
+    { cookies: MockCookie[]; backups: Array<{ path: string; count: number }> }
+  >();
+  cookieStore.set('default', {
+    cookies: (options.cookies ?? []).map((cookie) => ({ ...cookie })),
+    backups: [],
+  });
+  let backupCounter = 0;
+  const ensureCookieStore = (profileId?: string) => {
+    const id = profileId || 'default';
+    let entry = cookieStore.get(id);
+    if (!entry) {
+      entry = { cookies: [], backups: [] };
+      cookieStore.set(id, entry);
+    }
+    return entry;
+  };
+  const partitionForProfile = (profileId?: string) =>
+    !profileId || profileId === 'default'
+      ? 'persist:zcode-embedded-browser'
+      : `persist:zcode-env-browser-profile-${profileId}`;
+  const summarizeCookies = (cookies: MockCookie[]) => {
+    const counts = new Map<string, number>();
+    for (const cookie of cookies) {
+      const site = String(cookie.domain || '').replace(/^\./, '');
+      if (!site) continue;
+      counts.set(site, (counts.get(site) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([domain, count]) => ({ domain, count }))
+      .sort((left, right) => right.count - left.count || left.domain.localeCompare(right.domain));
+  };
+  const exampleCookies = (): MockCookie[] => [
+    {
+      domain: '.example.com',
+      name: 'sid',
+      value: 'abc',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'lax',
+    },
+    {
+      domain: '.example.com',
+      name: 'pref',
+      value: 'zh',
+      path: '/',
+      secure: true,
+      httpOnly: false,
+      sameSite: 'lax',
+    },
+  ];
+  const cookieKey = (cookie: { domain?: string; path?: string; name?: string }) =>
+    `${String(cookie.domain || '').toLowerCase()}\u0000${cookie.path || '/'}\u0000${String(cookie.name || '')}`;
   const bridge: MockBridge = {
     tabs: {
       list: () => {
@@ -371,6 +478,7 @@ function createMockBridge(options: MockOptions = {}) {
           owner: 'user',
           loading: false,
         };
+        if (input?.profileId) tab.profileId = input.profileId;
         state.tabs.push(tab);
         if (input?.activate !== false) state.activeTabId = tab.id;
         emit();
@@ -443,6 +551,59 @@ function createMockBridge(options: MockOptions = {}) {
       updateState: (id, patch) => {
         state.updateStateCalls.push({ id, patch: { ...patch } });
         return Promise.resolve();
+      },
+      setProfile: (id, profileId) => {
+        record('tabs', 'setProfile', id, profileId);
+        const tab = state.tabs.find((item) => item.id === id);
+        if (tab) tab.profileId = profileId;
+        emit();
+        return Promise.resolve({ ...(tab || {}) });
+      },
+    },
+    profiles: {
+      list: () => {
+        record('profiles', 'list');
+        return Promise.resolve({ ok: true, profiles: state.profiles.map((profile) => ({ ...profile })) });
+      },
+      create: (input) => {
+        record('profiles', 'create', input);
+        let index = state.profiles.length + 1;
+        while (state.profiles.some((profile) => profile.id === `p-${index}`)) index += 1;
+        const profile: MockProfile = {
+          id: `p-${index}`,
+          name: String(input?.name || '未命名配置'),
+          color: String(input?.color || '#3b82f6'),
+          isDefault: false,
+          partition: `persist:zcode-env-browser-profile-p-${index}`,
+        };
+        state.profiles.push(profile);
+        return Promise.resolve({ ok: true, profile: { ...profile } });
+      },
+      rename: (id, name) => {
+        record('profiles', 'rename', id, name);
+        const profile = state.profiles.find((item) => item.id === id);
+        if (!profile) return Promise.reject(new Error('profile not found'));
+        profile.name = name;
+        return Promise.resolve({ ok: true, profile: { ...profile } });
+      },
+      setColor: (id, color) => {
+        record('profiles', 'setColor', id, color);
+        const profile = state.profiles.find((item) => item.id === id);
+        if (!profile) return Promise.reject(new Error('profile not found'));
+        profile.color = color;
+        return Promise.resolve({ ok: true, profile: { ...profile } });
+      },
+      remove: (id) => {
+        record('profiles', 'remove', id);
+        state.profiles = state.profiles.filter((profile) => profile.id !== id);
+        state.tabs = state.tabs.filter((tab) => (tab.profileId || 'default') !== id);
+        cookieStore.delete(id);
+        emit();
+        return Promise.resolve({ ok: true });
+      },
+      availableForUrl: (url) => {
+        record('profiles', 'availableForUrl', url);
+        return Promise.resolve({ ok: true, matches: [...(options.profileMatches ?? [])] });
       },
     },
     bookmarks: {
@@ -517,19 +678,110 @@ function createMockBridge(options: MockOptions = {}) {
       },
     },
     cookies: {
-      status: () => {
-        record('cookies', 'status');
+      status: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'status', id);
+        const store = ensureCookieStore(id);
         return Promise.resolve({
           ok: true,
-          total: cookieTotal,
-          sites: cookieSites,
-          partition: 'persist:zcode-embedded-browser',
+          total: store.cookies.length,
+          sites: summarizeCookies(store.cookies),
+          partition: partitionForProfile(id),
+          profileId: id,
         });
       },
-      importFirefox: () => {
-        record('cookies', 'importFirefox');
-        cookieTotal = 2;
-        cookieSites = [{ domain: 'example.com', count: 2 }];
+      list: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'list', id);
+        return Promise.resolve({
+          ok: true,
+          cookies: ensureCookieStore(id).cookies.map((cookie) => ({ ...cookie })),
+          profileId: id,
+          partition: partitionForProfile(id),
+        });
+      },
+      add: (cookie, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'add', cookie, id);
+        const store = ensureCookieStore(id);
+        store.cookies = [...store.cookies, { ...cookie }];
+        return Promise.resolve({
+          ok: true,
+          cookie: { ...cookie },
+          backup: '/tmp/backup-add',
+          applied: { ok: true, reloaded: false },
+        });
+      },
+      update: (original, patch, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'update', original, patch, id);
+        const store = ensureCookieStore(id);
+        const key = cookieKey(original);
+        const next = { ...original, ...patch };
+        store.cookies = store.cookies.map((cookie) => (cookieKey(cookie) === key ? next : cookie));
+        return Promise.resolve({
+          ok: true,
+          cookie: next,
+          backup: '/tmp/backup-update',
+          applied: { ok: true, reloaded: false },
+        });
+      },
+      remove: (cookie, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'remove', cookie, id);
+        const store = ensureCookieStore(id);
+        const key = cookieKey(cookie);
+        const before = store.cookies.length;
+        store.cookies = store.cookies.filter((item) => cookieKey(item) !== key);
+        return Promise.resolve({
+          ok: true,
+          removed: before - store.cookies.length,
+          backup: '/tmp/backup-remove',
+          applied: { ok: true, reloaded: false },
+        });
+      },
+      importFile: (text, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'importFile', text, id);
+        const store = ensureCookieStore(id);
+        const lines = text.split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
+        let imported = 0;
+        for (const line of lines) {
+          const parts = line.split('\t');
+          if (parts.length < 7) continue;
+          store.cookies.push({
+            domain: parts[0] ?? '',
+            path: parts[2] ?? '/',
+            secure: parts[3] === 'TRUE',
+            name: parts[5] ?? '',
+            value: parts.slice(6).join('\t'),
+          });
+          imported += 1;
+        }
+        return Promise.resolve({
+          ok: true,
+          imported,
+          failed: 0,
+          backup: '/tmp/backup-import',
+          applied: { ok: true, reloaded: false },
+        });
+      },
+      exportJson: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'exportJson', id);
+        return Promise.resolve(
+          JSON.stringify(
+            { schemaVersion: 1, profileId: id, cookies: ensureCookieStore(id).cookies },
+            null,
+            2,
+          ),
+        );
+      },
+      importFirefox: (_profileDir, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'importFirefox', _profileDir, id);
+        const store = ensureCookieStore(id);
+        store.cookies = exampleCookies();
         return Promise.resolve({
           ok: true,
           imported: 2,
@@ -539,52 +791,96 @@ function createMockBridge(options: MockOptions = {}) {
           applied: { ok: true, reloaded: true, pid: 500 },
         });
       },
-      removeSite: (domain) => {
-        record('cookies', 'removeSite', domain);
-        const removed = cookieSites.find((site) => site.domain === domain)?.count ?? 0;
-        cookieSites = cookieSites.filter((site) => site.domain !== domain);
-        cookieTotal = Math.max(0, cookieTotal - removed);
-        return Promise.resolve({ ok: true, removed, applied: { ok: true, reloaded: true } });
+      removeSite: (domain, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'removeSite', domain, id);
+        const store = ensureCookieStore(id);
+        const before = store.cookies.length;
+        store.cookies = store.cookies.filter(
+          (cookie) => String(cookie.domain || '').replace(/^\./, '') !== domain,
+        );
+        return Promise.resolve({
+          ok: true,
+          removed: before - store.cookies.length,
+          applied: { ok: true, reloaded: true },
+        });
       },
-      clearAll: () => {
-        record('cookies', 'clearAll');
-        cookieTotal = 0;
-        cookieSites = [];
-        return Promise.resolve({ ok: true, backup: '/tmp/bak', applied: { ok: true, reloaded: true } });
+      clearAll: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'clearAll', id);
+        ensureCookieStore(id).cookies = [];
+        return Promise.resolve({
+          ok: true,
+          backup: '/tmp/bak',
+          applied: { ok: true, reloaded: true },
+        });
       },
-      exportNetscape: () => {
-        record('cookies', 'exportNetscape');
-        return Promise.resolve('# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t0\tsid\tabc\n');
+      exportNetscape: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'exportNetscape', id);
+        const cookies = ensureCookieStore(id).cookies;
+        const lines = ['# Netscape HTTP Cookie File'];
+        for (const cookie of cookies) {
+          lines.push(
+            [
+              cookie.domain,
+              cookie.domain.startsWith('.') ? 'TRUE' : 'FALSE',
+              cookie.path || '/',
+              cookie.secure ? 'TRUE' : 'FALSE',
+              String(cookie.expirationDate ?? 0),
+              cookie.name,
+              cookie.value,
+            ].join('\t'),
+          );
+        }
+        return Promise.resolve(`${lines.join('\n')}\n`);
       },
-      backup: (label) => {
-        record('cookies', 'backup', label);
-        const entry = { path: `/tmp/backup-${cookieBackups.length + 1}`, count: cookieTotal };
-        cookieBackups = [...cookieBackups, entry];
+      backup: (label, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'backup', label, id);
+        const store = ensureCookieStore(id);
+        const entry = { path: `/tmp/backup-${++backupCounter}`, count: store.cookies.length };
+        store.backups = [...store.backups, entry];
         return Promise.resolve({ ok: true, ...entry });
       },
-      listBackups: () => {
-        record('cookies', 'listBackups');
-        return Promise.resolve({ ok: true, backups: cookieBackups });
+      listBackups: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'listBackups', id);
+        return Promise.resolve({
+          ok: true,
+          backups: ensureCookieStore(id).backups.map((item) => ({ ...item })),
+        });
       },
-      restoreBackup: (path) => {
-        record('cookies', 'restoreBackup', path);
-        cookieTotal = 2;
-        cookieSites = [{ domain: 'example.com', count: 2 }];
-        return Promise.resolve({ ok: true, restored: 2, applied: { ok: true, reloaded: true } });
+      restoreBackup: (path, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'restoreBackup', path, id);
+        ensureCookieStore(id).cookies = exampleCookies();
+        return Promise.resolve({
+          ok: true,
+          restored: 2,
+          applied: { ok: true, reloaded: true },
+        });
       },
-      deleteBackup: (path) => {
-        record('cookies', 'deleteBackup', path);
-        cookieBackups = cookieBackups.filter((backup) => backup.path !== path);
+      deleteBackup: (path, profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'deleteBackup', path, id);
+        const store = ensureCookieStore(id);
+        store.backups = store.backups.filter((backup) => backup.path !== path);
         return Promise.resolve({ ok: true, path });
       },
-      undo: () => {
-        record('cookies', 'undo');
-        cookieTotal = 2;
-        cookieSites = [{ domain: 'example.com', count: 2 }];
-        return Promise.resolve({ ok: true, restored: 2, applied: { ok: true, reloaded: true } });
+      undo: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'undo', id);
+        ensureCookieStore(id).cookies = exampleCookies();
+        return Promise.resolve({
+          ok: true,
+          restored: 2,
+          applied: { ok: true, reloaded: true },
+        });
       },
-      apply: () => {
-        record('cookies', 'apply');
+      apply: (profileId) => {
+        const id = profileId || 'default';
+        record('cookies', 'apply', id);
         return Promise.resolve({ ok: true, reloaded: true });
       },
     },
@@ -1782,6 +2078,17 @@ describe('独立浏览器界面', () => {
     const createdBefore = state.tabs.length;
     barB1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await settle();
+    expect(q<HTMLElement>('#page-menu').hidden).toBe(false);
+    const bookmarkMenu = qa<HTMLButtonElement>('#page-menu .menu-item');
+    expect(bookmarkMenu.map((node) => node.textContent?.trim())).toEqual([
+      '在新标签页打开',
+      '在这个配置里打开',
+      '复制链接地址',
+    ]);
+    expect(state.tabs.length).toBe(createdBefore);
+    const openBookmarkButton = bookmarkMenu.find((node) => node.textContent?.trim() === '在新标签页打开');
+    if (openBookmarkButton) click(openBookmarkButton);
+    await settle();
     expect(lastCall(state, 'tabs', 'create')?.args[0]).toEqual({
       url: 'https://one.example/path',
       activate: true,
@@ -2476,7 +2783,7 @@ describe('独立浏览器界面', () => {
     expect(q('.password-results tbody tr').textContent).toContain('https://import.example');
   });
 
-  it('设置页可从 Firefox 一键导入并管理共享登录状态', async () => {
+  it('Cookie 管理页可从 Firefox 一键导入并管理登录状态', async () => {
     const { bridge, state } = createMockBridge({
       tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
       activeTabId: 'u1',
@@ -2484,9 +2791,10 @@ describe('独立浏览器界面', () => {
     startBrowser(bridge);
     await settle();
     click(q('#menu-btn'));
-    click(q('#menu-popover [data-panel="about"]'));
+    click(q('#menu-popover [data-panel="cookies"]'));
     await settle();
     expect(called(state, 'cookies', 'status')).toBe(true);
+    expect(called(state, 'cookies', 'list')).toBe(true);
     const cookieCard = q('.cookie-card');
     expect(cookieCard.textContent).toContain('persist:zcode-embedded-browser');
 
@@ -2518,6 +2826,7 @@ describe('独立浏览器界面', () => {
     await settle();
     expect(called(state, 'cookies', 'backup')).toBe(true);
     expect(q('.cookie-card').textContent).toContain('备份 1 份');
+    expect(lastCall(state, 'cookies', 'backup')?.args).toEqual(['手动备份', 'default']);
     const restoreButton = qa<HTMLButtonElement>('[data-cookie-backups] .btn').find(
       (node) => node.textContent?.trim() === '恢复',
     );
@@ -2750,6 +3059,7 @@ describe('能力界面槽位', () => {
     expect(menu.hidden).toBe(false);
     expect(labels()).toEqual([
       '在新标签页打开链接',
+      '在这个配置里打开',
       '复制链接地址',
       '用 Motrix 下载链接',
       '后退',
@@ -2759,7 +3069,11 @@ describe('能力界面槽位', () => {
     expect(menu.style.left).toBe('20px');
     expect(menu.style.top).toBe('30px');
 
-    click(menu.querySelectorAll('.page-menu-item')[2]!);
+    const capabilityItem = Array.from(menu.querySelectorAll<HTMLButtonElement>('.page-menu-item')).find(
+      (node) => node.textContent?.trim() === '用 Motrix 下载链接',
+    );
+    expect(capabilityItem).toBeTruthy();
+    if (capabilityItem) click(capabilityItem);
     await settle();
     expect(menu.hidden).toBe(true);
     expect(lastCall(state, 'capabilities', 'execute')?.args).toEqual([
@@ -3097,6 +3411,322 @@ describe('能力界面槽位', () => {
     click(translateItem!);
     await settle();
     expect(lastCall(state, 'tabs', 'translateSelection')?.args).toEqual(['u1']);
+  });
+  it('地址栏显示账号配置，链接与书签右键经同一配置弹窗选择并打开', async () => {
+    const { bridge, state, emitPageMenu } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user', profileId: 'p-1' }],
+      activeTabId: 'u1',
+      profiles: [
+        { id: 'p-1', name: '工作', color: '#22c55e' },
+        { id: 'p-2', name: '个人', color: '#ef4444' },
+      ],
+      profileMatches: ['default', 'p-1'],
+      tree: {
+        id: 'root',
+        title: '书签',
+        children: [{ id: 'b1', title: 'Example', url: 'https://bookmark.example/page' }],
+      },
+    });
+    startBrowser(bridge);
+    await settle();
+    const chip = q<HTMLButtonElement>('#profile-chip');
+    expect(chip.textContent).toContain('工作');
+    expect(chip.dataset.profileId).toBe('p-1');
+
+    emitPageMenu({
+      tabId: 'u1',
+      webContentsId: 81,
+      x: 20,
+      y: 30,
+      contextType: 'link',
+      pageUrl: 'https://start.example/',
+      frameUrl: '',
+      linkUrl: 'https://cdn.example/file.zip',
+      linkText: 'file.zip',
+      srcUrl: '',
+      mediaType: '',
+      selectionText: '',
+      isEditable: false,
+    });
+    await settle();
+    const linkMenu = qa<HTMLButtonElement>('#page-menu .page-menu-item').find(
+      (node) => node.textContent?.trim() === '在这个配置里打开',
+    );
+    expect(linkMenu).toBeTruthy();
+    if (linkMenu) click(linkMenu);
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(false);
+    expect(q('.modal-dialog').textContent).toContain('在这个配置里打开链接');
+    const pickerItems = qa<HTMLButtonElement>('.profile-picker-item');
+    expect(pickerItems.map((node) => node.dataset.profileId)).toEqual(['default', 'p-1', 'p-2']);
+    expect(q('.profile-picker-item[data-profile-id="default"]').textContent).toContain('此站点有 Cookie');
+    expect(q('.profile-picker-item[data-profile-id="p-1"]').textContent).toContain('此站点有 Cookie');
+    expect(q('.profile-picker-item[data-profile-id="p-2"]').textContent).not.toContain('此站点有 Cookie');
+    click(q('.profile-picker-item[data-profile-id="p-1"]'));
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(true);
+    expect(lastCall(state, 'tabs', 'create')?.args[0]).toEqual({
+      url: 'https://cdn.example/file.zip',
+      activate: true,
+      profileId: 'p-1',
+    });
+
+    const bookmarkButton = q<HTMLElement>('.bookmark-bar-item');
+    bookmarkButton.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 15, clientY: 20 }),
+    );
+    await settle();
+    const bookmarkMenu = qa<HTMLButtonElement>('#page-menu .page-menu-item').find(
+      (node) => node.textContent?.trim() === '在这个配置里打开',
+    );
+    expect(bookmarkMenu).toBeTruthy();
+    if (bookmarkMenu) click(bookmarkMenu);
+    await settle();
+    expect(q('.modal-dialog').textContent).toContain('在这个配置里打开书签');
+    click(q('.profile-picker-item[data-profile-id="default"]'));
+    await settle();
+    expect(lastCall(state, 'tabs', 'create')?.args[0]).toEqual({
+      url: 'https://bookmark.example/page',
+      activate: true,
+      profileId: 'default',
+    });
+
+    click(q('#profile-chip'));
+    await settle();
+    expect(q('.modal-dialog').textContent).toContain('切换账号配置');
+    const activeBeforeSwitch = state.activeTabId;
+    click(q('.profile-picker-item[data-profile-id="p-2"]'));
+    await settle();
+    expect(lastCall(state, 'tabs', 'setProfile')?.args).toEqual([activeBeforeSwitch, 'p-2']);
+    expect(q<HTMLButtonElement>('#profile-chip').textContent).toContain('个人');
+  });
+
+  it('新标签页打开保存了多套账号的站点时弹出配置选择', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: '', title: '新标签页', owner: 'user', profileId: 'default' }],
+      activeTabId: 'u1',
+      profiles: [{ id: 'p-2', name: '小号', color: '#8b5cf6' }],
+      profileMatches: ['default', 'p-2'],
+    });
+    startBrowser(bridge);
+    await settle();
+    setInput(q<HTMLInputElement>('.newtab-search-input'), 'https://site.example/login');
+    submitForm(q<HTMLFormElement>('.newtab-search'));
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(false);
+    expect(q('.modal-dialog').textContent).toContain('选择账号配置');
+    expect(qa('.profile-picker-item').map((node) => (node as HTMLElement).dataset.profileId)).toEqual([
+      'default',
+      'p-2',
+    ]);
+    click(q('.profile-picker-item[data-profile-id="p-2"]'));
+    await settle();
+    expect(lastCall(state, 'tabs', 'setProfile')?.args).toEqual(['u1', 'p-2']);
+    expect(lastCall(state, 'tabs', 'navigate')?.args).toEqual(['u1', 'https://site.example/login']);
+  });
+
+  it('设置页管理账号配置，Cookie 管理页按配置增删改与导入导出', async () => {
+    const { bridge, state } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      profiles: [{ id: 'p-2', name: '工作', color: '#22c55e' }],
+      cookies: [
+        {
+          domain: '.example.com',
+          name: 'sid',
+          value: 'abc',
+          path: '/',
+          secure: true,
+          httpOnly: true,
+          sameSite: 'lax',
+        },
+      ],
+    });
+    startBrowser(bridge);
+    await settle();
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="about"]'));
+    await settle();
+    expect(q('[data-profile-card]').textContent).toContain('默认配置');
+    expect(q('[data-profile-card]').textContent).toContain('工作');
+
+    click(q('[data-testid="profile-create"]'));
+    await settle();
+    setInput(q<HTMLInputElement>('[data-profile-field="name"]'), '购物');
+    const colorInput = q<HTMLInputElement>('.color-swatch-input[value="#8b5cf6"]');
+    colorInput.checked = true;
+    colorInput.dispatchEvent(new Event('change', { bubbles: true }));
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    expect(lastCall(state, 'profiles', 'create')?.args[0]).toEqual({
+      name: '购物',
+      color: '#8b5cf6',
+    });
+    expect(q('[data-profile-card]').textContent).toContain('购物');
+
+    const createdRow = qa<HTMLElement>('.profile-row').find((row) => row.textContent?.includes('购物'));
+    const createdId = createdRow?.dataset.profileRow || '';
+    const renameBtn = Array.from(createdRow?.querySelectorAll<HTMLButtonElement>('.btn') || []).find(
+      (node) => node.textContent?.trim() === '重命名',
+    );
+    if (renameBtn) click(renameBtn);
+    await settle();
+    setInput(q<HTMLInputElement>('[data-profile-field="name"]'), '购物账号');
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    expect(lastCall(state, 'profiles', 'rename')?.args).toEqual([createdId, '购物账号']);
+
+    const recoloredRow = qa<HTMLElement>('.profile-row').find((row) => row.textContent?.includes('购物账号'));
+    const colorBtn = Array.from(recoloredRow?.querySelectorAll<HTMLButtonElement>('.btn') || []).find(
+      (node) => node.textContent?.trim() === '改色',
+    );
+    if (colorBtn) click(colorBtn);
+    await settle();
+    const nextColor = q<HTMLInputElement>('.color-swatch-input[value="#ef4444"]');
+    nextColor.checked = true;
+    nextColor.dispatchEvent(new Event('change', { bubbles: true }));
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    expect(lastCall(state, 'profiles', 'setColor')?.args).toEqual([createdId, '#ef4444']);
+
+    const deleteRow = qa<HTMLElement>('.profile-row').find((row) => row.textContent?.includes('购物账号'));
+    const deleteBtn = Array.from(deleteRow?.querySelectorAll<HTMLButtonElement>('.btn') || []).find(
+      (node) => node.textContent?.trim() === '删除',
+    );
+    if (deleteBtn) click(deleteBtn);
+    await settle();
+    expect(q('.modal-dialog').textContent).toContain('登录数据');
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(lastCall(state, 'profiles', 'remove')?.args[0]).toBe(createdId);
+
+    click(q('#menu-btn'));
+    click(q('#menu-popover [data-panel="cookies"]'));
+    await settle();
+    const card = q<HTMLElement>('.cookie-card');
+    expect(card.dataset.cookieProfile).toBe('default');
+    expect(card.textContent).toContain('example.com');
+    expect(qa('.cookie-item-row').length).toBe(1);
+    expect(q('[data-cookie-profile-option="p-2"]')).toBeTruthy();
+    click(q('[data-cookie-profile-option="p-2"]'));
+    await settle();
+    expect(lastCall(state, 'cookies', 'status')?.args[0]).toBe('p-2');
+    expect(q('.cookie-card').textContent).toContain('当前配置没有 Cookie');
+
+    const addButton = qa<HTMLButtonElement>('.page-actions .btn').find(
+      (node) => node.textContent?.trim() === '新增 Cookie',
+    );
+    expect(addButton).toBeTruthy();
+    if (addButton) click(addButton);
+    await settle();
+    setInput(q<HTMLInputElement>('[data-cookie-field="domain"]'), '.example.org');
+    setInput(q<HTMLInputElement>('[data-cookie-field="name"]'), 'token');
+    setInput(q<HTMLInputElement>('[data-cookie-field="value"]'), 'xyz');
+    q<HTMLInputElement>('[data-cookie-field="secure"]').checked = true;
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    const addedCookie = lastCall(state, 'cookies', 'add');
+    expect(addedCookie?.args[1]).toBe('p-2');
+    expect(addedCookie?.args[0]).toMatchObject({
+      domain: '.example.org',
+      name: 'token',
+      value: 'xyz',
+      secure: true,
+    });
+    expect(qa('.cookie-item-row').length).toBe(1);
+    expect(q('.cookie-item-row').textContent).toContain('token');
+
+    const editButton = qa<HTMLButtonElement>('.cookie-item-row .btn').find(
+      (node) => node.textContent?.trim() === '编辑',
+    );
+    if (editButton) click(editButton);
+    await settle();
+    setInput(q<HTMLInputElement>('[data-cookie-field="value"]'), 'xyz2');
+    submitForm(q<HTMLFormElement>('.modal-dialog form'));
+    await settle();
+    const updatedCookie = lastCall(state, 'cookies', 'update');
+    expect(updatedCookie?.args[0]).toMatchObject({ domain: '.example.org', name: 'token' });
+    expect(updatedCookie?.args[1]).toMatchObject({ value: 'xyz2' });
+    expect(updatedCookie?.args[2]).toBe('p-2');
+    expect(q('.cookie-item-row').textContent).toContain('xyz2');
+
+    const deleteCookieButton = qa<HTMLButtonElement>('.cookie-item-row .btn').find(
+      (node) => node.textContent?.trim() === '删除',
+    );
+    if (deleteCookieButton) click(deleteCookieButton);
+    await settle();
+    click(q('.modal-footer .btn-danger-solid'));
+    await settle();
+    expect(lastCall(state, 'cookies', 'remove')?.args[0]).toMatchObject({
+      domain: '.example.org',
+      name: 'token',
+    });
+    expect(lastCall(state, 'cookies', 'remove')?.args[1]).toBe('p-2');
+    expect(qa('.cookie-item-row').length).toBe(0);
+
+    const exportJsonButton = qa<HTMLButtonElement>('.cookie-actions .btn').find(
+      (node) => node.textContent?.trim() === '导出 JSON',
+    );
+    if (exportJsonButton) click(exportJsonButton);
+    await settle();
+    expect(lastCall(state, 'cookies', 'exportJson')?.args[0]).toBe('p-2');
+
+    const importInput = q<HTMLInputElement>('#cookie-import-file');
+    Object.defineProperty(importInput, 'files', {
+      configurable: true,
+      value: [
+        {
+          text: () =>
+            Promise.resolve('# Netscape HTTP Cookie File\n.example.net\tTRUE\t/\tFALSE\t0\tsession\tvalue\n'),
+        },
+      ],
+    });
+    importInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    const importCall = lastCall(state, 'cookies', 'importFile');
+    expect(importCall?.args[0]).toContain('.example.net');
+    expect(importCall?.args[1]).toBe('p-2');
+  });
+
+  it('配置列表不可用时不会把非默认配置标签页加载进共享分区，会话标签禁用配置切换', async () => {
+    const failedBridge = createMockBridge({
+      tabs: [
+        {
+          id: 'u1',
+          url: 'https://private.example/',
+          title: 'Private',
+          owner: 'user',
+          profileId: 'p-2',
+        },
+      ],
+      activeTabId: 'u1',
+      profiles: [{ id: 'p-2', name: '工作', color: '#22c55e' }],
+    });
+    failedBridge.bridge.profiles.list = () => Promise.reject(new Error('profiles down'));
+    startBrowser(failedBridge.bridge);
+    await settle();
+    expect(document.querySelector('webview[data-tab-id="u1"]')).toBeNull();
+    expect(document.querySelector('webview[partition="persist:zcode-embedded-browser"]')).toBeNull();
+
+    const sessionBridge = createMockBridge({
+      tabs: [
+        {
+          id: 's1',
+          url: 'https://session.example/',
+          title: '会话',
+          owner: 'session',
+          sessionId: 'sess-1',
+          sessionTitle: '会话任务',
+        },
+      ],
+      activeTabId: 's1',
+    });
+    startBrowser(sessionBridge.bridge);
+    await settle();
+    expect(q<HTMLButtonElement>('#profile-chip').disabled).toBe(true);
+    click(q('#profile-chip'));
+    await settle();
+    expect(q<HTMLElement>('#modal-root').hidden).toBe(true);
   });
 });
 

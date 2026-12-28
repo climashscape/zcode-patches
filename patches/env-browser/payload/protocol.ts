@@ -58,6 +58,18 @@ export interface EnvBrowserOpenSessionHandoff {
 
 export type TabOwner = 'user' | 'session';
 
+/** Built-in profile sharing login state with the embedded ZCode browser. */
+export const DEFAULT_BROWSER_PROFILE_ID = 'default';
+
+/** One account profile with its own login state. */
+export interface EnvBrowserProfileInfo {
+  id: string;
+  name: string;
+  color: string;
+  isDefault?: boolean;
+  partition?: string;
+}
+
 export interface EnvBrowserTabInfo {
   id: string;
   url: string;
@@ -65,6 +77,7 @@ export interface EnvBrowserTabInfo {
   faviconUrl?: string;
   loading: boolean;
   owner: TabOwner;
+  profileId?: string;
   sessionId?: string;
   sessionTitle?: string;
   delivered?: boolean;
@@ -179,6 +192,7 @@ export interface EnvBrowserBridge {
     reload(id: string): Promise<unknown>;
     stop(id: string): Promise<unknown>;
     updateState(id: string, patch: unknown): Promise<unknown>;
+    setProfile(id: string, profileId: string): Promise<unknown>;
     attachGuest(id: string, webContentsId: number): Promise<unknown>;
     /** Run an edit command (cut/copy/paste/selectAll) inside the guest page. */
     pageCommand(id: string, command: PageEditCommand): Promise<unknown>;
@@ -189,6 +203,14 @@ export interface EnvBrowserBridge {
     /** Translation progress, completion and failure events for tabs. */
     onTranslateState(listener: (state: EnvBrowserTranslationState) => void): () => void;
     onChanged(listener: (payload: unknown) => void): () => void;
+  };
+  profiles: {
+    list(): Promise<unknown>;
+    create(input: unknown): Promise<unknown>;
+    rename(id: string, name: string): Promise<unknown>;
+    setColor(id: string, color: string): Promise<unknown>;
+    remove(id: string): Promise<unknown>;
+    availableForUrl(url: string): Promise<unknown>;
   };
   bookmarks: {
     getTree(): Promise<unknown>;
@@ -201,17 +223,23 @@ export interface EnvBrowserBridge {
     exportHtml(): Promise<unknown>;
   };
   cookies: {
-    status(): Promise<unknown>;
-    importFirefox(profileDir?: string): Promise<unknown>;
-    removeSite(domain: string): Promise<unknown>;
-    clearAll(): Promise<unknown>;
-    exportNetscape(): Promise<unknown>;
-    backup(label?: string): Promise<unknown>;
-    listBackups(): Promise<unknown>;
-    restoreBackup(path: string): Promise<unknown>;
-    deleteBackup(path: string): Promise<unknown>;
-    undo(): Promise<unknown>;
-    apply(): Promise<unknown>;
+    status(profileId?: string): Promise<unknown>;
+    list(profileId?: string): Promise<unknown>;
+    add(cookie: unknown, profileId?: string): Promise<unknown>;
+    update(original: unknown, patch: unknown, profileId?: string): Promise<unknown>;
+    remove(cookie: unknown, profileId?: string): Promise<unknown>;
+    importFile(text: string, profileId?: string): Promise<unknown>;
+    exportJson(profileId?: string): Promise<unknown>;
+    importFirefox(profileDir?: string, profileId?: string): Promise<unknown>;
+    removeSite(domain: string, profileId?: string): Promise<unknown>;
+    clearAll(profileId?: string): Promise<unknown>;
+    exportNetscape(profileId?: string): Promise<unknown>;
+    backup(label?: string, profileId?: string): Promise<unknown>;
+    listBackups(profileId?: string): Promise<unknown>;
+    restoreBackup(path: string, profileId?: string): Promise<unknown>;
+    deleteBackup(path: string, profileId?: string): Promise<unknown>;
+    undo(profileId?: string): Promise<unknown>;
+    apply(profileId?: string): Promise<unknown>;
   };
   history: {
     count(query: string): Promise<unknown>;
