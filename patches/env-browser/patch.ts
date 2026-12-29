@@ -15,6 +15,10 @@ const CREATE_REQUIRE =
 
 const PRELOAD_REQUIRE_SHADOW = /\b(?:const|let|var|function)\s+require\b/;
 
+/** Side pane URL memory bridge: `{browserRestoreUrls:s,handleBrowserUrlChange:(0,react.useCallback)(`. */
+const SIDE_PANE_URLS_ANCHOR =
+  /\{browserRestoreUrls:(?<urls>[\w$]+),handleBrowserUrlChange:\(0,(?<react>[\w$]+)\.useCallback\)\(/;
+
 /** Side pane state hook: useState(sidePaneState) then the owner and workspace refs. */
 const SIDE_PANE_REPORT_ANCHOR =
   /\[(?<paneState>[\w$]+),[\w$]+\]=\(0,(?<react>[\w$]+)\.useState\)\([\w$]+\.sidePaneState\),[\s\S]{0,400}?(?<ownerRef>[\w$]+)=\(0,\k<react>\.useRef\)\((?<ownerTask>[\w$]+)\);\k<ownerRef>\.current=\k<ownerTask>;let (?<workspaceRef>[\w$]+)=\(0,\k<react>\.useRef\)\((?<workspaceKey>[\w$]+)\);\k<workspaceRef>\.current=\k<workspaceKey>;/;
@@ -449,6 +453,21 @@ export const envBrowser: PatchUnit = {
       reportEffect +
       sidePane.text.slice(ownerAt + ownerNeedle.length);
     ctx.replace(renderer, sidePane, patchedSidePane, 'side pane tabs report hook');
+
+    // ---- Renderer: live tab URLs for the side pane report ----------------
+    const sidePaneUrls = one(rendererText, SIDE_PANE_URLS_ANCHOR, `${ID} side pane URL memory`);
+    const sidePaneUrlsVar = sidePaneUrls.groups.urls!;
+    const sidePaneUrlsReact = sidePaneUrls.groups.react!;
+    if (!sidePaneUrlsVar || !sidePaneUrlsReact) {
+      return fail('anchor-shape', `${ID}: side pane URL anchor did not capture identifiers`);
+    }
+    ctx.replace(
+      renderer,
+      sidePaneUrls,
+      `(0,${sidePaneUrlsReact}.useEffect)(()=>{globalThis.__zcodeEnvBrowserRenderer?.setSidePaneUrls?.(${sidePaneUrlsVar})},[${sidePaneUrlsVar}]),` +
+        sidePaneUrls.text,
+      'side pane URL report hook',
+    );
 
     // ---- Renderer: fourth full-page workspace view ("启动台") --------
     const viewState = one(rendererText, ROOT_VIEW_STATE_ANCHOR, `${ID} root view state`);

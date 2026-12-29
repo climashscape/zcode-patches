@@ -17,7 +17,7 @@ real('env-browser unit on the installed client', () => {
     const record = build.manifest.units.find((unit) => unit.id === 'env-browser')!;
     expect(record.markers[MAIN_ENTRY]).toBeGreaterThanOrEqual(2);
     expect(record.markers[PRELOAD_ENTRY]).toBe(2);
-    expect(record.markers[rendererEntry]).toBe(13);
+    expect(record.markers[rendererEntry]).toBe(14);
     const main = build.entries.get(MAIN_ENTRY)!;
     expect(main).toContain('zcode-patches:env-browser:begin');
     expect(main).toContain('__zcodeEnvBrowser');
@@ -29,6 +29,7 @@ real('env-browser unit on the installed client', () => {
     expect(preload).toContain('openSessionHere');
     const renderer = build.entries.get(rendererEntry)!;
     expect(renderer).toContain('__zcodeEnvBrowserRenderer?.reportSidePane?.(');
+    expect(renderer).toContain('__zcodeEnvBrowserRenderer?.setSidePaneUrls?.(');
     expect(renderer).toContain('env-apps-sidebar-open');
     expect(renderer).toContain('env-apps-browser-row');
     expect(renderer).toContain('onOpenSessionRequest');

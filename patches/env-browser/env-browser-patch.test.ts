@@ -75,6 +75,7 @@ const FIXTURE_MAIN = `${FIXTURE_MAIN_BASE}function qx(e){return e.forceQuit?!1:e
 const FIXTURE_PRELOAD = '"use strict";const r=require("electron");\n';
 const FIXTURE_RENDERER = [
   'function eut(e){let[D,O]=(0,Q.useState)(w.sidePaneState),L=(0,Q.useRef)(new Map),R=(0,Q.useRef)(a);R.current=a;let z=(0,Q.useRef)(d);z.current=d;return null}',
+  'function sidePaneMemory(e){return A,{browserRestoreUrls:s,handleBrowserUrlChange:(0,Q.useCallback)((n,r)=>{},[1])}}',
   'function root(){let[mr,hr]=(0,Q.useState)(`chat`),[gr,_r]=(0,Q.useState)(null),Sr=(0,Q.useCallback)(()=>{hr(`chat`)},[]);return mr}',
   'function nav(e){let n={formatMessage:()=>``};return(0,$.jsxs)(`div`,{children:[e.isWebRemoteControl?null:(0,$.jsxs)(X,{variant:`ghost`,size:`lg`,className:`w-full justify-start gap-2 ${e.pluginStoreActive?`bg-selected text-foreground`:``}`,"aria-pressed":e.pluginStoreActive??!1,"data-testid":`plugin-store-sidebar-open`,onClick:()=>e.onOpenPluginStore?.(),children:[(0,$.jsx)(Mc,{className:`size-4`}),n.formatMessage({id:`workspace.openPluginsSettings`})]}),!e.isWebRemoteControl&&e.navPrimarySlot?(0,$.jsx)(Hct,{workspacePath:e.workspacePath}):null]})}',
   'function sidebarProps(n,Yr){return{pluginStoreActive:n===`plugin-store`,navPrimarySlot:Yr}}',
@@ -1227,7 +1228,7 @@ describe('env-browser build wiring', () => {
     );
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'env-kernel', UNIT]);
     const record = build.manifest.units.find((unit) => unit.id === UNIT)!;
-    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 13 });
+    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 14 });
 
     const main = build.files.get(MAIN)!;
     expect(main).toContain(`/*${MARKER}:begin*/`);
@@ -1251,6 +1252,7 @@ describe('env-browser build wiring', () => {
 
     const renderer = build.files.get(RENDERER_JS)!;
     expect(renderer).toContain('__zcodeEnvBrowserRenderer?.reportSidePane?.(');
+    expect(renderer).toContain('__zcodeEnvBrowserRenderer?.setSidePaneUrls?.(');
     expect(renderer).toContain('workspaceKey:d,ownerTaskId:a,activeTabId:D?.activeTabId??null');
     expect(renderer).toContain('env-apps-sidebar-open');
     expect(renderer).toContain('启动台');
@@ -1295,7 +1297,7 @@ describe('env-browser build wiring', () => {
       fixture(FIXTURE_MAIN),
     );
     const record = build.manifest.units.find((unit) => unit.id === UNIT)!;
-    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 13 });
+    expect(record.markers).toEqual({ [MAIN]: 2, [PRELOAD]: 2, [RENDERER_JS]: 14 });
     const main = build.files.get(MAIN)!;
     expect(main).toContain('e.platform==="darwin"||!e.isLastWindow?1:2');
     expect(main).not.toContain('globalThis.__zcodeEnvBrowser?.hasLiveWindow?.()===true');
@@ -2168,6 +2170,71 @@ describe('env-browser preload payloads', () => {
     expect(reports).toEqual([
       { workspaceKey: '/proj', ownerTaskId: 'sess-1', tabs: [] },
       { workspaceKey: '/proj', ownerTaskId: 'sess-1', activeTabId: 'b1', tabs: [] },
+    ]);
+  });
+
+  it('injects live side pane tab URLs from the host URL memory', () => {
+    const reports: unknown[] = [];
+    (globalThis as unknown as { zcodeEnvBrowserApp?: unknown }).zcodeEnvBrowserApp = {
+      reportSidePane: (payload: unknown) => reports.push(payload),
+    };
+    rendererPayload();
+    const api = (
+      globalThis as unknown as {
+        __zcodeEnvBrowserRenderer?: {
+          reportSidePane(payload: unknown): void;
+          setSidePaneUrls(urls: unknown): void;
+        };
+      }
+    ).__zcodeEnvBrowserRenderer;
+    api!.setSidePaneUrls({ 'browser-use:t1': 'https://live.example/a' });
+    api!.reportSidePane({
+      workspaceKey: '/proj',
+      ownerTaskId: 'sess-1',
+      activeTabId: 'browser-use:t1',
+      tabs: [
+        { id: 'browser-use:t1', type: 'browser-use', title: 'Live' },
+        { id: 'browser:t2', type: 'browser', title: 'Init', initialUrl: 'https://initial.example/' },
+      ],
+    });
+    api!.setSidePaneUrls({ 'browser-use:t1': 'https://live.example/b', ignored: '   ' });
+    api!.setSidePaneUrls({ 'browser-use:t1': 'https://live.example/b', ignored: '   ' });
+    const tab2 = {
+      id: 'browser:t2',
+      type: 'browser',
+      title: 'Init',
+      initialUrl: 'https://initial.example/',
+      url: 'https://initial.example/',
+    };
+    expect(reports).toEqual([
+      {
+        workspaceKey: '/proj',
+        ownerTaskId: 'sess-1',
+        activeTabId: 'browser-use:t1',
+        tabs: [
+          {
+            id: 'browser-use:t1',
+            type: 'browser-use',
+            title: 'Live',
+            url: 'https://live.example/a',
+          },
+          tab2,
+        ],
+      },
+      {
+        workspaceKey: '/proj',
+        ownerTaskId: 'sess-1',
+        activeTabId: 'browser-use:t1',
+        tabs: [
+          {
+            id: 'browser-use:t1',
+            type: 'browser-use',
+            title: 'Live',
+            url: 'https://live.example/b',
+          },
+          tab2,
+        ],
+      },
     ]);
   });
 
