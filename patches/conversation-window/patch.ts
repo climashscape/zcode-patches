@@ -47,7 +47,7 @@ export const conversationWindow: PatchUnit = {
   optionalEntries: [/^\/out\/renderer\/assets\/index-[\w-]+\.js$/],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const main = targets[MAIN];
@@ -95,7 +95,7 @@ export const conversationWindow: PatchUnit = {
 
     const coordinator = one(
       mainText,
-      new RegExp(`(?<tn>[\\w$]+)=qP\\(\\{listWindows:${ge},`),
+      new RegExp(`(?<tn>[\\w$]+)=[\\w$]+\\(\\{listWindows:${ge},`),
       'primary window coordinator',
     );
     const tn = coordinator.groups.tn!;
@@ -108,39 +108,49 @@ export const conversationWindow: PatchUnit = {
 
     const focusForce = one(
       mainText,
-      /function ([\w$]+)\(\)\{let e=Ge\(\)\[0\];e&&\(e\.isMinimized\(\)&&e\.restore\(\),e\.isVisible\(\)\|\|e\.show\(\),e\.focus\(\)\)\}/,
+      new RegExp(
+        `function ([\\w$]+)\\(\\)\\{let e=${ge}\\(\\)\\[0\\];e&&\\(e\\.isMinimized\\(\\)&&e\\.restore\\(\\),e\\.isVisible\\(\\)\\|\\|e\\.show\\(\\),e\\.focus\\(\\)\\)\\}`,
+      ),
       'force update focus helper',
     );
     ctx.replace(
       main,
       focusForce,
-      focusForce.text.replace('Ge()[0]', `${gi}()[0]`),
+      focusForce.text.replace(`${ge}()[0]`, `${gi}()[0]`),
       'force update focuses main window only',
     );
 
     const openFile = one(
       mainText,
-      /Q\.isReady\(\)&&Ge\(\)\.length===0&&tn\.ensurePrimaryWindow\("open-file"\)/,
+      new RegExp(
+        `[\\w$]+\\.isReady\\(\\)&&${ge}\\(\\)\\.length===0&&${tn}\\.ensurePrimaryWindow\\("open-file"\\)`,
+      ),
       'open-file main window check',
     );
     ctx.replace(
       main,
       openFile,
-      `Q.isReady()&&${gi}().length===0&&${tn}.ensurePrimaryWindow("open-file")`,
+      openFile.text.replace(`${ge}()`, `${gi}()`),
       'open-file creates main window only when no main exists',
     );
 
-    const openUrl = one(mainText, /if\(r&&Ge\(\)\.length===0\)\{Pd=/, 'open-url main window check');
+    const openUrl = one(
+      mainText,
+      new RegExp(`if\\(r&&${ge}\\(\\)\\.length===0\\)\\{[\\w$]+=`),
+      'open-url main window check',
+    );
     ctx.replace(
       main,
       openUrl,
-      `if(r&&${gi}().length===0){Pd=`,
+      openUrl.text.replace(`${ge}()`, `${gi}()`),
       'open-url creates main window only when no main exists',
     );
 
     const resolveWindows = locate(
       mainText,
-      /resolveApplicationWindow:i\(\(\)=>Ge\(\)\[0\]\?\?null,"resolveApplicationWindow"\)/,
+      new RegExp(
+        `resolveApplicationWindow:i\\(\\(\\)=>${ge}\\(\\)\\[0\\]\\?\\?null,"resolveApplicationWindow"\\)`,
+      ),
       'resolveApplicationWindow main lookup',
       'one-or-more',
     );
@@ -154,31 +164,37 @@ export const conversationWindow: PatchUnit = {
     }
     const fallbackResolve = one(
       mainText,
-      /resolveApplicationWindow:l\?\.resolveApplicationWindow\?\?\(\(\)=>Ge\(\)\[0\]\?\?null\)/,
+      new RegExp(
+        `resolveApplicationWindow:l\\?\\.resolveApplicationWindow\\?\\?\\(\\(\\)=>${ge}\\(\\)\\[0\\]\\?\\?null\\)`,
+      ),
       'second-instance fallback main lookup',
     );
     ctx.replace(
       main,
       fallbackResolve,
-      `resolveApplicationWindow:l?.resolveApplicationWindow??(()=>${gi}()[0]??null)`,
+      fallbackResolve.text.replace(`${ge}()`, `${gi}()`),
       'second-instance resolves main window only',
     );
 
     const startupWindows = one(
       mainText,
-      /let u=Ge\(\)\[0\];u&&(?<m>[\w$]+)\(u\.webContents,(?<log>[\w$]+)\),(?<c>[\w$]+)\(\{locale:(?<loc>[\w$]+),logger:\k<log>,parentWindow:Ge\(\)\[0\]\?\?null/,
+      new RegExp(
+        `let (?<u>[\\w$]+)=${ge}\\(\\)\\[0\\];\\k<u>&&(?<m>[\\w$]+)\\(\\k<u>\\.webContents,(?<log>[\\w$]+)\\),(?<c>[\\w$]+)\\(\\{locale:(?<loc>[\\w$]+),logger:\\k<log>,parentWindow:${ge}\\(\\)\\[0\\]\\?\\?null`,
+      ),
       'startup main window usage',
     );
     ctx.replace(
       main,
       startupWindows,
-      `let u=${gi}()[0];u&&${startupWindows.groups.m}(u.webContents,${startupWindows.groups.log}),${startupWindows.groups.c}({locale:${startupWindows.groups.loc},logger:${startupWindows.groups.log},parentWindow:${gi}()[0]??null`,
+      `let ${startupWindows.groups.u}=${gi}()[0];${startupWindows.groups.u}&&${startupWindows.groups.m}(${startupWindows.groups.u}.webContents,${startupWindows.groups.log}),${startupWindows.groups.c}({locale:${startupWindows.groups.loc},logger:${startupWindows.groups.log},parentWindow:${gi}()[0]??null`,
       'startup uses main window only',
     );
 
     const secondInstance = one(
       mainText,
-      /if\(s\)return;let a=Ge\(\)\[0\];a&&\(a\.isMinimized\(\)&&a\.restore\(\),a\.isVisible\(\)\|\|a\.show\(\),a\.focus\(\)\)/,
+      new RegExp(
+        `if\\(s\\)return;let a=${ge}\\(\\)\\[0\\];a&&\\(a\\.isMinimized\\(\\)&&a\\.restore\\(\\),a\\.isVisible\\(\\)\\|\\|a\\.show\\(\\),a\\.focus\\(\\)\\)`,
+      ),
       'second-instance focus target',
     );
     ctx.replace(
@@ -190,17 +206,21 @@ export const conversationWindow: PatchUnit = {
 
     const coordinatorCreate = one(
       mainText,
-      /createWindow:i\(e=>\{v8\(e\)\},"createWindow"\)/,
+      /createWindow:i\(e=>\{(?<create>[\w$]+)\(e\)\},"createWindow"\)/,
       'coordinator createWindow callback',
     );
     ctx.replace(
       main,
       coordinatorCreate,
-      'createWindow:i(e=>{v8({...e,...(globalThis.__zcodeDetachMain?.bootstrapOverride?.()??{})})},"createWindow")',
+      `createWindow:i(e=>{${coordinatorCreate.groups.create}({...e,...(globalThis.__zcodeDetachMain?.bootstrapOverride?.()??{})})},"createWindow")`,
       'restore detached main view on reopen',
     );
 
-    const lastWindow = one(mainText, /isLastWindow:gi\(\)\.length===1/, 'main window last-window check');
+    const lastWindow = one(
+      mainText,
+      new RegExp(`isLastWindow:${gi}\\(\\)\\.length===1`),
+      'main window last-window check',
+    );
     ctx.replace(
       main,
       lastWindow,
@@ -246,49 +266,52 @@ export const conversationWindow: PatchUnit = {
 
     const registerWindow = one(
       mainText,
-      /let o=t\.webContents\.id,n=t\.id;ES\(o\);let s=0,a=null;/,
+      /let o=t\.webContents\.id,n=t\.id;(?<mark>[\w$]+)\(o\);let s=0,a=null;/,
       'createWindow identifier setup',
     );
     ctx.replace(
       main,
       registerWindow,
-      'let o=t.webContents.id,n=t.id;ES(o);globalThis.__zcodeDetachMain?.registerWindow?.(t,o,n,e.zpDetach);let s=0,a=null;',
+      `let o=t.webContents.id,n=t.id;${registerWindow.groups.mark}(o);globalThis.__zcodeDetachMain?.registerWindow?.(t,o,n,e.zpDetach);let s=0,a=null;`,
       'register window type',
     );
 
     const domReadyLookup = one(
       mainText,
-      /let l=e\.windowHostProcessMap\.get\(o\);if\(l&&l\.pid!==void 0\)try\{let S=tv\(l\);/,
+      /let l=e\.windowHostProcessMap\.get\(o\);if\(l&&l\.pid!==void 0\)try\{let (?<payload>[\w$]+)=(?<get>[\w$]+)\(l\);/,
       'createWindow dom-ready host lookup',
     );
     ctx.replace(
       main,
       domReadyLookup,
-      'let l=globalThis.__zcodeDetachMain?.resolveHost?.(o)??e.windowHostProcessMap.get(o);if(l&&l.pid!==void 0)try{let S=globalThis.__zcodeDetachMain?.startupPayload?.(l)??tv(l);',
+      `let l=globalThis.__zcodeDetachMain?.resolveHost?.(o)??e.windowHostProcessMap.get(o);if(l&&l.pid!==void 0)try{let ${domReadyLookup.groups.payload}=globalThis.__zcodeDetachMain?.startupPayload?.(l)??${domReadyLookup.groups.get}(l);`,
       'attach small window to shared host',
     );
 
     const attachPort = one(
       mainText,
-      /t\.webContents\.postMessage\(Xe\.ServicePort,S,\[R\]\)/,
+      /t\.webContents\.postMessage\((?<proto>[\w$]+)\.ServicePort,(?<payload>[\w$]+),\[(?<port>[\w$]+)\]\)/,
       'createWindow service port attach',
     );
     ctx.replace(
       main,
       attachPort,
-      '(t.webContents.postMessage(Xe.ServicePort,S,[R]),globalThis.__zcodeDetachMain?.afterAttach?.(t,S))',
+      `(t.webContents.postMessage(${attachPort.groups.proto}.ServicePort,${attachPort.groups.payload},[${attachPort.groups.port}]),globalThis.__zcodeDetachMain?.afterAttach?.(t,${attachPort.groups.payload}))`,
       'complete host attachment and deliver ready state',
     );
 
     const closedPrefix = one(
       mainText,
-      /t\.on\("closed",\(\)=>\{IS\(o\),a\?\.\(\),a=null,/,
+      /t\.on\("closed",\(\)=>\{[\w$]+\(o\),a\?\.\(\),a=null,/,
       'createWindow closed handler',
     );
     ctx.replace(
       main,
       closedPrefix,
-      't.on("closed",()=>{IS(o),a?.(),a=null;if(globalThis.__zcodeDetachMain?.handleWindowClosed?.({wcId:o,windowId:n,label:r,win:t,options:e}))return;',
+      closedPrefix.text.replace(
+        'a=null,',
+        'a=null;if(globalThis.__zcodeDetachMain?.handleWindowClosed?.({wcId:o,windowId:n,label:r,win:t,options:e}))return;',
+      ),
       'conversation window close restores registry and retains shared host',
     );
 
@@ -319,7 +342,7 @@ export const conversationWindow: PatchUnit = {
 
     const mainHost = one(
       mainText,
-      /zx\(\{iconPath:(?<iconPath>[\w$]+),preloadPath:(?<preloadPath>[\w$]+),logger:(?<logger>[\w$]+),forceQuitRef:(?<forceQuit>[\w$]+),handleBeforeClose:/,
+      /[\w$]+\(\{iconPath:(?<iconPath>[\w$]+),preloadPath:(?<preloadPath>[\w$]+),logger:(?<logger>[\w$]+),forceQuitRef:(?<forceQuit>[\w$]+),handleBeforeClose:/,
       'createWindowInstance options',
     );
     const deviceMid = one(mainText, /deviceMid:(?<deviceMid>[\w$]+),remoteAssets:/, 'main window deviceMid')
@@ -425,13 +448,13 @@ export const conversationWindow: PatchUnit = {
 
     const viewCallbacks = one(
       rendererText,
-      /let g=\(0,Q\.useCallback\)\(\(\)=>\{!h\.current\|\|u\.current\.stored\|\|d\(Kzt\)\},\[d\]\),_=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored&&d\(null\)\},\[d\]\),v=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored\?d\(null\):h\.current&&d\(Kzt\)\},\[d\]\),y=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.surface!==e&&d\(\{\.\.\.t,surface:e\}\)\},\[d\]\),b=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.floating!==e&&d\(\{\.\.\.t,floating:e\}\)\},\[d\]\);/,
+      /let g=\(0,Q\.useCallback\)\(\(\)=>\{!h\.current\|\|u\.current\.stored\|\|d\(kBt\)\},\[d\]\),_=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored&&d\(null\)\},\[d\]\),v=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored\?d\(null\):h\.current&&d\(kBt\)\},\[d\]\),y=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.surface!==e&&d\(\{\.\.\.t,surface:e\}\)\},\[d\]\),b=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.floating!==e&&d\(\{\.\.\.t,floating:e\}\)\},\[d\]\);/,
       'full view controller callbacks',
     );
     ctx.replace(
       renderer,
       viewCallbacks,
-      'let g=(0,Q.useCallback)(()=>{if(zpRef.current)return;!h.current||u.current.stored||d(Kzt)},[d]),_=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored&&d(null)},[d]),v=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored?d(null):h.current&&d(Kzt)},[d]),y=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.surface!==e&&d({...t,surface:e})},[d]),b=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.floating!==e&&d({...t,floating:e})},[d]);',
+      'let g=(0,Q.useCallback)(()=>{if(zpRef.current)return;!h.current||u.current.stored||d(kBt)},[d]),_=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored&&d(null)},[d]),v=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored?d(null):h.current&&d(kBt)},[d]),y=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.surface!==e&&d({...t,surface:e})},[d]),b=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.floating!==e&&d({...t,floating:e})},[d]);',
       'keep stored full view unchanged while detached',
     );
 
@@ -445,17 +468,17 @@ export const conversationWindow: PatchUnit = {
     }
     const readMemory = one(
       rendererText,
-      /function (?<readMemory>[\w$]+)\(e\)\{if\(!e\)return HE;let t=WE\.get\(e\);return t\?a6e\(e,\{\.\.\.HE,\.\.\.t,sidePaneState:L4e\(t\.sidePaneState\),sidePaneCollapsedByOwner:\{\.\.\.HE\.sidePaneCollapsedByOwner,\.\.\.t\.sidePaneCollapsedByOwner\},sidePaneFullViewByOwner:\{\.\.\.t\.sidePaneFullViewByOwner\}\}\):HE\}/,
+      /function (?<readMemory>[\w$]+)\(e\)\{if\(!e\)return [\w$]+;let t=[\w$]+\.get\(e\);return t\?[\w$]+\(e,\{\.\.\.[\w$]+,\.\.\.t,sidePaneState:[\w$]+\(t\.sidePaneState\),sidePaneCollapsedByOwner:\{\.\.\.[\w$]+\.sidePaneCollapsedByOwner,\.\.\.t\.sidePaneCollapsedByOwner\},sidePaneFullViewByOwner:\{\.\.\.t\.sidePaneFullViewByOwner\}\}\):[\w$]+\}/,
       'side pane memory reader',
     ).groups.readMemory!;
     const getCollapsedPref = one(
       rendererText,
-      /function (?<fn>[\w$]+)\(e,t\)\{return e\.sidePaneCollapsedByOwner\[t\?\?UE\]\}/,
+      /function (?<fn>[\w$]+)\(e,t\)\{return e\.sidePaneCollapsedByOwner\[t\?\?[\w$]+\]\}/,
       'side pane collapsed preference reader',
     ).groups.fn!;
     const saveCollapsedPref = one(
       rendererText,
-      /function (?<fn>[\w$]+)\(e,t,n\)\{if\(!e\)return;let r=KE\(e\),i=t\?\?UE;qE\(e,\{isSidePaneCollapsed:n,sidePaneCollapsedByOwner:\{\.\.\.r\.sidePaneCollapsedByOwner,\[i\]:n\}\}\)\}/,
+      /function (?<fn>[\w$]+)\(e,t,n\)\{if\(!e\)return;let r=[\w$]+\(e\),i=t\?\?[\w$]+;[\w$]+\(e,\{isSidePaneCollapsed:n,sidePaneCollapsedByOwner:\{\.\.\.r\.sidePaneCollapsedByOwner,\[i\]:n\}\}\)\}/,
       'side pane collapsed preference writer',
     ).groups.fn!;
 
@@ -473,37 +496,37 @@ export const conversationWindow: PatchUnit = {
     // Conversation tab placeholder -------------------------------------------------
     const conversationTab = one(
       rendererText,
-      /function (?<tab>[\w$]+)\(\{title:e,isActive:t\}\)\{return\(0,\$\.jsx\)\(wH,\{value:gBt,asChild:!0,children:\(0,\$\.jsxs\)\(`div`,{title:e,"data-testid":Mze,"data-active":t\?``:void 0,"data-state":t\?`active`:`inactive`,/,
+      /function (?<tab>[\w$]+)\(\{title:e,isActive:t\}\)\{return\(0,\$\.jsx\)\((?<chip>[\w$]+),\{value:(?<val>[\w$]+),asChild:!0,children:\(0,\$\.jsxs\)\(`div`,{title:e,"data-testid":(?<tid>[\w$]+),"data-active":t\?``:void 0,"data-state":t\?`active`:`inactive`,/,
       'full view conversation tab',
     );
     const tabName = conversationTab.groups.tab!;
     ctx.replace(
       renderer,
       conversationTab,
-      `function ${tabName}({title:e,isActive:t,detached:n}){return(0,$.jsx)(wH,{value:gBt,asChild:!0,children:(0,$.jsxs)(\`div\`,{title:e,"data-testid":Mze,"data-active":t?\`\`:void 0,"data-state":t?\`active\`:\`inactive\`,"data-zp-detach-placeholder":n?\`true\`:void 0,"data-running":n?(n.running?\`true\`:\`false\`):void 0,`,
+      `function ${tabName}({title:e,isActive:t,detached:n}){return(0,$.jsx)(${conversationTab.groups.chip},{value:${conversationTab.groups.val},asChild:!0,children:(0,$.jsxs)(\`div\`,{title:e,"data-testid":${conversationTab.groups.tid},"data-active":t?\`\`:void 0,"data-state":t?\`active\`:\`inactive\`,"data-zp-detach-placeholder":n?\`true\`:void 0,"data-running":n?(n.running?\`true\`:\`false\`):void 0,`,
       'conversation tab detached props',
     );
     const tabIcon = one(
       rendererText,
-      /children:\[\(0,\$\.jsx\)\(Hl,\{className:`size-4 shrink-0`,"aria-hidden":`true`\}\),\(0,\$\.jsx\)\(`span`,\{className:`-mr-2 min-w-0 overflow-hidden whitespace-nowrap pr-6 \[mask-image:linear-gradient\(to_right,black_calc\(100%_-_24px\),transparent\)\]`,children:e\}\)\]\}\)\}\)\}/,
+      /children:\[\(0,\$\.jsx\)\((?<icon>[\w$]+),\{className:`size-4 shrink-0`,"aria-hidden":`true`\}\),\(0,\$\.jsx\)\(`span`,{className:`-mr-2 min-w-0 overflow-hidden whitespace-nowrap pr-6 \[mask-image:linear-gradient\(to_right,black_calc\(100%_-_24px\),transparent\)\]`,children:e\}\)\]\}\)\}\)\}/,
       'conversation tab children',
     );
     ctx.replace(
       renderer,
       tabIcon,
-      'children:[n?(0,$.jsx)(`span`,{"data-zp-detach-running":n.running?`true`:`false`,className:`zp-detach-running`,"aria-hidden":`true`}):null,(0,$.jsx)(Hl,{className:`size-4 shrink-0`,"aria-hidden":`true`}),(0,$.jsx)(`span`,{className:`-mr-2 min-w-0 overflow-hidden whitespace-nowrap pr-6 [mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)]`,children:e})]})})}',
+      `children:[n?(0,$.jsx)(\`span\`,{"data-zp-detach-running":n.running?\`true\`:\`false\`,className:\`zp-detach-running\`,"aria-hidden":\`true\`}):null,(0,$.jsx)(${tabIcon.groups.icon},{className:\`size-4 shrink-0\`,"aria-hidden":\`true\`}),(0,$.jsx)(\`span\`,{className:\`-mr-2 min-w-0 overflow-hidden whitespace-nowrap pr-6 [mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)]\`,children:e})]})})}`,
       'conversation tab running indicator',
     );
 
     const tabValue = one(
       rendererText,
-      /value:Ce\?\.surface===`conversation`\?gBt:qe,onValueChange:e=>\{if\(Ce&&e===`__side-pane-full-view-conversation__`\)\{Ce\.onSelectSurface\(`conversation`\);return\}Xe\(e\)\},/,
+      /value:Ce\?\.surface===`conversation`\?(?<val>[\w$]+):qe,onValueChange:e=>\{if\(Ce&&e===`__side-pane-full-view-conversation__`\)\{Ce\.onSelectSurface\(`conversation`\);return\}Xe\(e\)\},/,
       'full view tab selection handler',
     );
     ctx.replace(
       renderer,
       tabValue,
-      'value:Ce?.surface===`conversation`?gBt:qe,onValueChange:e=>{if(Ce&&e===`__side-pane-full-view-conversation__`){if(Ce.surface===`detached`){Ce.detached?.onFocus?.();return}Ce.onSelectSurface(`conversation`);return}Xe(e)},',
+      `value:Ce?.surface===\`conversation\`?${tabValue.groups.val}:qe,onValueChange:e=>{if(Ce&&e===\`__side-pane-full-view-conversation__\`){if(Ce.surface===\`detached\`){Ce.detached?.onFocus?.();return}Ce.onSelectSurface(\`conversation\`);return}Xe(e)},`,
       'detached conversation tab focuses small window',
     );
 
@@ -521,50 +544,52 @@ export const conversationWindow: PatchUnit = {
 
     const hostReturn = one(
       rendererText,
-      /return\(0,\$\.jsx\)\(`div`,{ref:l,"data-testid":Nze,"data-side-pane-full-view-host":e,/,
+      /return\(0,\$\.jsx\)\(`div`,{ref:l,"data-testid":(?<tid>[\w$]+),"data-side-pane-full-view-host":e,/,
       'conversation host return',
     );
     ctx.replace(
       renderer,
       hostReturn,
-      'return e===`detached`?null:(0,$.jsx)(`div`,{ref:l,"data-testid":Nze,"data-side-pane-full-view-host":e,',
+      `return e===\`detached\`?null:(0,$.jsx)(\`div\`,{ref:l,"data-testid":${hostReturn.groups.tid},"data-side-pane-full-view-host":e,`,
       'do not mount conversation area while detached',
     );
 
     // Workspace shell full-view mode and panel visibility --------------------------
     const fullViewMode = one(
       rendererText,
-      /Qn=Xn\?Xn\.surface===`conversation`\?`conversation`:`floating`:`normal`/,
+      /(?<mode>[\w$]+)=(?<fv>[\w$]+)\?\k<fv>\.surface===`conversation`\?`conversation`:`floating`:`normal`/,
       'workspace shell full-view mode',
     );
+    const fullViewModeVar = fullViewMode.groups.mode!;
+    const fullViewStateVar = fullViewMode.groups.fv!;
     ctx.replace(
       renderer,
       fullViewMode,
-      'Qn=Xn?Xn.surface===`conversation`?`conversation`:Xn.surface===`detached`?`detached`:`floating`:`normal`',
+      `${fullViewModeVar}=${fullViewStateVar}?${fullViewStateVar}.surface===\`conversation\`?\`conversation\`:${fullViewStateVar}.surface===\`detached\`?\`detached\`:\`floating\`:\`normal\``,
       'add detached host mode',
     );
 
     const panelOpen = one(
       rendererText,
-      /isVisible:hr\}=w7n\(\{open:n===`chat`&&ye,/,
+      /isVisible:(?<vis>[\w$]+)\}=(?<fn>[\w$]+)\(\{open:n===`chat`&&ye,/,
       'side pane panel open condition',
     );
     ctx.replace(
       renderer,
       panelOpen,
-      'isVisible:hr}=w7n({open:n===`chat`&&(ye||Yn?.fullView?.surface===`detached`),',
+      `isVisible:${panelOpen.groups.vis}}=${panelOpen.groups.fn}({open:n===\`chat\`&&(ye||Yn?.surface===\`detached\`),`,
       'open side pane panel for detached surface',
     );
 
     const panelVisible = one(
       rendererText,
-      /isVisible:z&&n===`chat`&&ye&&\(t\.mobileOverlay\|\|hr\)/,
+      /isVisible:z&&n===`chat`&&ye&&\(t\.mobileOverlay\|\|(?<vis>[\w$]+)\)/,
       'side pane panel visibility',
     );
     ctx.replace(
       renderer,
       panelVisible,
-      'isVisible:z&&n===`chat`&&(Yn?.fullView?.surface===`detached`||(ye&&(t.mobileOverlay||hr)))',
+      `isVisible:z&&n===\`chat\`&&(Yn?.surface===\`detached\`||(ye&&(t.mobileOverlay||${panelVisible.groups.vis})))`,
       'show side pane panel while detached',
     );
 
@@ -573,7 +598,7 @@ export const conversationWindow: PatchUnit = {
     // to the main window's detached surface instead of vanishing locally.
     const sidePaneStateTail = one(
       rendererText,
-      /return (?<filter>[\w$]+)\(t\?\.tabs\?\?\[\],oe\(\)\)\.length===0&&ae\(!0\),re\.current=\{\.\.\.re\.current,sidePaneState:t\},qE\(ne\.current,re\.current\),O\(t\),t\},\[oe\]\),/,
+      /return (?<filter>[\w$]+)\(t\?\.tabs\?\?\[\],oe\(\)\)\.length===0&&ae\(!0\),re\.current=\{\.\.\.re\.current,sidePaneState:t\},(?<save>[\w$]+)\((?<mem>[\w$]+)\.current,re\.current\),O\(t\),t\},\[oe\]\),/,
       'side pane state setter tail',
     );
     const sidePaneFilter = sidePaneStateTail.groups.filter!;
@@ -589,9 +614,11 @@ export const conversationWindow: PatchUnit = {
 
     const sidePaneSyncEffect = one(
       rendererText,
-      /,\[se,oe,r\]\);\(0,Q\.useEffect\)\(\(\)=>\{let e=ne\.current;if\(e===C\)return;/,
+      /,\[(?<setter>[\w$]+),oe,r\]\);\(0,Q\.useEffect\)\(\(\)=>\{let e=(?<mem>[\w$]+)\.current;if\(e===C\)return;/,
       'side pane scope sync effect',
     );
+    const sidePaneSet = sidePaneSyncEffect.groups.setter!;
+    const sidePaneMem = sidePaneSyncEffect.groups.mem!;
     const sidePaneApplyEffect =
       '(0,Q.useEffect)(()=>globalThis.__zcodeDetach?.registerSidePaneApplier?.((payload)=>{' +
       'const scope=oe();' +
@@ -602,7 +629,7 @@ export const conversationWindow: PatchUnit = {
       "const wanted=typeof payload.activeTabId==='string'&&payload.activeTabId?payload.activeTabId:null;" +
       'if(incoming.length===0&&removed.length===0&&!wanted)return false;' +
       'if(payload.reveal!==false)ae(!1);' +
-      'se(prev=>{' +
+      `${sidePaneSet}(prev=>{` +
       'let tabs=[...(prev?.tabs??[])];' +
       'if(removed.length>0){const gone=new Set(removed);tabs=tabs.filter(t=>!(t&&gone.has(t.id)));}' +
       'for(const tab of incoming){' +
@@ -623,39 +650,44 @@ export const conversationWindow: PatchUnit = {
     ctx.replace(
       renderer,
       sidePaneSyncEffect,
-      `,[se,oe,r]);${sidePaneApplyEffect}(0,Q.useEffect)(()=>{let e=ne.current;if(e===C)return;`,
+      `,[${sidePaneSet},oe,r]);${sidePaneApplyEffect}(0,Q.useEffect)(()=>{let e=${sidePaneMem}.current;if(e===C)return;`,
       'apply forwarded side pane tabs in the main window',
     );
 
     const shellFullViewProps = one(
       rendererText,
-      /fullViewToggle:!t\.mobileOverlay&&Yn\?\{active:Zn,onToggle:Yn\.toggle,shortcutLabel:fe\}:void 0,fullView:!t\.mobileOverlay&&Xn&&Yn\?\{surface:Xn\.surface,conversationTitle:cr,leadingInsetClassName:Pi,onSelectSurface:Yn\.setSurface\}:null,/,
+      /fullViewToggle:!t\.mobileOverlay&&(?<ctrl>[\w$]+)\?\{active:(?<act>[\w$]+),onToggle:\k<ctrl>\.toggle,shortcutLabel:(?<lbl>[\w$]+)\}:void 0,fullView:!t\.mobileOverlay&&(?<fv>[\w$]+)&&\k<ctrl>\?\{surface:\k<fv>\.surface,conversationTitle:(?<title>[\w$]+),leadingInsetClassName:(?<inset>[\w$]+),onSelectSurface:\k<ctrl>\.setSurface\}:null,/,
       'workspace shell full-view props',
     );
+    const shellProps = shellFullViewProps.groups;
     ctx.replace(
       renderer,
       shellFullViewProps,
-      'fullViewToggle:!t.mobileOverlay&&Yn&&Xn?.surface!==`detached`?{active:Zn,onToggle:Yn.toggle,shortcutLabel:fe}:void 0,fullView:!t.mobileOverlay&&Xn&&Yn?{surface:Xn.surface,conversationTitle:cr,leadingInsetClassName:Pi,onSelectSurface:Yn.setSurface,detached:Xn.surface===`detached`?globalThis.__zcodeDetach?.detachedInfo?.(I,R,De):null}:null,',
+      `fullViewToggle:!t.mobileOverlay&&${shellProps.ctrl}&&${shellProps.fv}?.surface!==\`detached\`?{active:${shellProps.act},onToggle:${shellProps.ctrl}.toggle,shortcutLabel:${shellProps.lbl}}:void 0,fullView:!t.mobileOverlay&&${shellProps.fv}&&${shellProps.ctrl}?{surface:${shellProps.fv}.surface,conversationTitle:${shellProps.title},leadingInsetClassName:${shellProps.inset},onSelectSurface:${shellProps.ctrl}.setSurface,detached:${shellProps.fv}.surface===\`detached\`?globalThis.__zcodeDetach?.detachedInfo?.(I,R,De):null}:null,`,
       'pass detached info to panel and hide full-view toggle',
     );
 
     const appSidePaneOpen = one(
       rendererText,
-      /yBt\(\{workspacePath:(?<wp>[\w$]+),workspaceIdentity:(?<wi>[\w$]+),ownerId:(?<own>[\w$]+),isSidePaneOpen:An,enabled:Mn\}\)/,
+      /=(?<fn>[\w$]+)\(\{workspacePath:(?<wp>[\w$]+),workspaceIdentity:(?<wi>[\w$]+),ownerId:(?<own>[\w$]+),isSidePaneOpen:(?<open>[\w$]+),enabled:(?<en>[\w$]+)\}\)/,
       'app side pane open state',
     );
-    const anAssign = one(rendererText, /\bAn=!(?<xe>[\w$]+);/, 'app side pane collapsed state');
+    const anAssign = one(
+      rendererText,
+      new RegExp(`\\b${appSidePaneOpen.groups.open}=!(?<xe>[\\w$]+);`),
+      'app side pane collapsed state',
+    );
     ctx.replace(
       renderer,
       anAssign,
-      `An=!${anAssign.groups.xe}||!!globalThis.__zcodeDetach?.forceSidePaneOpen?.(${appSidePaneOpen.groups.wp},${appSidePaneOpen.groups.wi},${appSidePaneOpen.groups.own});`,
+      `${appSidePaneOpen.groups.open}=!${anAssign.groups.xe}||!!globalThis.__zcodeDetach?.forceSidePaneOpen?.(${appSidePaneOpen.groups.wp},${appSidePaneOpen.groups.wi},${appSidePaneOpen.groups.own});`,
       'force side pane open while detached or small window',
     );
 
     // Task selection interception --------------------------------------------------
     const selectTaskInChat = one(
       rendererText,
-      /(?<fn>[\w$]+)=\(0,Q\.useCallback\)\(\((?<wp>[\w$]+),(?<task>[\w$]+),(?<identity>[\w$]+),(?<remote>[\w$]+),(?<unread>[\w$]+)\)=>\{if\(!(?<guard>[\w$]+)\)\{let [\w$]+=N7\(\{workspacePath:\k<wp>,workspaceIdentity:\k<identity>,activateTabByPath:/,
+      /(?<fn>[\w$]+)=\(0,Q\.useCallback\)\(\((?<wp>[\w$]+),(?<task>[\w$]+),(?<identity>[\w$]+),(?<remote>[\w$]+),(?<unread>[\w$]+)\)=>\{if\(!(?<guard>[\w$]+)\)\{let [\w$]+=[\w$]+\(\{workspacePath:\k<wp>,workspaceIdentity:\k<identity>,activateTabByPath:/,
       'in-chat task selection callback',
     );
     const innerSelect = one(
@@ -686,7 +718,7 @@ export const conversationWindow: PatchUnit = {
     );
     const selectGuard = one(
       rendererText,
-      /if\(!(?<ensure>[\w$]+)\(\{workspacePath:t,workspaceIdentity:r,activateTabByPath:i,addLocalWorkspaceTab:e=>\{l\.getState\(\)\.addTab\(e\)\}\}\)\.accepted\)\{lc\(e\.formatMessage\(\{id:`automations\.runs\.openSessionFailed`\}\)\);return\}/,
+      /if\(!(?<ensure>[\w$]+)\(\{workspacePath:t,workspaceIdentity:r,activateTabByPath:i,addLocalWorkspaceTab:e=>\{l\.getState\(\)\.addTab\(e\)\}\}\)\.accepted\)\{[\w$]+\(e\.formatMessage\(\{id:`automations\.runs\.openSessionFailed`\}\)\);return\}/,
       'task select workspace activation guard',
     );
     ctx.replace(
@@ -754,13 +786,16 @@ export const conversationWindow: PatchUnit = {
     );
     const groupedRowProps = one(
       rendererText,
-      /"data-grouped-task-key":we,"data-testid":YC\(RVe,e\.taskId\),"data-task-item-key":we,"data-mobile-active-task":a\?`true`:void 0,/,
+      /"data-grouped-task-key":we,"data-testid":[\w$]+\([\w$]+,e\.taskId\),"data-task-item-key":we,"data-mobile-active-task":a\?`true`:void 0,/,
       'grouped task row props',
     );
     ctx.replace(
       renderer,
       groupedRowProps,
-      '"data-grouped-task-key":we,"data-testid":YC(RVe,e.taskId),"data-task-item-key":we,"data-zp-detach":JSON.stringify({workspacePath:e.workspacePath,workspaceIdentity:e.workspaceIdentity||void 0,sessionId:e.taskId,title:M,purpose:e.workspacePurpose,remoteSessionId:r||void 0}),"data-mobile-active-task":a?`true`:void 0,',
+      groupedRowProps.text.replace(
+        '"data-mobile-active-task":',
+        '"data-zp-detach":JSON.stringify({workspacePath:e.workspacePath,workspaceIdentity:e.workspaceIdentity||void 0,sessionId:e.taskId,title:M,purpose:e.workspacePurpose,remoteSessionId:r||void 0}),"data-mobile-active-task":',
+      ),
       'expose grouped task row detach metadata',
     );
 
@@ -768,13 +803,13 @@ export const conversationWindow: PatchUnit = {
     const entryText = ctx.text(rendererEntry);
     const queryVars = one(
       entryText,
-      /V=z\(`windowKind`\),H=z\(`locale`\),U=r\(H\)\?H:n,/,
+      /V=z\(`windowKind`\),H=z\(`locale`\),U=o\(H\)\?H:t,/,
       'renderer query flags',
     );
     ctx.replace(
       rendererEntry,
       queryVars,
-      'V=z(`windowKind`),H=z(`locale`),U=r(H)?H:n,zpdI=z(`initialWorkspaceIdentity`),zpdT=z(`initialTaskId`),zpdC=V===`conversation`,',
+      'V=z(`windowKind`),H=z(`locale`),U=o(H)?H:t,zpdI=z(`initialWorkspaceIdentity`),zpdT=z(`initialTaskId`),zpdC=V===`conversation`,',
       'read task and identity query params',
     );
     const rootProps = one(

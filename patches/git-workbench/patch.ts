@@ -89,7 +89,7 @@ function patchHost(ctx: PatchContext, host: string): void {
 
   const repoPrefix = locateOne(
     text,
-    /async getCommitGraph\((?<s>[\w$]+),(?<k>[\w$]+),(?<p>[\w$]+)\)\{let (?<res>[\w$]+)=await this\.resolveRepository\(\k<s>\);if\(!\k<res>\.isGitAvailable\|\|!\k<res>\.isRepository\)return\{resolution:\k<res>,commits:\[\],hasMore:!1\};let (?<max>[\w$]+)=(?<normMax>[\w$]+)\(\k<k>\),(?<skip>[\w$]+)=(?<normSkip>[\w$]+)\(\k<p>\),(?<out>[\w$]+)=await (?<run>[\w$]+)\.run\(\{cwd:\k<res>\.repoRoot,args:\[[\s\S]*?\],timeoutMs:(?<timeout>[\w$]+),maxOutputBytes:(?<maxBytes>[\w$]+)\}\);/,
+    /async getCommitGraph\((?<s>[\w$]+),(?<k>[\w$]+),(?<p>[\w$]+)\)\{let (?<res>[\w$]+)=await (?<resolveCall>(?:this\.resolveRepository\(\k<s>\)|[\w$]+\(this,\k<s>\)));if\(!\k<res>\.isGitAvailable\|\|!\k<res>\.isRepository\)return\{resolution:\k<res>,commits:\[\],hasMore:!1\};let (?<max>[\w$]+)=(?<normMax>[\w$]+)\(\k<k>\),(?<skip>[\w$]+)=(?<normSkip>[\w$]+)\(\k<p>\),(?<out>[\w$]+)=await (?<run>[\w$]+)\.run\(\{cwd:\k<res>\.repoRoot,args:\[[\s\S]*?\],timeoutMs:(?<timeout>[\w$]+),maxOutputBytes:(?<maxBytes>[\w$]+)\}\);/,
     `${ID} repo getCommitGraph prefix`,
   );
   const groups = repoPrefix.groups;
@@ -106,7 +106,7 @@ function patchHost(ctx: PatchContext, host: string): void {
   const timeout = groups.timeout!;
   const maxBytes = groups.maxBytes!;
   const prefixReplacement =
-    `async getCommitGraph(${s},${k},${p},__zpQ,__zpU){let ${res}=await this.resolveRepository(${s});` +
+    `async getCommitGraph(${s},${k},${p},__zpQ,__zpU){let ${res}=await ${groups.resolveCall};` +
     `if(!${res}.isGitAvailable||!${res}.isRepository)return{resolution:${res},commits:[],hasMore:!1};` +
     `let ${max}=${normMax}(${k}),${skip}=${normSkip}(${p}),` +
     `__zpQuery=typeof __zpQ==="string"?__zpQ.trim():"",__zpRef=typeof __zpU==="string"?__zpU.trim():"";` +
@@ -137,13 +137,13 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   const text = ctx.text(renderer);
   const react = capture(
     text,
-    /\[S,C\]=\(0,(?<react>[\w$]+)\.useState\)\(G0n\)/,
+    /N=\(0,(?<react>[\w$]+)\.useMemo\)\(\(\)=>M\.sections\.flatMap\(e=>e\.changes\),\[M\]\),P=s\.trim\(\),/,
     `${ID} React namespace`,
     'react',
   );
   const layout = capture(
     text,
-    /function (?<layout>[\w$]+)\(e,t=\{\}\)\{let n=t\.rowHeight\?\?XEt,r=t\.laneGap\?\?ZEt,i=t\.lanePadding\?\?QEt,a=t\.topPadding\?\?\$Et,o=t\.bottomPadding\?\?eDt,\{vertices:s,vertexByHash:c,branchLines:l\}=YEt\(e\)/,
+    /function (?<layout>[\w$]+)\(e,t=\{\}\)\{let n=t\.rowHeight\?\?[\w$]+,r=t\.laneGap\?\?[\w$]+,i=t\.lanePadding\?\?[\w$]+,a=t\.topPadding\?\?[\w$]+,o=t\.bottomPadding\?\?[\w$]+,\{vertices:s,vertexByHash:c,branchLines:l\}=[\w$]+\(e\)/,
     `${ID} graph layout function`,
     'layout',
   );
@@ -155,7 +155,7 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   const contextMenuItem = menuParts.groups.item!;
   const diffViewer = capture(
     text,
-    /\(0,\$\.jsx\)\((?<diff>[\w$]+),\{patch:n\.patch,diffClassName:`block`,fontSizePx:o\.fontSizePx,lightTheme:o\.lightTheme,darkTheme:o\.darkTheme,themeType:s\}\)/,
+    /\(0,\$\.jsx\)\((?<diff>[\w$]+),\{patch:n\.patch,diffClassName:`block`,fontSizePx:o\.fontSizePx,(?:wrapLongLines:[\w$.]+,)?lightTheme:o\.lightTheme,darkTheme:o\.darkTheme,themeType:s\}\)/,
     `${ID} DiffViewer component`,
     'diff',
   );
@@ -175,8 +175,8 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   replaceLiteral(
     ctx,
     renderer,
-    '{"data-testid":Kze,"data-review-source":',
-    '{"data-testid":Kze,"data-zp-git-mode":__zpGW?.mode??"changes","data-review-source":',
+    '{"data-testid":sBe,"data-review-source":',
+    '{"data-testid":sBe,"data-zp-git-mode":__zpGW?.mode??"changes","data-review-source":',
     `${ID} GitPane mode attribute`,
   );
 
@@ -189,9 +189,9 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   );
 
   const cardPropsOld =
-    '(0,$.jsx)(R0n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:H(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:ne,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0})';
+    '(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0})';
   const cardPropsNew =
-    '(0,$.jsx)(R0n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:H(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:ne,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0,zpGW:__zpGW,zpSource:M.id})';
+    '(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0,zpGW:__zpGW,zpSource:M.id})';
   replaceLiteral(ctx, renderer, cardPropsOld, cardPropsNew, `${ID} GitPaneChangeCard props`);
 
   replaceLiteral(
@@ -229,8 +229,8 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   replaceLiteral(
     ctx,
     renderer,
-    'onClick:()=>{C(!1),x(!0)}',
-    'onClick:()=>{C(!1);let __zpHandled=!!globalThis.__zcodePatchesGitWorkbench?.requestOpenHistory?.(e);__zpHandled||x(!0)}',
+    'onClick:()=>{w(!1),S(!0),g?.()}',
+    'onClick:()=>{w(!1);let __zpHandled=!!globalThis.__zcodePatchesGitWorkbench?.requestOpenHistory?.(e);__zpHandled||(S(!0),g?.())}',
     `${ID} branch menu graph opens history`,
   );
 
@@ -244,8 +244,8 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   replaceLiteral(
     ctx,
     renderer,
-    'Bn=(0,Q.useCallback)(()=>{de||Ne()},[Ne,de]),',
-    'Bn=(0,Q.useCallback)(()=>{de||Ne()},[Ne,de]),__zpGWReg=globalThis.__zcodePatchesGitWorkbench?.registerOpenGit?.(()=>{de||Ne()}),',
+    'Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),',
+    'Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),__zpGWReg=globalThis.__zcodePatchesGitWorkbench?.registerOpenGit?.(()=>{de||He()}),',
     `${ID} register open Git handler`,
   );
 
@@ -298,7 +298,7 @@ export const gitWorkbench: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const host = targets[HOST];

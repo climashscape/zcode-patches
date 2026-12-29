@@ -65,7 +65,7 @@ import { ENV_BROWSER_SETTINGS } from './settings.js';
 
 const UNIT = 'env-browser';
 const MARKER = `zcode-patches:${UNIT}`;
-const CLIENT_VERSION = '4.2.1';
+const CLIENT_VERSION = '4.2.3';
 const ICON_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -1321,7 +1321,7 @@ describe('env-browser build wiring', () => {
     expect(envBrowser.defaultEnabled).toBe(false);
     expect(envBrowser.experimental).toBe(true);
     expect(envBrowser.requires).toEqual(['runtime', 'env-kernel']);
-    expect(envBrowser.compat).toEqual(['4.2.1']);
+    expect(envBrowser.compat).toEqual(['4.2.3']);
     expect(envBrowser.targets).toEqual(['main', 'preload', 'rendererJs']);
     expect(envBrowser.settings).toEqual(ENV_BROWSER_SETTINGS);
     const setting = ENV_BROWSER_SETTINGS.find((item) => item.key === 'env-browser.openOnStartup');

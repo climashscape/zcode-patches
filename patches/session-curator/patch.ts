@@ -29,7 +29,7 @@ export const sessionCurator: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   settings: SESSION_CURATOR_SETTINGS,
   apply(ctx: PatchContext): void {
     const host = resolveTargets(ctx.archive)[HOST];

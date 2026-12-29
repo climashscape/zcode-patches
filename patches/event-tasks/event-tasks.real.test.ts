@@ -4,7 +4,7 @@ import { buildReal, real } from '../../test/helpers/real.js';
 import { eventTasks } from './patch.js';
 
 real('event-tasks real client build', () => {
-  it('builds, verifies and injects all five targets into the installed 4.2.1 client', async () => {
+  it('builds, verifies and injects all five targets into the installed 4.2.3 client', async () => {
     const build = await buildReal([eventTasks]);
     const unit = build.manifest.units.find((record) => record.id === 'event-tasks');
     expect(unit).toBeDefined();
@@ -17,5 +17,5 @@ real('event-tasks real client build', () => {
     expect(renderer?.[1]).toContain('data-zp-event-workspace');
     expect(renderer?.[1]).toContain('zcode-patches:event-tasks');
     expect(build.manifest.cli?.units.some((record) => record.id === 'event-tasks')).toBe(true);
-  });
+  }, 180_000);
 });

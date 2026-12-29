@@ -24,7 +24,7 @@ const cliUnit: PatchUnit = {
   description: { zh: 'cli test', en: 'cli test' },
   targets: [CLI],
   defaultEnabled: false,
-  compat: ['4.2.0'],
+  compat: ['4.2.3'],
   apply(ctx) {
     const old = 'var state={loaded:false}';
     const located = locate(ctx.text(CLI_ENTRY), /var state=\{loaded:false\}/, 'cli state anchor', 1)[0]!;

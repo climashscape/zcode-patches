@@ -4,19 +4,19 @@ import { CLI, CLI_ENTRY, type PatchContext, type PatchUnit } from '../../src/eng
 const ID = 'queue-send-now-steer';
 
 const HANDLER_ANCHOR =
-  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new q$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
+  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new J$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
 
 const STEER_GUARD =
   'if(!n.steerable)return await this.rejectTurnSteer("turn_not_steerable",{activeTurn:n,expectedTurnId:t.expectedTurnId,inputPreview:i,inputSize:o,traceContext:t.traceContext});';
 
 const PUSH_ANCHOR =
-  'n.pendingInputs.push(k),vmi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
+  'n.pendingInputs.push(k),Phi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
 
 const INSERTED_BRANCH =
-  'if(!a&&globalThis.__zcodePatchesQueueSendNowSteer?.enabled?.()===!0&&b.kind==="sendText"&&b.highspeed===void 0&&!zy(b.modelSelection?.providerId)&&o.app.runtime.getActiveTurnInfo?.()){' +
-  'if(!await o.app.reserveQueueItem(n.queueItemId,i,l))throw new qGe(n.queueItemId);' +
+  'if(!a&&globalThis.__zcodePatchesQueueSendNowSteer?.enabled?.()===!0&&b.kind==="sendText"&&b.highspeed===void 0&&!$y(b.modelSelection?.providerId)&&o.app.runtime.getActiveTurnInfo?.()){' +
+  'if(!await o.app.reserveQueueItem(n.queueItemId,i,l))throw new XGe(n.queueItemId);' +
   'p=!0;' +
-  'let __zpIntent=C8t(b,b.text);' +
+  'let __zpIntent=z8t(b,b.text);' +
   '__zpIntent.requestedDelivery="guide";' +
   'delete __zpIntent.admittedDelivery;' +
   'delete __zpIntent.fallbackReasonCode;' +
@@ -32,7 +32,7 @@ const PUSH_REPLACEMENT =
   'if(__zpOld){let __zpIdx=n.pendingInputs.indexOf(__zpOld);if(b)b.queuePosition=__zpIdx;' +
   '__zpOld.input=k.input;__zpOld.queryId=k.queryId;__zpOld.delivery=k.delivery;__zpOld.intent=k.intent;__zpOld.traceId=k.traceId;__zpOld.turnId=k.turnId;' +
   'if(k.commandKind)__zpOld.commandKind=k.commandKind;if(k.source)__zpOld.source=k.source;if(k.inputPresentation)__zpOld.inputPresentation=k.inputPresentation;if(k.attachments)__zpOld.attachments=k.attachments;if(k.automationId)__zpOld.automationId=k.automationId;if(k.toolDisallowlist)__zpOld.toolDisallowlist=k.toolDisallowlist;' +
-  'k=__zpOld}else n.pendingInputs.push(k)}vmi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
+  'k=__zpOld}else n.pendingInputs.push(k)}Phi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
 
 function replaceLiteral(ctx: PatchContext, old: string, next: string, label: string): void {
   const located = locate(ctx.text(CLI_ENTRY), new RegExp(escapeRegExp(old)), label, 1)[0] as Located;
@@ -63,7 +63,7 @@ export const queueSendNowSteer: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     replaceLiteral(
       ctx,

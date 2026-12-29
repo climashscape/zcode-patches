@@ -7,20 +7,21 @@ import { runtime } from '../runtime/patch.js';
 import { worktreeNestedRepo } from './patch.js';
 
 const HOST_FIXTURE = `
-async function start(B,g,Xr,j,V,Qd,qM,X,t,e,Bu,oI,gM,Or,xI,gke){
-let se=X.payload;
-let Le=(await g(B.projectId)).roots.find(ae=>ae.isPrimary)?.rootPath;if(!Le||!Xr(Le,B.workspacePath))throw new Error("worktree.not-primary-root");return await j(B)?V({record:{id:Qd(),kind:"new-task",projectId:B.projectId,workspacePath:B.workspacePath,...qM(B),phase:"creating",ref:B.ref,worktreePath:null,output:"",error:null,promptText:"",parentSessionId:null,createdAt:t()},envelope:X,sourcePath:B.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1}):{ok:!1,error:{code:"unsupported-agent"}}}
-async function fork(B,e,X,qM,Qd,V,t){
-let se=(await e.repository()).resolveSessionDirectories({workspacePath:B.workspacePath,...qM(B),taskId:X.sessionId});if(!se.projectId)throw new Error("worktree.requires-project");return V({record:{id:Qd(),kind:"fork",projectId:se.projectId,workspacePath:B.workspacePath,...qM(B),phase:"creating",ref:null,worktreePath:null,output:"",error:null,promptText:null,parentSessionId:X.sessionId,createdAt:t()},envelope:X,sourcePath:se.cwd??se.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1})}
-async function create(B,e,X){let se=await e.git.create({sourcePath:B.sourcePath,...X?{initializeBranch:X}:{},...B.record.ref?{startRef:B.record.ref}:{},...B.record.kind==="fork"?{carryChanges:!0}:{}},{});return se}
-const svc={async listStartRefs(B){let se=(await g(B.projectId)).roots.find(Ce=>Ce.isPrimary)?.rootPath;return se?await e.git.listStartRefs({sourcePath:se}):null}};
+async function start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake){
+let ie=ee.payload;
+let Be=(await g(F.projectId)).roots.find(ae=>ae.isPrimary)?.rootPath;if(!Be||!Xr(Be,F.workspacePath))throw new Error("worktree.not-primary-root");return await W(F)?K({record:{id:Qd(),kind:"new-task",projectId:F.projectId,workspacePath:F.workspacePath,...VM(F),phase:"creating",ref:F.ref,worktreePath:null,output:"",error:null,promptText:"",parentSessionId:null,createdAt:t()},envelope:ee,sourcePath:F.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1}):{ok:!1,error:{code:"unsupported-agent"}}}
+async function fork(F,e,X,VM,Qd,K,t){
+let{envelope:ee}=F;
+let ie=(await e.repository()).resolveSessionDirectories({workspacePath:F.workspacePath,...VM(F),taskId:ee.sessionId});if(!ie.projectId)throw new Error("worktree.requires-project");return K({record:{id:Qd(),kind:"fork",projectId:ie.projectId,workspacePath:F.workspacePath,...VM(F),phase:"creating",ref:null,worktreePath:null,output:"",error:null,promptText:null,parentSessionId:ee.sessionId,createdAt:t()},envelope:ee,sourcePath:ie.cwd??ie.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1})}
+async function create(F,e,X){let se=await e.git.create({sourcePath:F.sourcePath,...X?{initializeBranch:X}:{},...F.record.ref?{startRef:F.record.ref}:{},...F.record.kind==="fork"?{carryChanges:!0}:{}},{});return se}
+const svc={async listStartRefs(F){let ie=(await g(F.projectId)).roots.find(Pe=>Pe.isPrimary)?.rootPath;return ie?await e.git.listStartRefs({sourcePath:ie}):null}};
 `;
 
 function fixture(host = HOST_FIXTURE) {
   return withFile(
     withFile(clientFixture(), HOST, host),
     '/package.json',
-    '{"name":"client","version":"4.2.1"}',
+    '{"name":"client","version":"4.2.3"}',
   );
 }
 
@@ -34,12 +35,12 @@ describe('worktree-nested-repo build', () => {
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'worktree-nested-repo']);
     expect(build.manifest.units[1]!.markers).toEqual({ [HOST]: 7 });
     const text = build.files.get(HOST)!;
-    expect(text).toContain('typeof B.repoRoot==="string"');
-    expect(text).toContain('typeof B.worktreeRoot==="string"');
+    expect(text).toContain('typeof F.repoRoot==="string"');
+    expect(text).toContain('typeof F.worktreeRoot==="string"');
     expect(text).toContain('sourcePath:__zpSource,created:null');
     expect(text).toContain('listStartRefs({sourcePath:__zpSource})');
-    expect(text).toContain('carryChanges:B.carryChanges!==!1');
-    expect(text).toContain('B.record.kind==="fork"&&B.record.carryChanges!==!1');
+    expect(text).toContain('carryChanges:F.carryChanges!==!1');
+    expect(text).toContain('F.record.kind==="fork"&&F.record.carryChanges!==!1');
   });
 
   it('stops when any host anchor is missing or duplicated', async () => {
@@ -96,17 +97,17 @@ function startEnv(overrides: Record<string, unknown> = {}) {
   const env: Record<string, unknown> = {
     __zcodePatches: { flags: { 'worktree-nested-repo': true } },
     Xr: (a: string, b: string) => a === b,
-    Bu: isInside,
-    oI: (from: string, to: string) => (isInside(from, to) ? to.slice(from.length + 1) : ''),
-    gM: (a: string, b: string) => (b ? `${a.replace(/\/+$/, '')}/${b}` : a),
-    j: () => Promise.resolve(true),
-    V: (state: Record<string, unknown>) => {
+    Fu: isInside,
+    sI: (from: string, to: string) => (isInside(from, to) ? to.slice(from.length + 1) : ''),
+    wM: (a: string, b: string) => (b ? `${a.replace(/\/+$/, '')}/${b}` : a),
+    W: () => Promise.resolve(true),
+    K: (state: Record<string, unknown>) => {
       captured.push(state);
       return { ok: true, creationId: (state.record as { id: string }).id };
     },
     Qd: () => 'id1',
-    qM: () => ({}),
-    X: {
+    VM: () => ({}),
+    ee: {
       type: 'createSession',
       commandId: 'cmd1',
       payload: { firstInput: { text: 'hello' } },
@@ -119,9 +120,9 @@ function startEnv(overrides: Record<string, unknown> = {}) {
           { rootPath: '/other', isPrimary: false },
         ],
       }),
-    Or: (code: string) => ({ code }),
-    xI: 'sess_',
-    gke: (envValue: { payload?: { sessionId?: string } }) => envValue?.payload?.sessionId,
+    Mr: (code: string) => ({ code }),
+    OI: 'sess_',
+    Ake: (envValue: { payload?: { sessionId?: string } }) => envValue?.payload?.sessionId,
     e,
     ...overrides,
   };
@@ -133,13 +134,13 @@ describe('worktree-nested-repo runtime', () => {
     const host = await patchedHost();
     const source = host.slice(host.indexOf('async function start('), host.indexOf('async function fork('));
     const { env, captured } = startEnv({
-      B: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/wt' },
+      F: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/wt' },
     });
     const result = await runInNewContext(
-      `${source};(async()=>await start(B,g,Xr,j,V,Qd,qM,X,t,e,Bu,oI,gM,Or,xI,gke))()`,
+      `${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`,
       { ...env },
     );
-    // `start` takes B as its first parameter in the fixture.
+    // `start` takes F as its first parameter in the fixture.
     expect(result).toEqual({ ok: true, creationId: 'id1' });
     expect(captured).toHaveLength(1);
     const state = captured[0] as {
@@ -160,7 +161,7 @@ describe('worktree-nested-repo runtime', () => {
     const host = await patchedHost();
     const source = host.slice(host.indexOf('async function start('), host.indexOf('async function fork('));
     const nested = startEnv({
-      B: { projectId: 'p1', workspacePath: '/proj/sub', worktreeRoot: '/wt' },
+      F: { projectId: 'p1', workspacePath: '/proj/sub', worktreeRoot: '/wt' },
       g: () =>
         Promise.resolve({
           roots: [
@@ -175,16 +176,16 @@ describe('worktree-nested-repo runtime', () => {
         },
       },
     });
-    await runInNewContext(`${source};(async()=>await start(B,g,Xr,j,V,Qd,qM,X,t,e,Bu,oI,gM,Or,xI,gke))()`, {
+    await runInNewContext(`${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`, {
       ...nested.env,
     });
     expect((nested.captured[0] as { created: { cwd: string } }).created.cwd).toBe('/wt/sub');
 
     const missing = startEnv({
-      B: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/nope' },
+      F: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/nope' },
     });
     await expect(
-      runInNewContext(`${source};(async()=>await start(B,g,Xr,j,V,Qd,qM,X,t,e,Bu,oI,gM,Or,xI,gke))()`, {
+      runInNewContext(`${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`, {
         ...missing.env,
       }),
     ).rejects.toThrow('worktree.not-managed');
@@ -210,9 +211,9 @@ describe('worktree-nested-repo runtime', () => {
       [true, true],
       [undefined, true],
     ] as const) {
-      await runInNewContext(`${createSource};create(B,e,X)`, {
+      await runInNewContext(`${createSource};create(F,e,X)`, {
         ...createEnv,
-        B: { sourcePath: '/proj', record: { kind: 'fork', ref: null, carryChanges: carry } },
+        F: { sourcePath: '/proj', record: { kind: 'fork', ref: null, carryChanges: carry } },
         X: undefined,
       });
       expect('carryChanges' in calls.at(-1)!).toBe(expected);
@@ -225,22 +226,26 @@ describe('worktree-nested-repo runtime', () => {
     const forkEnv = startEnv();
     const forkCalls: Array<{ record: { carryChanges: boolean } }> = [];
     const runFork = (carryChanges: boolean | undefined) =>
-      runInNewContext(`${forkSource};(async()=>await fork(B,e,X,qM,Qd,V,t))()`, {
+      runInNewContext(`${forkSource};(async()=>await fork(F,e,X,VM,Qd,K,t))()`, {
         ...forkEnv.env,
-        B: { workspacePath: '/proj', carryChanges },
+        F: {
+          workspacePath: '/proj',
+          carryChanges,
+          envelope: { type: 'forkAssistant', sessionId: 'sess' },
+        },
         X: { type: 'forkAssistant', sessionId: 'sess' },
-        V: (state: { record: { carryChanges: boolean } }) => {
+        K: (state: { record: { carryChanges: boolean } }) => {
           forkCalls.push(state);
           return { ok: true };
         },
         Qd: () => 'id1',
-        qM: () => ({}),
+        VM: () => ({}),
         t: () => 123456,
       });
     await runFork(false);
     await runFork(undefined);
     expect(forkCalls.map((item) => item.record.carryChanges)).toEqual([false, true]);
-    expect(createSource).toContain('B.record.kind==="fork"&&B.record.carryChanges!==!1');
-    expect(forkSource).toContain('carryChanges:B.carryChanges!==!1');
+    expect(createSource).toContain('F.record.kind==="fork"&&F.record.carryChanges!==!1');
+    expect(forkSource).toContain('carryChanges:F.carryChanges!==!1');
   });
 });

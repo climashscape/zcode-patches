@@ -3,7 +3,6 @@ import { conversationWindow } from './conversation-window/patch.js';
 import { customCss } from './custom-css/patch.js';
 import { dbWatch } from './db-watch/patch.js';
 import { dialogLayer } from './dialog-layer/patch.js';
-import { diffWrap } from './diff-wrap/patch.js';
 import { fileNavCollapsed } from './file-nav-collapsed/patch.js';
 import { fileNavWorkbench } from './file-nav-workbench/patch.js';
 import { gitSessionScope } from './git-session-scope/patch.js';
@@ -37,6 +36,7 @@ import { envBrowser } from './env-browser/patch.js';
 import { envSession } from './env-session/patch.js';
 import { eventTasks } from './event-tasks/patch.js';
 import { queueSendNowSteer } from './queue-send-now-steer/patch.js';
+import { uiPolish } from './ui-polish/patch.js';
 
 /**
  * The patch queue. The order here is the order tail appends land in, so a unit
@@ -62,7 +62,6 @@ export const QUEUE: PatchUnit[] = [
   pinnedFirst,
   linksInApp,
   idleParticles,
-  diffWrap,
   picker,
   markdownObsidian,
   iconFill,
@@ -84,4 +83,5 @@ export const QUEUE: PatchUnit[] = [
   gitWorkbench,
   eventTasks,
   queueSendNowSteer,
+  uiPolish,
 ];

@@ -23,7 +23,7 @@ const LIST_RETURN =
  * identifiers beyond the stable JSX runtime alias.
  */
 const PICKER_STATE =
-  /let\{intl:(?<intl>[\w$]+)\}=J\(\),(?<service>[\w$]+)=ND\(\)\?\.managedWorktreeService,\[(?<open>[\w$]+),(?<setOpen>[\w$]+)\]=\(0,Q\.useState\)\(!1\),\[(?<data>[\w$]+),(?<setData>[\w$]+)\]=\(0,Q\.useState\)\(null\)/;
+  /let\{intl:(?<intl>[\w$]+)\}=J\(\),(?<service>[\w$]+)=[\w$]+\(\)\?\.managedWorktreeService,\[(?<open>[\w$]+),(?<setOpen>[\w$]+)\]=\(0,Q\.useState\)\(!1\),\[(?<data>[\w$]+),(?<setData>[\w$]+)\]=\(0,Q\.useState\)\(null\)/;
 
 /** The props list; the trailing `className` keeps this substring intact when another unit adds `repoRoot`. */
 const PICKER_PROPS =
@@ -143,7 +143,7 @@ export const worktreeStartCommit: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const host = targets[HOST];

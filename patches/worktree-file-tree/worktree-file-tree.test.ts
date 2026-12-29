@@ -29,7 +29,7 @@ function fixture(rendererJs: string = CODE_VIEWER_BRANCH) {
   return withFile(
     withFile(clientFixture(), RENDERER_JS, `${rendererJs}const a=1;\nexport{a};\n`),
     '/package.json',
-    '{"name":"client","version":"4.2.1"}',
+    '{"name":"client","version":"4.2.3"}',
   );
 }
 

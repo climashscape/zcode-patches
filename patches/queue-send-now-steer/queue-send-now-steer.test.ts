@@ -34,10 +34,10 @@ const STEER_GUARD =
   'if(!n.steerable)return await this.rejectTurnSteer("turn_not_steerable",{activeTurn:n,expectedTurnId:t.expectedTurnId,inputPreview:i,inputSize:o,traceContext:t.traceContext});';
 
 const PUSH_ANCHOR =
-  'n.pendingInputs.push(k),vmi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
+  'n.pendingInputs.push(k),Phi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
 
 const HANDLER_ANCHOR =
-  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new q$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
+  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new J$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
 
 function cliFixture(mode: 'normal' | 'missing' = 'normal'): string {
   const guard =
@@ -46,13 +46,13 @@ function cliFixture(mode: 'normal' | 'missing' = 'normal'): string {
       : STEER_GUARD;
   return `#!/usr/bin/env node
 "use strict";
-function C8t(b,t){return {sourceCommandId:b.sourceCommandId,queueItemId:b.queueItemId,clientId:b.clientId||"cli",kind:b.kind,inputSyntax:"resolved",text:t,requestedDelivery:b.delivery?.requested,admittedDelivery:b.delivery?.admitted};}
-function zy(e){return e==="account:zai-highspeed-card";}
-function vmi(t){return !!(t&&t.inputPresentation==="user_steer");}
+function z8t(b,t){return {sourceCommandId:b.sourceCommandId,queueItemId:b.queueItemId,clientId:b.clientId||"cli",kind:b.kind,inputSyntax:"resolved",text:t,requestedDelivery:b.delivery?.requested,admittedDelivery:b.delivery?.admitted};}
+function $y(e){return e==="account:zai-highspeed-card";}
+function Phi(t){return !!(t&&t.inputPresentation==="user_steer");}
 function _f(type,session,payload){return {type,payload};}
 var He={TurnSteerQueued:"turn_steer_queued"};
-class qGe extends Error{constructor(id){super("reserved "+id)}}
-class q$ extends Error{constructor(id){super("locked "+id)}}
+class XGe extends Error{constructor(id){super("reserved "+id)}}
+class J$ extends Error{constructor(id){super("locked "+id)}}
 class FixtureSteer {
   constructor(pending, steerable=true){this.pendingInputs=pending;this.steerable=steerable;this.workflowBlockedReminder={userSpoke(){}};globalThis.__events=[];}
   rejectTurnSteer(reason){globalThis.__calls.push("reject:"+reason);return {kind:"rejected",reason};}
@@ -80,13 +80,13 @@ async function wrl(e,t){
 }
 globalThis.__FixtureSteer=FixtureSteer;
 globalThis.__FixtureWrl=wrl;
-function __zpFixtureRefs(){if(false){C8t(null,"");zy(undefined);}}
+function __zpFixtureRefs(){if(false){z8t(null,"");$y(undefined);}}
 `;
 }
 
 async function buildFixtureCli(dir: string, sourceText: string) {
   const registry = await loadPayloads();
-  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.1"}');
+  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.3"}');
   const sourcePath = join(dir, 'official.asar');
   writeFileSync(sourcePath, buildFixtureArchive(files));
   const outputPath = join(dir, 'patched.asar');

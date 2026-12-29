@@ -8,16 +8,27 @@ real('git-session-scope unit on the installed client', () => {
     const build = await buildReal([gitSessionScope]);
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', 'git-session-scope']);
     const record = build.manifest.units.find((unit) => unit.id === 'git-session-scope')!;
-    expect(record.markers['/out/renderer/assets/styles-7PG7NJkP.js']).toBeGreaterThan(0);
-    expect(record.markers['/out/renderer/assets/subagentsStore-BmnoGcsg.js']).toBeGreaterThan(0);
-    const renderer = build.entries.get('/out/renderer/assets/styles-7PG7NJkP.js')!;
+    const rendererPath = build.manifest.entries.find((entry) =>
+      /^\/out\/renderer\/assets\/styles-[\w-]+\.js$/.test(entry.path),
+    )?.path;
+    const subagentsPath = build.manifest.entries.find((entry) =>
+      /^\/out\/renderer\/assets\/subagentsStore-[\w-]+\.js$/.test(entry.path),
+    )?.path;
+    expect(rendererPath).toBeDefined();
+    expect(subagentsPath).toBeDefined();
+    expect(record.markers[rendererPath!]).toBeGreaterThan(0);
+    expect(record.markers[subagentsPath!]).toBeGreaterThan(0);
+    const renderer = build.entries.get(rendererPath!)!;
     expect(renderer).toContain('globalThis.__zcodePatchesGitScope');
     expect(renderer).toContain('onDraftSessionStarted');
     expect(renderer).toContain('observeFrame');
     expect(renderer).toContain('sessionSelectorNode');
     expect(renderer).toContain('fileTreeRoot');
     expect(renderer).toContain('__zpSideState');
-    const services = build.entries.get('/out/renderer/assets/subagentsStore-BmnoGcsg.js')!;
+    expect(renderer).toMatch(
+      /s=([\w$]+)\(\)\?\.managedWorktreeService[\s\S]*?__zpInventory=\1\(\)\?\.managedWorktreeInventoryService/,
+    );
+    const services = build.entries.get(subagentsPath!)!;
     expect(services).toContain('wrapServices');
     const main = build.entries.get('/out/main/index.js')!;
     expect(main).toContain('zcode-patches:git-session-scope');

@@ -41,15 +41,15 @@ const HOST_FIXTURE = [
 const RENDERER_FIXTURE = [
   'var Q={useState:()=>[new Set,()=>{}],useMemo:(f)=>f(),useCallback:(f)=>f,useRef:(v)=>({current:v}),useEffect:()=>{}},',
   '  $={jsx:()=>null,jsxs:()=>null},J=()=>({intl:{formatMessage:()=>({})}}),vp=()=>({}),ZL=()=>({}),HL=()=>({}),pp=()=>({}),',
-  '  Nd=()=>({gitService:{}}),Kze="git-pane",G0n=new Set,DR=()=>null,NR=()=>null,iv=1,ov=1,av=1,sv=1,cv=1,X=1,mu=1,ll=1,',
+  '  Nd=()=>({gitService:{}}),sBe="git-pane",G0n=new Set,DR=()=>null,NR=()=>null,iv=1,ov=1,av=1,sv=1,cv=1,X=1,mu=1,ll=1,',
   '  pS=1,OI=1,kI=1,AI=1,jI=1,MI=1,Z=()=>undefined,zc=1,pl=1,el=1,Pl=1,F0n=()=>null,k0n=()=>"x",zc=1,xl=1,uu=1,bl=1,',
-  '  l={openReviewTab:()=>{}},de=!1,Ne=()=>{};',
+  '  l={openReviewTab:()=>{}},de=!1,Ne=()=>{},He=()=>{};',
   'function iDt(e,t={}){let n=t.rowHeight??XEt,r=t.laneGap??ZEt,i=t.lanePadding??QEt,a=t.topPadding??$Et,o=t.bottomPadding??eDt,{vertices:s,vertexByHash:c,branchLines:l}=YEt(e);return{rows:[],paths:[],width:0,height:0,rowHeight:n}}',
-  'function R0n({change:e,contextMenuLabels:t,diffState:n,isDiffLoading:r,isExpanded:i,canRevealInFileManager:a,codePreviewSettings:o,resolvedTheme:s,onCopyAbsolutePath:c,onCopyRelativePath:l,onOpenChange:u,onRevealInFileManager:d,onRevealInFileTree:f}){let{intl:p}=J(),m=(0,Q.useMemo)(()=>F0n(n),[n]),h=(0,Q.useMemo)(()=>null,[e]);',
+  'function J2n({change:e,contextMenuLabels:t,diffState:n,isDiffLoading:r,isExpanded:i,canRevealInFileManager:a,codePreviewSettings:o,resolvedTheme:s,onCopyAbsolutePath:c,onCopyRelativePath:l,onOpenChange:u,onRevealInFileManager:d,onRevealInFileTree:f}){let{intl:p}=J(),m=(0,Q.useMemo)(()=>F0n(n),[n]),h=(0,Q.useMemo)(()=>null,[e]);',
   '  return(0,$.jsxs)(`div`,{className:`w-full min-w-0`,children:[(0,$.jsxs)(OI,{children:[(0,$.jsx)(kI,{asChild:!0,children:(0,$.jsxs)(`button`,{type:`button`,"aria-expanded":i,className:Z(`sticky top-0 z-10 flex h-8 w-full items-center gap-3 bg-background px-3 text-left transition-colors hover:bg-surface-hover supports-[backdrop-filter]:backdrop-blur-sm`,i&&`bg-surface-hover`),onClick:()=>u(e,!i),children:[(0,$.jsx)(`div`,{className:`min-w-0 flex-1 overflow-hidden`,children:(0,$.jsx)(`div`,{className:`flex min-w-0 items-center gap-2 overflow-hidden`,children:(0,$.jsx)(pS,{path:e.workspaceRelativePath,options:{showFilePath:!0,className:`inline-flex min-w-0 max-w-full items-center gap-2`,fileNameClassName:`truncate text-ui-base text-foreground`,filePathClassName:`truncate text-ui-base text-foreground-subtlest`}})})}),(0,$.jsxs)(`div`,{className:`flex shrink-0 items-center justify-end gap-3 pl-3`,children:[(0,$.jsxs)(`div`,{className:`shrink-0 whitespace-nowrap text-ui-base`,children:[(0,$.jsxs)(`span`,{className:`text-diff-added`,children:[`+`,e.added]}),(0,$.jsxs)(`span`,{className:`ml-2 text-diff-removed`,children:[`-`,e.removed]})]}),(0,$.jsx)(zc,{className:Z(`size-4 shrink-0 text-foreground-subtle transition-transform`,i&&`rotate-180`)})]})]})}),(0,$.jsxs)(AI,{className:`w-56`,children:[(0,$.jsxs)(jI,{disabled:!a,onSelect:()=>d(e),children:[(0,$.jsx)(pl,{className:`size-4`}),t.revealInFileManager]}),(0,$.jsxs)(jI,{onSelect:()=>c(e),children:[(0,$.jsx)(el,{className:`size-4`}),t.copyAbsolutePath]}),(0,$.jsxs)(jI,{onSelect:()=>l(e),children:[(0,$.jsx)(el,{className:`size-4`}),t.copyRelativePath]}),(0,$.jsx)(MI,{}),(0,$.jsxs)(jI,{disabled:!f,onSelect:()=>f?.(e),children:[(0,$.jsx)(Pl,{className:`size-4`}),t.revealInFileTree]})]})]}),i?(0,$.jsx)(`div`,{className:`w-full min-w-0 overflow-x-auto overflow-y-hidden bg-background`,children:r?null:n?.availability===`patch`&&m.kind===`patch`&&n.patch?(0,$.jsx)(`div`,{className:`w-full min-w-0`,children:(0,$.jsx)(g5,{patch:n.patch,diffClassName:`block`,fontSizePx:o.fontSizePx,lightTheme:o.lightTheme,darkTheme:o.darkTheme,themeType:s})}):n?.availability===`patch`&&n.afterContent!==null&&h?(0,$.jsx)(`div`,{className:`w-full min-w-0`,children:(0,$.jsx)(g5,{oldFile:h.oldFile,newFile:h.newFile,diffClassName:`block`,fontSizePx:o.fontSizePx,lightTheme:o.lightTheme,darkTheme:o.darkTheme,themeType:s})}):(0,$.jsx)(`div`,{className:`px-4 py-3 text-ui-base text-foreground-subtle`,children:p.formatMessage({id:k0n(n?.availability??`unavailable`)})})}):null]})}',
   'function xDt({workspacePath:e,gitSummary:t,dirtyFileCount:n,controller:r,mode:i,className:a,triggerClassName:o,renderTriggerLabel:s,restoreFocusToTrigger:c=!1,popoverClassName:l,branchListClassName:u,markAsWorkspaceHeaderBranch:d=!1,compactForRemoteControl:f=!1,popoverSide:p=`top`,avoidPopoverCollisions:m=!0,showFooterActions:h=!0}){',
-  '  let{intl:g}=J(),v=(0,Q.useMemo)(()=>1,[]),y=(0,Q.useRef)(null),{gitGraphDialogOpen:b,setGitGraphDialogOpen:x,open:S,setOpen:C}=r;',
-  '  return (0,$.jsx)(`div`,{children:(0,$.jsxs)(X,{type:`button`,variant:`ghost`,size:`lg`,className:`w-full`,onClick:()=>{C(!1),x(!0)},children:[(0,$.jsx)(xl,{className:`size-4 text-foreground-subtle`}),g.formatMessage({id:`gitGraph.menuAction`})]})})',
+  '  let{intl:_}=J(),v=(0,Q.useMemo)(()=>1,[]),y=(0,Q.useRef)(null),{gitGraphDialogOpen:b,setGitGraphDialogOpen:S,open:C,setOpen:w,onAction:g}=r;',
+  '  return (0,$.jsx)(`div`,{children:(0,$.jsxs)(X,{type:`button`,variant:`ghost`,size:`lg`,className:`w-full`,onClick:()=>{w(!1),S(!0),g?.()},children:[(0,$.jsx)(xl,{className:`size-4 text-foreground-subtle`}),_.formatMessage({id:`gitGraph.menuAction`})]})})',
   '}',
   'function K0n({reviewSource:e,workspacePath:t,gitState:n,isDesktop:r,selectedSourceId:i,fileChangeFindActiveIndex:a,fileChangeFindNavigationRequestId:o,fileChangeFindQuery:s,onFileChangeFindMatchCountChange:c,onSelectSource:l,onClose:u,onRefresh:d,onRevealFileInTree:f,workspaceIdentity:p,workspaceRemoteSessionId:m}){',
   '  let{gitService:h}=Nd(),{intl:g}=J(),_=vp(e=>e.theme),v=vp(e=>e.codePreviewSettings),y=ZL({workspacePath:t,workspaceIdentity:p,workspaceRemoteSessionId:m}),b=HL({canOpenLocalFileManager:!!r,isRemoteWorkspace:!!(m||p?.trim())||y.isRemoteWorkspace,remoteTarget:y.remoteTarget,workspaceIdentity:p}),x=pp(_),',
@@ -57,11 +57,11 @@ const RENDERER_FIXTURE = [
   '  k=(0,Q.useMemo)(()=>e?null:null,[e,t]),A=n.sourceOptions[0],j=n.sourceOptions.find(e=>e.id===i)??A,M=(j.id===`last-turn`?k:null)??n.datasets[j.id]??n.datasets.unstaged,N=(0,Q.useMemo)(()=>M.sections.flatMap(e=>e.changes),[M]),P=s.trim(),F=(0,Q.useMemo)(()=>({title:"t",description:"d"}),[g]);',
   '  (0,Q.useEffect)(()=>{E.current+=1},[n.revision,t]);',
   '  let I=(0,Q.useCallback)(()=>{},[w,h,t]);',
-  '  return(0,$.jsxs)(`section`,{"data-testid":Kze,"data-review-source":j.id===`last-turn`?`agent-turn`:`repository`,className:`flex h-full min-h-0 flex-col bg-background`,children:[n.summary.isRepository?(0,$.jsxs)(`div`,{"data-testid":`git-repository-actions`,className:`flex items-center justify-between gap-2 border-b border-border p-2`,children:[(0,$.jsx)(`div`,{"data-testid":`git-current-branch`,className:`min-w-0`,children:(0,$.jsx)(DR,{workspacePath:t,gitSummary:n.summary,onRefreshGit:d})}),(0,$.jsx)(NR,{workspacePath:t,workspaceIdentity:p,gitSummary:n.summary,onRefreshGit:d})]},JSON.stringify([p,m,t])):null,',
+  '  return(0,$.jsxs)(`section`,{"data-testid":sBe,"data-review-source":j.id===`last-turn`?`agent-turn`:`repository`,className:`flex h-full min-h-0 flex-col bg-background`,children:[n.summary.isRepository?(0,$.jsxs)(`div`,{"data-testid":`git-repository-actions`,className:`flex items-center justify-between gap-2 border-b border-border p-2`,children:[(0,$.jsx)(`div`,{"data-testid":`git-current-branch`,className:`min-w-0`,children:(0,$.jsx)(DR,{workspacePath:t,gitSummary:n.summary,onRefreshGit:d})}),(0,$.jsx)(NR,{workspacePath:t,workspaceIdentity:p,gitSummary:n.summary,onRefreshGit:d})]},JSON.stringify([p,m,t])):null,',
   '  (0,$.jsx)(`div`,{className:`flex items-center justify-between gap-3 p-3`,children:(0,$.jsx)(`span`,{children:`toolbar`})}),',
-  '  (0,$.jsx)(`div`,{className:`min-h-0 flex-1`,children:N.length>0?(0,$.jsx)(`div`,{children:N.map(t=>(0,$.jsx)(R0n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:H(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:ne,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0}))}):(0,$.jsxs)(`div`,{className:`flex h-full flex-col items-center justify-center px-6 text-center`,children:[(0,$.jsx)(ll,{className:`size-8 text-foreground-subtlest`}),(0,$.jsxs)(`div`,{className:`mt-3 flex items-center gap-1`,children:[(0,$.jsx)(`p`,{className:`text-ui-base font-medium text-foreground`,children:F.title}),`help`in F?F.help:null]}),(0,$.jsx)(`p`,{className:`mt-1 text-ui-base text-foreground-subtle`,children:F.description})]})})]})}',
+  '  (0,$.jsx)(`div`,{className:`min-h-0 flex-1`,children:N.length>0?(0,$.jsx)(`div`,{children:N.map(t=>(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0}))}):(0,$.jsxs)(`div`,{className:`flex h-full flex-col items-center justify-center px-6 text-center`,children:[(0,$.jsx)(ll,{className:`size-8 text-foreground-subtlest`}),(0,$.jsxs)(`div`,{className:`mt-3 flex items-center gap-1`,children:[(0,$.jsx)(`p`,{className:`text-ui-base font-medium text-foreground`,children:F.title}),`help`in F?F.help:null]}),(0,$.jsx)(`p`,{className:`mt-1 text-ui-base text-foreground-subtle`,children:F.description})]})})]})}',
   'var pick=(l)=>{let u=[{id:`add-review-tab`,sectionId:`panels`,titleId:`quickPick.command.addReviewTab`,icon:`diff`,keywords:[`add`,`review`,`diff`,`changes`,`添加审查`,`审查标签`,`变更`],run:l.openReviewTab},{id:`settings`,sectionId:`configure`}];return u};',
-  'let Bn=(0,Q.useCallback)(()=>{de||Ne()},[Ne,de]),Vn=1;',
+  'let Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),Vn=1;',
 ].join('\n');
 
 const INTL_FIXTURE = [
@@ -82,13 +82,13 @@ function fixtureFiles() {
 }
 
 describe(`${ID} unit build`, () => {
-  it('patches host, renderer, stylesheet and intl label against the 4.2.1 shapes', async () => {
+  it('patches host, renderer, stylesheet and intl label against the 4.2.3 shapes', async () => {
     const files = fixtureFiles();
-    const versioned = withFile(files, '/package.json', '{"name":"client","version":"4.2.1"}');
+    const versioned = withFile(files, '/package.json', '{"name":"client","version":"4.2.3"}');
     const { manifest, files: out } = await buildFixture([runtime, gitWorkbench], { only: [ID] }, versioned);
-    expect(manifest.clientVersion).toBe('4.2.1');
+    expect(manifest.clientVersion).toBe('4.2.3');
     expect(manifest.units.map((unit) => unit.id)).toEqual(['runtime', ID]);
-    expect(CLIENT_VERSION).toBe('4.2.0');
+    expect(CLIENT_VERSION).toBe('4.2.3');
 
     const host = out.get(HOST)!;
     expect(host).toContain('async getGitWorkbenchCapabilities()');
@@ -106,7 +106,7 @@ describe(`${ID} unit build`, () => {
     expect(js).toContain('__zpGW?.renderHistory?.({');
     expect(js).toContain('requestOpenHistory?.(e)');
     expect(js).toContain('zp-open-git-history');
-    expect(js).toContain('registerOpenGit?.(()=>{de||Ne()})');
+    expect(js).toContain('registerOpenGit?.(()=>{de||He()})');
 
     const intl = out.get(INTL_ENTRY)!;
     expect(intl).toContain('"zp.gitWorkbench.history":`打开 Git 历史`');
@@ -122,7 +122,7 @@ describe(`${ID} unit build`, () => {
   it('fails on a duplicate anchor instead of guessing', async () => {
     const files = fixtureFiles();
     const duplicated = withFile(
-      withFile(files, '/package.json', '{"name":"client","version":"4.2.1"}'),
+      withFile(files, '/package.json', '{"name":"client","version":"4.2.3"}'),
       RENDERER_JS,
       `${RENDERER_FIXTURE}\n${RENDERER_FIXTURE}\n`,
     );

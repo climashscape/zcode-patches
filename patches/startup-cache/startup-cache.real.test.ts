@@ -13,7 +13,7 @@ real('startup-cache on the installed client', () => {
     const workspace = /async readWorkspacePresentation\((\w+)\)\{/.exec(text)?.[1];
     expect(workspace).toBeTruthy();
     expect(text).toContain(
-      `async readWorkspacePresentation(${workspace}){try{const __zpCached=await ${guard}?.presentation?.(${workspace});if(__zpCached)return __zpCached}catch(error){};/*zcode-patches:startup-cache*/let F=Date.now();`,
+      `async readWorkspacePresentation(${workspace}){try{const __zpCached=await ${guard}?.presentation?.(${workspace});if(__zpCached)return __zpCached}catch(error){};/*zcode-patches:startup-cache*/let L=Date.now();`,
     );
     const put = text.indexOf(`try{await ${guard}?.putPresentation?.(${workspace},`);
     expect(put).toBeGreaterThanOrEqual(0);

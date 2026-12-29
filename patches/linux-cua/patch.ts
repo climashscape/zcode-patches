@@ -44,7 +44,7 @@ const RENDERER_SETTINGS_SIGNATURE =
  * notice. Local Linux never satisfies `m` or `n`.
  */
 const RENDERER_SETTINGS_GUARD =
-  /,m=!(?<win>[\w$]+)&&\((?<mac>[\w$]+)\?\?zQ\((?<plat>[\w$]+)\)\)&&(?<p>[\w$]+),h=m\|\|\k<win>&&\k<p>,g=EGn\(/;
+  /,m=!(?<win>[\w$]+)&&\((?<mac>[\w$]+)\?\?(?<helper>[\w$]+)\((?<plat>[\w$]+)\)\)&&(?<p>[\w$]+),h=m\|\|\k<win>&&\k<p>,g=(?<gfn>[\w$]+)\(/;
 
 /** Renderer composer helper that decides whether the platform has desktop control. */
 const RENDERER_COMPOSER_HELPER =
@@ -99,7 +99,7 @@ export const linuxCua: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const main = targets[MAIN];
@@ -163,7 +163,7 @@ export const linuxCua: PatchUnit = {
     ctx.replace(
       renderer,
       settingsGuard,
-      `,m=!${winVar}&&(${macVar}??zQ(${platVar}))&&${pVar},h=m||${winVar}&&${pVar}||(${desktopVar}&&!${macVar}&&!${winVar}&&${pVar}&&${FLAG}),g=EGn(`,
+      `,m=!${winVar}&&(${macVar}??${settingsGuard.groups.helper}(${platVar}))&&${pVar},h=m||${winVar}&&${pVar}||(${desktopVar}&&!${macVar}&&!${winVar}&&${pVar}&&${FLAG}),g=${settingsGuard.groups.gfn}(`,
       'Linux CUA settings guard',
     );
 

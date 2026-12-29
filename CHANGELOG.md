@@ -11,9 +11,12 @@
 - New experimental `event-tasks` unit: adds an Event tasks tab beside Scheduled tasks in the Automations page. Event sources are not preset: each task carries its own source module (inline ESM script or local module path) that decides what counts as an event; each fired event opens a new conversation with the configured prompt, workspace, model and permission mode, remembers seen events, supports debounce, busy merge/queue/drop and an hourly cap, records run history and counts, and exposes `event_tasks` MCP tools plus a source-module guide so tasks can be created or edited from chat.
 - `env-browser` adds account profiles with isolated login state: the default profile keeps sharing login with ZCode's built-in browser while other profiles live only in the standalone browser; profiles can be created, renamed, recolored and deleted (deleting clears that profile's cookies, storage and backups); a centered profile picker opens from new-tab navigation when a site has multiple saved accounts, from the page-link and bookmark context menus, and from the address-bar profile chip, which shows the active profile.
 - `env-browser` moves the login-state card out of Settings into a dedicated per-profile Cookie manager: single-cookie view/add/edit/delete, cookie file import and export (Netscape or JSON), automatic backup before every change with rollback, plus the existing per-site logout, clear-all, backup restore/delete, Firefox import and Netscape export.
+- New experimental `ui-polish` unit for ZCode `4.2.3`: raises the composer status capsule's todo list preview from the 9rem default (about four rows) to at most `min(60dvh, 32rem)`, and falls back to the user scope for plugin hooks without a recorded scope instead of showing the “Scope unknown” badge.
 
 ### Changed
 
+- Support ZCode `4.2.3`: compatibility declarations, anchors and tests updated for the new client; older clients are no longer targeted.
+- Removed the `diff-wrap` unit: ZCode `4.2.3` makes the full diff viewer follow the code preview "wrap long lines" setting natively.
 - `session-curator` now uses only the provider, model and optional reasoning level explicitly selected in the patch settings; the task-metadata and thought-level fallbacks were removed, and the settings page fills those three fields as dependent dropdowns from the configured model catalog (only enabled providers and enabled models appear; changing a provider or model clears the dependent choices). An unset model skips the batch without calling any model.
 
 ### Fixed

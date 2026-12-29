@@ -78,12 +78,12 @@ function writePlugin(root: string, version: string): string {
 }
 
 describe('linux-cua unit metadata', () => {
-  it('is an opt-in experimental unit that requires runtime and supports 4.2.1', () => {
+  it('is an opt-in experimental unit that requires runtime and supports 4.2.3', () => {
     expect(linuxCua.id).toBe('linux-cua');
     expect(linuxCua.defaultEnabled).toBe(false);
     expect(linuxCua.experimental).toBe(true);
     expect(linuxCua.requires).toEqual(['runtime']);
-    expect(linuxCua.compat).toEqual(['4.2.1']);
+    expect(linuxCua.compat).toEqual(['4.2.3']);
     expect(linuxCua.targets).toEqual(expect.arrayContaining(['cli', 'main', 'host', 'rendererJs']));
   });
 });

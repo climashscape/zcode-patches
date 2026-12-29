@@ -15,7 +15,7 @@ export const HOST = '/out/host/index.js';
 export const PRELOAD = '/out/preload/index.cjs';
 export const RENDERER_JS = '/out/renderer/assets/styles-abc123.js';
 export const RENDERER_CSS = '/out/renderer/assets/styles-abc123.css';
-export const CLIENT_VERSION = '4.2.0';
+export const CLIENT_VERSION = '4.2.3';
 
 /** The smallest client that has every injection point a unit can declare. */
 export function clientFixture(): FixtureFile[] {

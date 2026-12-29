@@ -61,7 +61,7 @@ function fixture(host = HOST_FIXTURE, renderer = RENDERER_FIXTURE) {
       `${renderer}\nconst a=1;\nexport{a};\n`,
     ),
     '/package.json',
-    '{"name":"client","version":"4.2.1"}',
+    '{"name":"client","version":"4.2.3"}',
   );
 }
 

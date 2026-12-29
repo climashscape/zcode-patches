@@ -55,7 +55,7 @@ function cliFixture(edits: readonly CliPromptEdit[] = CLI_PROMPT_EDITS, suffix =
 
 async function buildFixtureCli(dir: string, sourceText: string) {
   const registry = await loadPayloads();
-  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.1"}');
+  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.3"}');
   const sourcePath = join(dir, 'official.asar');
   writeFileSync(sourcePath, buildFixtureArchive(files));
   const outputPath = join(dir, 'patched.asar');

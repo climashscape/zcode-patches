@@ -29,7 +29,7 @@ export const worktreeContext: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     replaceOnce(
       ctx,
@@ -39,20 +39,20 @@ export const worktreeContext: PatchUnit = {
     );
     replaceOnce(
       ctx,
-      'function l3o(e,t=[]){let n=u3o(o$e(e,t));return{',
-      'function l3o(e,t=[]){let n=u3o(o$e(e,t));{let __zp=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,t);if(__zp)n+="\\n"+__zp}return{',
+      'function r8o(e,t=[]){let n=o8o(l$e(e,t));return{',
+      'function r8o(e,t=[]){let n=o8o(l$e(e,t));{let __zp=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,t);if(__zp)n+="\\n"+__zp}return{',
       'CLI environment reminder for worktree sessions',
     );
     replaceOnce(
       ctx,
-      'if(o){let b=t?.shell===MU&&e.shell!==MU;return{content:u3o(e,b?t.shell:void 0),environment:{full:o,snapshot:e}}}',
-      'if(o){let b=t?.shell===MU&&e.shell!==MU,__zpc=u3o(e,b?t.shell:void 0),__zpr=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,e.additionalWorkingDirectories);if(__zpr)__zpc+="\\n"+__zpr;return{content:__zpc,environment:{full:o,snapshot:e}}}',
+      'if(o){let b=t?.shell===FU&&e.shell!==FU;return{content:o8o(e,b?t.shell:void 0),environment:{full:o,snapshot:e}}}',
+      'if(o){let b=t?.shell===FU&&e.shell!==FU,__zpc=o8o(e,b?t.shell:void 0),__zpr=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,e.additionalWorkingDirectories);if(__zpr)__zpc+="\\n"+__zpr;return{content:__zpc,environment:{full:o,snapshot:e}}}',
       'CLI environment announcement reminder for worktree sessions',
     );
     replaceOnce(
       ctx,
-      'let c=await Dwt({workspacePath:t,dataBaseDir:a},UPo);return c===t?"other":await YUe(c)===i?"worktree":"other"}',
-      'let c=await Dwt({workspacePath:t,dataBaseDir:a},UPo);if(c===t)return"other";let __c=await YUe(c),__w=__c?(0,XUe.relative)(i,__c):"";return __c===i||__w&&!__w.startsWith("..")&&!(0,XUe.isAbsolute)(__w)?"worktree":"other"}',
+      'let c=await Wwt({workspacePath:t,dataBaseDir:a},MOo);return c===t?"other":await nze(c)===i?"worktree":"other"}',
+      'let c=await Wwt({workspacePath:t,dataBaseDir:a},MOo);if(c===t)return"other";let __c=await nze(c),__w=__c?(0,rze.relative)(i,__c):"";return __c===i||__w&&!__w.startsWith("..")&&!(0,rze.isAbsolute)(__w)?"worktree":"other"}',
       'CLI lineage recognizes nested-repo worktrees in the home workspace',
     );
     // The CLI bootstraps its runtime synchronously, so the payload must be in place before main runs.

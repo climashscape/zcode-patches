@@ -35,7 +35,7 @@ let he=new Jy({currentModelProvider:{async readCurrentModel(){return(await Ve.mo
 
 function fixture(host = HOST_FIXTURE) {
   return withFile(
-    withFile(withFile(clientFixture(), HOST, host), '/package.json', '{"name":"client","version":"4.2.1"}'),
+    withFile(withFile(clientFixture(), HOST, host), '/package.json', '{"name":"client","version":"4.2.3"}'),
     '/out/main/index.js',
     'import{createRequire as gB}from"node:module";const keep=1;\n',
   );

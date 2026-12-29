@@ -632,7 +632,9 @@ async function boot(): Promise<SessionCuratorApi> {
         summary.skipped = 'model not bound';
         if (!unboundLogged) {
           unboundLogged = true;
-          log('model not bound: set session-curator.providerId and session-curator.modelId in the patch settings');
+          log(
+            'model not bound: set session-curator.providerId and session-curator.modelId in the patch settings',
+          );
         }
         return summary;
       }

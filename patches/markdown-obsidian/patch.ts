@@ -120,7 +120,7 @@ export const markdownObsidian: PatchUnit = {
   targets: [RENDERER_JS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.0', '4.2.1'],
+  compat: ['4.2.3'],
   settings: SETTINGS,
   apply(ctx: PatchContext): void {
     const entry = resolveTargets(ctx.archive)[RENDERER_JS];

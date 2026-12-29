@@ -500,7 +500,7 @@ export const cliPrompt: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.1'],
+  compat: ['4.2.3'],
   apply(ctx: PatchContext): void {
     for (const edit of CLI_PROMPT_EDITS) rewrite(ctx, edit);
     const envelope = locate(
