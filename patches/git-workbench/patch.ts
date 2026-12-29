@@ -241,11 +241,23 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
     '...((globalThis.__zcodePatches?.flags?.["git-workbench"]===true)?[{id:`zp-open-git-history`,sectionId:`panels`,titleId:`zp.gitWorkbench.history`,icon:`diff`,keywords:[`git`,`history`,`graph`,`commit`,`commits`,`Git 历史`,`历史`,`图谱`,`提交`],run:()=>{globalThis.__zcodePatchesGitWorkbench?.openHistoryRequested?.();l.openReviewTab()}}]:[]),';
   replaceLiteral(ctx, renderer, quickPickOld, quickPickNew, `${ID} quick pick command`);
 
-  replaceLiteral(
-    ctx,
+  const openReview = locateOne(
+    text,
+    /openReviewTab:\(\)=>[\w$]+\((?<openReview>[\w$]+)\)/,
+    `${ID} open review tab command`,
+  );
+  const openReviewFn = openReview.groups.openReview!;
+  const reviewCallback = locateOne(
+    text,
+    new RegExp(
+      String.raw`${escapeRegExp(openReviewFn)}=\(0,[\w$]+\.useCallback\)\(\(\)=>\{de\|\|[\w$]+\(\)\},\[[\w$]+,de\]\),`,
+    ),
+    `${ID} open review tab callback`,
+  );
+  ctx.replace(
     renderer,
-    'Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),',
-    'Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),__zpGWReg=globalThis.__zcodePatchesGitWorkbench?.registerOpenGit?.(()=>{de||He()}),',
+    reviewCallback,
+    `${reviewCallback.text}__zpGWReg=globalThis.__zcodePatchesGitWorkbench?.registerOpenGit?.(()=>{${openReviewFn}()}),`,
     `${ID} register open Git handler`,
   );
 

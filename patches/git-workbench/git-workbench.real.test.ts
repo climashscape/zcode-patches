@@ -27,7 +27,9 @@ real(`${ID} unit on the installed client`, () => {
     expect(renderer).toContain('__zpGW?.renderHistory?.({gitService:h,gitState:n,workspacePath:t');
     expect(renderer).toContain('requestOpenHistory?.(e)');
     expect(renderer).toContain('zp-open-git-history');
-    expect(renderer).toContain('registerOpenGit?.(()=>{de||He()})');
+    const openReview = /openReviewTab:\(\)=>[\w$]+\(([\w$]+)\)/.exec(renderer);
+    expect(openReview).not.toBeNull();
+    expect(renderer).toContain(`registerOpenGit?.(()=>{${openReview![1]}()})`);
     const intlPath = build.manifest.entries.find((entry) =>
       /^\/out\/renderer\/assets\/IntlProvider-[\w-]+\.js$/.test(entry.path),
     )?.path;
