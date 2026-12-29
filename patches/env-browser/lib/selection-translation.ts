@@ -20,8 +20,8 @@ export interface SelectionTranslationController {
 interface Particle {
   sx: number;
   sy: number;
-  ex: number;
-  ey: number;
+  vx: number;
+  vy: number;
   size: number;
   alpha: number;
   delay: number;
@@ -58,9 +58,17 @@ interface RunAnimationOptions {
   onDone?: () => void;
 }
 
-const MORPH_DURATION = 680;
+const MORPH_DURATION = 900;
+const SCATTER_DRAG = 3.6;
+const SCATTER_GRAVITY = 95;
 const MORPH_CANVAS_CSS =
   ':host{all:initial}.zt-canvas{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none}';
+const SELECTION_STATUS_CSS =
+  ':host{all:initial}' +
+  '.pill{display:inline-block;box-sizing:border-box;padding:4px 9px;border-radius:7px;' +
+  'background:rgba(28,28,30,.92);color:#fff;font:500 12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC",sans-serif;' +
+  'box-shadow:0 2px 10px rgba(0,0,0,.28);white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}' +
+  '.pill[data-kind="error"]{background:rgba(127,29,29,.94)}';
 
 function getDocument(): Document | null {
   try {
@@ -161,6 +169,19 @@ function rectsFromElement(element: Element, fallback: DOMRect[] = []): DOMRect[]
 function buildParticles(rects: DOMRect[], seed: number): Particle[] {
   const random = seededRandom(seed);
   const particles: Particle[] = [];
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const rect of rects) {
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    minX = Math.min(minX, rect.left);
+    minY = Math.min(minY, rect.top);
+    maxX = Math.max(maxX, rect.right);
+    maxY = Math.max(maxY, rect.bottom);
+  }
+  const centerX = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) / 2 : 0;
+  const centerY = Number.isFinite(minY) && Number.isFinite(maxY) ? (minY + maxY) / 2 : 0;
   let remaining = 900;
   for (const rect of rects) {
     const width = Math.max(0, rect.width);
@@ -171,16 +192,22 @@ function buildParticles(rects: DOMRect[], seed: number): Particle[] {
     for (let index = 0; index < count; index += 1) {
       const sx = rect.left + random() * width;
       const sy = rect.top + random() * height;
-      const angle = -0.42 + (random() - 0.5) * 0.95;
-      const distance = 66 + random() * 232;
+      // Burst radially away from the selection center with jitter instead of
+      // one shared bias direction; drag slows the burst and gravity bends it.
+      const dx = sx - centerX;
+      const dy = sy - centerY;
+      const distance = Math.hypot(dx, dy);
+      const angle =
+        distance > 6 ? Math.atan2(dy, dx) + (random() - 0.5) * Math.PI * 1.05 : random() * Math.PI * 2;
+      const speed = 190 + random() * 430;
       particles.push({
         sx,
         sy,
-        ex: sx + Math.cos(angle) * distance + 22,
-        ey: sy + Math.sin(angle) * distance - 16,
-        size: 0.7 + random() * 1.85,
-        alpha: 0.26 + random() * 0.64,
-        delay: random() * 0.2,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: 0.65 + random() * 1.65,
+        alpha: 0.22 + random() * 0.56,
+        delay: random() * 0.12,
         phase: random() * Math.PI * 2,
       });
     }
@@ -199,20 +226,22 @@ function drawScatter(
   ctx.clearRect(0, 0, width, height);
   for (const particle of particles) {
     const local = clamp01((progress - particle.delay) / (1 - particle.delay || 1));
-    const eased = easeOutCubic(local);
+    const seconds = local * (MORPH_DURATION / 1000);
+    const dragDistance = (1 - Math.exp(-SCATTER_DRAG * seconds)) / SCATTER_DRAG;
     const x =
       particle.sx +
-      (particle.ex - particle.sx) * eased +
-      Math.sin(local * Math.PI * 1.6 + particle.phase) * 7;
+      particle.vx * dragDistance +
+      Math.sin(local * Math.PI * 1.4 + particle.phase) * 2.4 * local;
     const y =
       particle.sy +
-      (particle.ey - particle.sy) * eased +
-      Math.cos(local * Math.PI * 1.3 + particle.phase) * 5;
-    const alpha = particle.alpha * Math.pow(1 - local, 1.35);
+      particle.vy * dragDistance +
+      0.5 * SCATTER_GRAVITY * seconds * seconds +
+      Math.cos(local * Math.PI * 1.3 + particle.phase) * 1.6 * local;
+    const alpha = particle.alpha * Math.pow(1 - local, 1.5);
     if (alpha <= 0.01) continue;
     ctx.globalAlpha = alpha;
     ctx.fillStyle = 'rgb(' + color.r + ',' + color.g + ',' + color.b + ')';
-    const size = particle.size * (1 - local * 0.3);
+    const size = particle.size * (1 - local * 0.45);
     ctx.fillRect(x - size / 2, y - size / 2, size, size);
   }
   ctx.globalAlpha = 1;
@@ -380,6 +409,73 @@ export function installSelectionTranslation(
 
   let active: ActiveInlineTranslation | null = null;
   let tokenSeed = 0;
+  let statusHost: HTMLDivElement | null = null;
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearStatus = (): void => {
+    if (statusTimer !== null) {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+    if (statusHost) {
+      try {
+        statusHost.remove();
+      } catch {
+        // The overlay may already be detached.
+      }
+      statusHost = null;
+    }
+  };
+
+  const showStatus = (text: string, kind: 'pending' | 'error', rects: DOMRect[], timeoutMs = 0): void => {
+    try {
+      if (statusHost) {
+        statusHost.remove();
+        statusHost = null;
+      }
+      if (statusTimer !== null) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      const host = doc.createElement('div');
+      host.setAttribute('data-zcode-translate', 'selection-status');
+      host.style.position = 'fixed';
+      host.style.zIndex = '2147483647';
+      host.style.pointerEvents = 'none';
+      const shadow = host.attachShadow({ mode: 'open' });
+      const style = doc.createElement('style');
+      style.textContent = SELECTION_STATUS_CSS;
+      const pill = doc.createElement('span');
+      pill.className = 'pill';
+      pill.dataset.kind = kind;
+      pill.textContent = text;
+      shadow.append(style, pill);
+      (doc.documentElement || doc.body)?.appendChild(host);
+      const rect = rects[rects.length - 1] ?? rects[0];
+      const width = win.innerWidth || 1024;
+      const height = win.innerHeight || 768;
+      const left = rect ? Math.min(Math.max(8, rect.right), Math.max(8, width - 220)) : width / 2;
+      const top = rect ? Math.min(rect.bottom + 8, Math.max(8, height - 40)) : height - 48;
+      host.style.left = Math.round(left) + 'px';
+      host.style.top = Math.round(top) + 'px';
+      statusHost = host;
+      if (timeoutMs > 0) {
+        statusTimer = setTimeout(() => {
+          statusTimer = null;
+          if (statusHost === host) {
+            try {
+              host.remove();
+            } catch {
+              // ignore
+            }
+            statusHost = null;
+          }
+        }, timeoutMs);
+      }
+    } catch {
+      // The status pill is cosmetic and must never block translation.
+    }
+  };
 
   const selectionFromWindow = (): { text: string; range: Range | null } | null => {
     try {
@@ -402,7 +498,11 @@ export function installSelectionTranslation(
   const selectionInside = (range: Range | null, element: Element): boolean => {
     if (!range) return false;
     try {
-      return element.contains(range.commonAncestorContainer);
+      if (element.contains(range.commonAncestorContainer)) return true;
+      if (typeof range.intersectsNode === 'function' && range.intersectsNode(element)) {
+        return true;
+      }
+      return element.contains(range.startContainer) || element.contains(range.endContainer);
     } catch {
       return false;
     }
@@ -528,6 +628,7 @@ export function installSelectionTranslation(
 
   const restoreImmediately = (session: ActiveInlineTranslation | null): void => {
     if (!session) return;
+    clearStatus();
     if (session.animation) {
       session.animation.cancel();
       session.animation = null;
@@ -547,6 +648,7 @@ export function installSelectionTranslation(
   };
 
   const restoreAnimated = (session: ActiveInlineTranslation): void => {
+    clearStatus();
     if (session.phase === 'loading') {
       if (active === session) active = null;
       return;
@@ -598,6 +700,7 @@ export function installSelectionTranslation(
   const beginTranslation = (text: string, range: Range | null): void => {
     if (active) restoreImmediately(active);
     const token = ++tokenSeed;
+    const initialRects = range ? rectsFromRange(range) : [];
     const session: ActiveInlineTranslation = {
       token,
       sourceText: text,
@@ -611,18 +714,38 @@ export function installSelectionTranslation(
       layout: null,
     };
     active = session;
+    showStatus('翻译中…', 'pending', initialRects);
+    const fail = (message: string): void => {
+      if (active !== session || session.token !== token) return;
+      active = null;
+      clearStatus();
+      showStatus(message || '翻译失败', 'error', initialRects, 3200);
+    };
     void Promise.resolve()
       .then(() => ipc.invoke(options.requestChannel, { kind: 'selection', text }))
       .then((rawResponse) => {
         if (active !== session || session.token !== token || session.phase !== 'loading') return;
         const response =
           rawResponse && typeof rawResponse === 'object'
-            ? (rawResponse as { ok?: unknown; text?: unknown })
+            ? (rawResponse as { ok?: unknown; text?: unknown; error?: unknown })
             : null;
         if (!response || response.ok !== true || typeof response.text !== 'string' || !response.text.trim()) {
-          throw new Error('translation failed');
+          const errorRecord =
+            response && typeof response.error === 'object' && response.error !== null
+              ? (response.error as { message?: unknown })
+              : null;
+          fail(
+            errorRecord && typeof errorRecord.message === 'string' && errorRecord.message
+              ? errorRecord.message
+              : '翻译失败',
+          );
+          return;
         }
-        if (!range) throw new Error('selection lost');
+        if (!range) {
+          fail('选区已失效');
+          return;
+        }
+        clearStatus();
         const color = colorOf(range);
         const rangeBlock = blockOf(range.startContainer);
         const fromHeight = rangeBlock ? rangeBlock.getBoundingClientRect().height : 0;
@@ -636,7 +759,7 @@ export function installSelectionTranslation(
           wrapper.appendChild(fragment);
           range.insertNode(wrapper);
         } catch {
-          active = null;
+          fail('无法替换选区内容');
           return;
         }
         const measured = rectsFromElement(wrapper, rects);
@@ -676,15 +799,20 @@ export function installSelectionTranslation(
           },
         });
       })
-      .catch(() => {
-        if (active === session) active = null;
+      .catch((error: unknown) => {
+        fail(error instanceof Error && error.message ? error.message : '翻译失败');
       });
   };
 
   const requestSelectionTranslation = (): void => {
     const selected = selectionFromWindow();
     if (active) {
-      if (active.wrapper && selected && selectionInside(selected.range, active.wrapper)) {
+      if (
+        active.wrapper &&
+        selected &&
+        (selectionInside(selected.range, active.wrapper) ||
+          (active.translatedText.trim() !== '' && selected.text.trim() === active.translatedText.trim()))
+      ) {
         if (active.phase === 'restoring') return;
         restoreAnimated(active);
         return;
@@ -692,6 +820,7 @@ export function installSelectionTranslation(
       if (active.phase === 'loading') {
         if (!selected || selected.text.trim() === active.sourceText.trim()) {
           active = null;
+          clearStatus();
           return;
         }
         const previous = active;
@@ -739,6 +868,7 @@ export function installSelectionTranslation(
   return {
     requestSelectionTranslation,
     dispose(): void {
+      clearStatus();
       try {
         win.removeEventListener('keydown', onKeyDown, true);
       } catch {

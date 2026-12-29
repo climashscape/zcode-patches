@@ -6465,7 +6465,7 @@ describe('env-browser Firefox local import', () => {
     });
     expect(
       guest.sent.filter((item) => item.channel === ENV_BROWSER_IPC.pageTranslate).at(-1)?.payload,
-    ).toEqual({ enabled: true });
+    ).toEqual({ enabled: true, targetLanguage: 'zh-CN' });
     const pageStateMessage = harness.windows[0]!.webContents.sent.filter(
       (item) => item.channel === ENV_BROWSER_IPC.translateState,
     ).at(-1);
@@ -6481,6 +6481,218 @@ describe('env-browser Firefox local import', () => {
     expect(missing).toMatchObject({ ok: false, error: { code: 'not-configured' } });
     const untrusted = await translate!({ sender: { id: 9999 } }, { kind: 'selection', text: 'x' });
     expect(untrusted).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+  });
+
+  it('turns reasoning off for translation and retries without it when rejected', async () => {
+    const aiDir = tempDir();
+    const builtinPath = join(tempDir(), 'builtin.json');
+    writeFileSync(builtinPath, JSON.stringify({}));
+    const apiKey = `probe-reasoning-${globalThis.crypto.randomUUID()}`;
+    writeFileSync(
+      join(aiDir, 'provider_config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'opencode-go-chat',
+                providerName: 'OpenCode Go',
+                enabled: true,
+                config: {
+                  api: {
+                    type: 'openai-chat-completions',
+                    baseUrl: 'https://opencode.ai/zen/go/v1',
+                  },
+                  access: { apiKey },
+                },
+              },
+            ],
+          },
+          modelConfigRules: {
+            providerModelRules: [],
+            manualProviderModelRules: [
+              {
+                providerId: 'opencode-go-chat',
+                modelId: 'deepseek-v4.1-flash',
+                config: {
+                  enabled: true,
+                  optionSpecs: {
+                    reasoningLevel: {
+                      values: ['low', 'high', 'max'],
+                      map: '{"reasoning_effort": reasoningLevel}',
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const { harness, dataDir, controller } = setup({
+      enabled: true,
+      aiConfigDir: aiDir,
+      builtinProviderConfig: builtinPath,
+    });
+    await controller.ready;
+    mkdirSync(join(dataDir, 'zcode-patches'), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(dataDir, 'zcode-patches', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        units: { 'env-browser': true },
+        values: {
+          'env-browser.translateProviderId': 'opencode-go-chat',
+          'env-browser.translateModelId': 'deepseek-v4.1-flash',
+          'env-browser.translateTargetLanguage': 'zh-CN',
+        },
+      }),
+    );
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(733);
+    guest.url = 'https://example.com/article';
+    harness.webContentsById.set(733, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    await harness.call('tabs', 'attachGuest', [tab.id, 733]);
+    const bodies: Array<Record<string, unknown>> = [];
+    let rejectFirst = true;
+    harness.sessionFetch.handler = (_url, init) => {
+      const initRecord = init as { body?: unknown } | undefined;
+      const rawBody = typeof initRecord?.body === 'string' ? initRecord.body : '{}';
+      const body = JSON.parse(rawBody) as Record<string, unknown>;
+      bodies.push(body);
+      if (rejectFirst) {
+        rejectFirst = false;
+        return new Response(JSON.stringify({ error: { message: 'unknown reasoning_effort' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '你好，世界' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+    const translate = harness.handlers.get(ENV_BROWSER_IPC.guestTranslate)!;
+    const first = await translate({ sender: guest }, { kind: 'selection', text: 'Hello world' });
+    expect(first).toMatchObject({ ok: true, text: '你好，世界' });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.reasoning_effort).toBe('off');
+    expect(Object.prototype.hasOwnProperty.call(bodies[1] ?? {}, 'reasoning_effort')).toBe(false);
+    const second = await translate({ sender: guest }, { kind: 'selection', text: 'Another' });
+    expect(second).toMatchObject({ ok: true });
+    expect(Object.prototype.hasOwnProperty.call(bodies[2] ?? {}, 'reasoning_effort')).toBe(false);
+  });
+
+  it('splits a page batch and retries when the model returns invalid JSON', async () => {
+    const aiDir = tempDir();
+    const builtinPath = join(tempDir(), 'builtin.json');
+    writeFileSync(builtinPath, JSON.stringify({}));
+    const apiKey = `probe-split-${globalThis.crypto.randomUUID()}`;
+    writeFileSync(
+      join(aiDir, 'provider_config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'plain',
+                providerName: 'Plain',
+                enabled: true,
+                config: {
+                  api: { type: 'openai-chat-completions', baseUrl: 'https://plain.example/v1' },
+                  access: { apiKey },
+                },
+              },
+            ],
+          },
+          modelConfigRules: {
+            providerModelRules: [],
+            manualProviderModelRules: [
+              { providerId: 'plain', modelId: 'plain-model', config: { enabled: true } },
+            ],
+          },
+        },
+      }),
+    );
+    const { harness, dataDir, controller } = setup({
+      enabled: true,
+      aiConfigDir: aiDir,
+      builtinProviderConfig: builtinPath,
+    });
+    await controller.ready;
+    mkdirSync(join(dataDir, 'zcode-patches'), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(dataDir, 'zcode-patches', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        units: { 'env-browser': true },
+        values: {
+          'env-browser.translateProviderId': 'plain',
+          'env-browser.translateModelId': 'plain-model',
+          'env-browser.translateTargetLanguage': 'zh-CN',
+        },
+      }),
+    );
+    const tab = (await harness.call('tabs', 'create', [
+      { url: 'https://example.com/article', activate: true },
+    ])) as { id: string };
+    const guest = createFakeWebContents(734);
+    guest.url = 'https://example.com/article';
+    harness.webContentsById.set(734, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    await harness.call('tabs', 'attachGuest', [tab.id, 734]);
+    const requestCount = { value: 0 };
+    harness.sessionFetch.handler = (_url, init) => {
+      requestCount.value += 1;
+      const initRecord = init as { body?: unknown } | undefined;
+      const rawBody = typeof initRecord?.body === 'string' ? initRecord.body : '{}';
+      const body = JSON.parse(rawBody) as { messages?: Array<{ content?: string }> };
+      const user = body.messages?.[body.messages.length - 1]?.content ?? '';
+      const match = user.match(/<segments>\n([\s\S]*?)\n<\/segments>/);
+      const segments = match ? (JSON.parse(match[1]!) as Array<{ id: string; text: string }>) : [];
+      const content =
+        segments.length > 1
+          ? 'not-json'
+          : JSON.stringify({
+              translations: segments.map((segment) => ({
+                id: segment.id,
+                text: `译:${segment.text}`,
+              })),
+            });
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+    const translate = harness.handlers.get(ENV_BROWSER_IPC.guestTranslate)!;
+    const result = await translate(
+      { sender: guest },
+      {
+        kind: 'page',
+        pageUrl: 'https://example.com/article',
+        segments: [
+          { id: 's1', text: 'First' },
+          { id: 's2', text: 'Second' },
+        ],
+      },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      translations: [
+        { id: 's1', text: '译:First' },
+        { id: 's2', text: '译:Second' },
+      ],
+    });
+    expect(requestCount.value).toBe(3);
   });
 
   it('deduplicates repeated guest console warnings before writing browser.log', async () => {

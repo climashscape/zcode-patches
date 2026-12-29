@@ -1,5 +1,5 @@
 import { installSelectionTranslation } from './selection-translation.js';
-import { hasTranslatableLetter, preserveEdgeWhitespace } from './translation.js';
+import { hasTranslatableLetter, preserveEdgeWhitespace, shouldSkipPageTranslation } from './translation.js';
 
 export interface TranslationIpcLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
@@ -186,11 +186,13 @@ export function installTranslation(
   const selection = installSelectionTranslation(ipc, { requestChannel: options.channels.request });
 
   // ---- full-page translation ------------------------------------------------
+  const MAX_BATCHES_IN_FLIGHT = 2;
   const pageState = {
     active: false,
     paused: false,
     epoch: 0,
     processing: false,
+    targetLanguage: '',
     observer: null as MutationObserver | null,
     drainTimer: null as ReturnType<typeof setTimeout> | null,
     queue: [] as PageRecord[],
@@ -240,11 +242,19 @@ export function installTranslation(
       existing.original = value;
       existing.applied = null;
       existing.appliedValue = null;
+      if (shouldSkipPageTranslation(value, pageState.targetLanguage)) return;
       pageState.queue.push(existing);
       pageState.queued.add(node);
       return;
     }
-    if (!value.trim() || !hasTranslatableLetter(value) || value.length > 20000) return;
+    if (
+      !value.trim() ||
+      !hasTranslatableLetter(value) ||
+      value.length > 20000 ||
+      shouldSkipPageTranslation(value, pageState.targetLanguage)
+    ) {
+      return;
+    }
     const record: PageRecord = { node, original: value, applied: null, appliedValue: null };
     pageState.byNode.set(node, record);
     pageState.records.push(record);
@@ -283,6 +293,116 @@ export function installTranslation(
     }, delay);
   };
 
+  const takePageBatch = (): Array<{ id: string; record: PageRecord; text: string }> => {
+    const batch: Array<{ id: string; record: PageRecord; text: string }> = [];
+    let chars = 0;
+    while (pageState.queue.length > 0 && batch.length < 40) {
+      const record = pageState.queue.shift()!;
+      pageState.queued.delete(record.node);
+      let node: Text;
+      try {
+        node = record.node;
+        if (!node.isConnected) continue;
+      } catch {
+        continue;
+      }
+      const current = node.nodeValue ?? '';
+      if (record.appliedValue !== null && current === record.appliedValue) continue;
+      if (current !== record.original) {
+        record.original = current;
+        record.applied = null;
+        record.appliedValue = null;
+      }
+      if (!current.trim() || !hasTranslatableLetter(current)) continue;
+      if (shouldSkipPageTranslation(current, pageState.targetLanguage)) continue;
+      if (batch.length > 0 && chars + current.length > 6000) {
+        pageState.queue.unshift(record);
+        pageState.queued.add(record.node);
+        break;
+      }
+      batch.push({ id: 's' + (pageState.seq += 1), record, text: current });
+      chars += current.length;
+    }
+    return batch;
+  };
+
+  const requeueBatch = (batch: Array<{ record: PageRecord }>): void => {
+    for (const item of batch) {
+      if (!pageState.queued.has(item.record.node)) {
+        pageState.queue.push(item.record);
+        pageState.queued.add(item.record.node);
+      }
+    }
+  };
+
+  const processPageBatch = async (
+    batch: Array<{ id: string; record: PageRecord; text: string }>,
+    epoch: number,
+  ): Promise<void> => {
+    let response: unknown;
+    try {
+      response = await ipc.invoke(options.channels.request, {
+        kind: 'page',
+        pageUrl: (() => {
+          try {
+            return win.location?.href || '';
+          } catch {
+            return '';
+          }
+        })(),
+        segments: batch.map((item) => ({ id: item.id, text: item.text })),
+      });
+    } catch (error) {
+      if (pageState.active && pageState.epoch === epoch) requeueBatch(batch);
+      throw error;
+    }
+    if (!pageState.active || pageState.epoch !== epoch || pageState.paused) return;
+    const record = response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
+    if (!record || record.ok !== true || !Array.isArray(record.translations)) {
+      const errorRecord =
+        record && typeof record.error === 'object' && record.error !== null
+          ? (record.error as Record<string, unknown>)
+          : null;
+      const message =
+        errorRecord && typeof errorRecord.message === 'string' && errorRecord.message
+          ? errorRecord.message
+          : '翻译失败';
+      if (pageState.active && pageState.epoch === epoch) requeueBatch(batch);
+      throw new Error(message);
+    }
+    const translated = new Map<string, string>();
+    for (const item of record.translations as unknown[]) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as { id?: unknown; text?: unknown };
+      if (typeof entry.id === 'string' && typeof entry.text === 'string' && entry.text.trim()) {
+        translated.set(entry.id, entry.text);
+      }
+    }
+    for (const item of batch) {
+      const text = translated.get(item.id);
+      if (!text) continue;
+      const node = item.record.node;
+      if (!node.isConnected) continue;
+      const current = node.nodeValue ?? '';
+      if (current !== item.record.original) {
+        item.record.original = current;
+        item.record.applied = null;
+        item.record.appliedValue = null;
+        if (!pageState.queued.has(node)) {
+          pageState.queue.push(item.record);
+          pageState.queued.add(node);
+        }
+        continue;
+      }
+      const applied = preserveEdgeWhitespace(item.record.original, text);
+      item.record.applied = applied;
+      item.record.appliedValue = applied;
+      node.nodeValue = applied;
+      pageState.done += 1;
+    }
+    reportPageState('translating', { progress: pageState.done, total: pageState.total });
+  };
+
   const drainPageQueue = async (epoch: number): Promise<void> => {
     if (!pageState.active || pageState.paused || pageState.processing || pageState.epoch !== epoch) return;
     pageState.processing = true;
@@ -293,108 +413,19 @@ export function installTranslation(
         pageState.epoch === epoch &&
         pageState.queue.length > 0
       ) {
-        const batch: Array<{ id: string; record: PageRecord; text: string }> = [];
-        let chars = 0;
-        while (pageState.queue.length > 0 && batch.length < 40) {
-          const record = pageState.queue.shift()!;
-          pageState.queued.delete(record.node);
-          let node: Text;
-          try {
-            node = record.node;
-            if (!node.isConnected) continue;
-          } catch {
-            continue;
-          }
-          const current = node.nodeValue ?? '';
-          if (record.appliedValue !== null && current === record.appliedValue) continue;
-          if (current !== record.original) {
-            record.original = current;
-            record.applied = null;
-            record.appliedValue = null;
-          }
-          if (!current.trim() || !hasTranslatableLetter(current)) continue;
-          if (batch.length > 0 && chars + current.length > 6000) {
-            pageState.queue.unshift(record);
-            pageState.queued.add(record.node);
-            break;
-          }
-          batch.push({ id: 's' + (pageState.seq += 1), record, text: current });
-          chars += current.length;
+        const batches: Array<Array<{ id: string; record: PageRecord; text: string }>> = [];
+        for (let index = 0; index < MAX_BATCHES_IN_FLIGHT; index += 1) {
+          const batch = takePageBatch();
+          if (batch.length === 0) break;
+          batches.push(batch);
+          if (pageState.queue.length === 0) break;
         }
-        if (batch.length === 0) continue;
-        let response: unknown;
-        try {
-          response = await ipc.invoke(options.channels.request, {
-            kind: 'page',
-            pageUrl: (() => {
-              try {
-                return win.location?.href || '';
-              } catch {
-                return '';
-              }
-            })(),
-            segments: batch.map((item) => ({ id: item.id, text: item.text })),
-          });
-        } catch (error) {
-          for (const item of batch) {
-            if (!pageState.queued.has(item.record.node)) {
-              pageState.queue.push(item.record);
-              pageState.queued.add(item.record.node);
-            }
-          }
-          throw error;
-        }
-        if (!pageState.active || pageState.epoch !== epoch || pageState.paused) return;
-        const record =
-          response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
-        if (!record || record.ok !== true || !Array.isArray(record.translations)) {
-          const errorRecord =
-            record && typeof record.error === 'object' && record.error !== null
-              ? (record.error as Record<string, unknown>)
-              : null;
-          const message =
-            errorRecord && typeof errorRecord.message === 'string' && errorRecord.message
-              ? errorRecord.message
-              : '翻译失败';
-          for (const item of batch) {
-            if (!pageState.queued.has(item.record.node)) {
-              pageState.queue.push(item.record);
-              pageState.queued.add(item.record.node);
-            }
-          }
-          throw new Error(message);
-        }
-        const translated = new Map<string, string>();
-        for (const item of record.translations as unknown[]) {
-          if (!item || typeof item !== 'object') continue;
-          const entry = item as { id?: unknown; text?: unknown };
-          if (typeof entry.id === 'string' && typeof entry.text === 'string' && entry.text.trim()) {
-            translated.set(entry.id, entry.text);
-          }
-        }
-        for (const item of batch) {
-          const text = translated.get(item.id);
-          if (!text) continue;
-          const node = item.record.node;
-          if (!node.isConnected) continue;
-          const current = node.nodeValue ?? '';
-          if (current !== item.record.original) {
-            item.record.original = current;
-            item.record.applied = null;
-            item.record.appliedValue = null;
-            if (!pageState.queued.has(node)) {
-              pageState.queue.push(item.record);
-              pageState.queued.add(node);
-            }
-            continue;
-          }
-          const applied = preserveEdgeWhitespace(item.record.original, text);
-          item.record.applied = applied;
-          item.record.appliedValue = applied;
-          node.nodeValue = applied;
-          pageState.done += 1;
-        }
-        reportPageState('translating', { progress: pageState.done, total: pageState.total });
+        if (batches.length === 0) break;
+        const results = await Promise.allSettled(batches.map((batch) => processPageBatch(batch, epoch)));
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        if (rejected) throw rejected.reason;
       }
       if (
         pageState.active &&
@@ -421,10 +452,11 @@ export function installTranslation(
     }
   };
 
-  const startPageTranslation = (): void => {
+  const startPageTranslation = (targetLanguage = ''): void => {
     if (pageState.active && !pageState.paused) return;
     if (pageState.active && pageState.paused) {
       pageState.paused = false;
+      if (targetLanguage) pageState.targetLanguage = targetLanguage;
       reportPageState('translating', { progress: pageState.done, total: pageState.total });
       schedulePageDrain(0);
       return;
@@ -432,6 +464,7 @@ export function installTranslation(
     restorePageRecords();
     pageState.active = true;
     pageState.paused = false;
+    pageState.targetLanguage = targetLanguage;
     pageState.epoch += 1;
     const epoch = pageState.epoch;
     pageState.queue = [];
@@ -483,6 +516,7 @@ export function installTranslation(
     }
     pageState.active = false;
     pageState.paused = false;
+    pageState.targetLanguage = '';
     pageState.epoch += 1;
     if (pageState.observer) {
       try {
@@ -507,12 +541,13 @@ export function installTranslation(
 
   const onPageCommand = (_event: unknown, rawPayload: unknown): void => {
     if (!rawPayload || typeof rawPayload !== 'object') return;
-    const payload = rawPayload as { enabled?: unknown; kind?: unknown };
+    const payload = rawPayload as { enabled?: unknown; kind?: unknown; targetLanguage?: unknown };
     if (payload.kind === 'selection') {
       selection.requestSelectionTranslation();
       return;
     }
-    if (payload.enabled === true) startPageTranslation();
+    const targetLanguage = typeof payload.targetLanguage === 'string' ? payload.targetLanguage : '';
+    if (payload.enabled === true) startPageTranslation(targetLanguage);
     else if (payload.enabled === false) stopPageTranslation();
   };
 

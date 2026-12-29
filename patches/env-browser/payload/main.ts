@@ -123,6 +123,7 @@ import {
   parsePageBatchResponse,
   parseSelectionResponse,
   parseTranslationSettings,
+  shouldSkipPageTranslation,
   type TranslationSegment,
 } from '../lib/translation.js';
 import { importFirefoxPasswords } from '../lib/firefox-import.js';
@@ -1017,6 +1018,10 @@ interface AiChannel {
   headers: Record<string, string>;
   /** Command GOAT only accepts explicit effort levels; `off` skips reasoning. */
   reasoningOff: boolean;
+  /** Models whose ZCode config rule maps a reasoning level to `reasoning_effort`. */
+  reasoningEffortModels?: ReadonlySet<string>;
+  /** Set after the upstream rejects `reasoning_effort`, so later calls omit it. */
+  reasoningEffortRejected?: boolean;
 }
 
 function objRecord(value: unknown): Record<string, unknown> | null {
@@ -1091,6 +1096,35 @@ function builtinApiCatalog(raw: unknown): {
   return { byTemplate, byProvider };
 }
 
+/** Models whose rule maps a reasoning level to the OpenAI `reasoning_effort` field. */
+function providerReasoningEffortModels(providerConfigRaw: unknown): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+  const rules = objRecord(objRecord(objRecord(providerConfigRaw)?.config)?.modelConfigRules);
+  if (!rules) return result;
+  for (const listKey of ['providerModelRules', 'manualProviderModelRules']) {
+    const list = rules[listKey];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const record = objRecord(item);
+      if (!record) continue;
+      const providerId = textOf(record.providerId);
+      const modelId = textOf(record.modelId);
+      if (!providerId || !modelId) continue;
+      const optionSpecs = objRecord(objRecord(record.config)?.optionSpecs);
+      const reasoningLevel = objRecord(optionSpecs?.reasoningLevel);
+      const map = typeof reasoningLevel?.map === 'string' ? reasoningLevel.map : '';
+      if (!map.includes('reasoning_effort')) continue;
+      let models = result.get(providerId);
+      if (!models) {
+        models = new Set<string>();
+        result.set(providerId, models);
+      }
+      models.add(modelId);
+    }
+  }
+  return result;
+}
+
 function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknown): AiChannel[] {
   const channels: AiChannel[] = [];
   const catalog = builtinApiCatalog(builtinRaw);
@@ -1103,6 +1137,7 @@ function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknow
       provider.models.map((model) => model.modelId),
     );
   }
+  const reasoningModelsByProvider = providerReasoningEffortModels(providerConfigRaw);
   const providerRules = objRecord(config.providerConfigRules)?.providerRules;
   if (!Array.isArray(providerRules)) return channels;
   for (const item of providerRules) {
@@ -1124,6 +1159,7 @@ function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknow
     if (isPlanAiChannel(providerId, baseUrl)) continue;
     const models = modelsByProvider.get(providerId) ?? [];
     if (models.length === 0) continue;
+    const reasoningEffortModels = reasoningModelsByProvider.get(providerId);
     channels.push({
       id: providerId,
       label: textOf(record.providerName) || providerId,
@@ -1133,6 +1169,7 @@ function providerConfigAiChannels(providerConfigRaw: unknown, builtinRaw: unknow
       apiKey,
       headers: aiChannelHeaders(baseUrl),
       reasoningOff: aiChannelHost(baseUrl) === 'api.commandcode.ai',
+      ...(reasoningEffortModels && reasoningEffortModels.size > 0 ? { reasoningEffortModels } : {}),
     });
   }
   return channels;
@@ -1185,6 +1222,7 @@ function buildAiRequest(
   messages: AiMessage[],
   maxTokens: number,
   temperature: number | undefined,
+  options?: { reasoning?: 'off' },
 ): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const base = channel.baseUrl.replace(/\/+$/, '');
   if (channel.apiType === 'anthropic') {
@@ -1217,7 +1255,12 @@ function buildAiRequest(
   }
   const body: Record<string, unknown> = { model, messages, max_tokens: maxTokens, stream: false };
   if (temperature !== undefined) body.temperature = temperature;
-  if (channel.reasoningOff) body.reasoning_effort = 'off';
+  const reasoningOff =
+    channel.reasoningOff ||
+    (options?.reasoning === 'off' &&
+      !channel.reasoningEffortRejected &&
+      channel.reasoningEffortModels?.has(model) === true);
+  if (reasoningOff) body.reasoning_effort = 'off';
   return {
     url: `${base}/chat/completions`,
     headers: {
@@ -1229,9 +1272,12 @@ function buildAiRequest(
   };
 }
 
-function extractAiText(apiType: 'openai' | 'anthropic', raw: unknown): string | null {
+function extractAiCompletion(
+  apiType: 'openai' | 'anthropic',
+  raw: unknown,
+): { text: string | null; finishReason: string | null } {
   const json = objRecord(raw);
-  if (!json) return null;
+  if (!json) return { text: null, finishReason: null };
   if (apiType === 'anthropic') {
     const content = Array.isArray(json.content) ? json.content : [];
     const parts = content
@@ -1241,20 +1287,29 @@ function extractAiText(apiType: 'openai' | 'anthropic', raw: unknown): string | 
           !!item && item.type === 'text' && typeof item.text === 'string',
       )
       .map((item) => item.text as string);
-    return parts.length > 0 ? parts.join('') : null;
+    return {
+      text: parts.length > 0 ? parts.join('') : null,
+      finishReason: typeof json.stop_reason === 'string' ? json.stop_reason : null,
+    };
   }
   const choices = Array.isArray(json.choices) ? json.choices : [];
-  const message = objRecord(objRecord(choices[0])?.message);
-  if (!message) return null;
-  if (typeof message.content === 'string') return message.content;
+  const choice = objRecord(choices[0]);
+  const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
+  const message = objRecord(choice?.message);
+  if (!message) return { text: null, finishReason };
+  if (typeof message.content === 'string') return { text: message.content, finishReason };
   if (Array.isArray(message.content)) {
     const parts = message.content
       .map((item) => objRecord(item))
       .filter((item): item is Record<string, unknown> => !!item && typeof item.text === 'string')
       .map((item) => item.text as string);
-    return parts.length > 0 ? parts.join('') : null;
+    return { text: parts.length > 0 ? parts.join('') : null, finishReason };
   }
-  return null;
+  return { text: null, finishReason };
+}
+
+function extractAiText(apiType: 'openai' | 'anthropic', raw: unknown): string | null {
+  return extractAiCompletion(apiType, raw).text;
 }
 
 function safeLogValue(value: unknown): string {
@@ -6842,18 +6897,22 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   let aiChannelCache: { at: number; channels: AiChannel[] } | null = null;
   let aiChannelPending: Promise<AiChannel[]> | null = null;
 
+  function remoteAiChannels(): AiChannel[] {
+    const dir = aiConfigDir();
+    const providerConfig = readConfigJson(dir ? join(dir, 'provider_config.json') : '');
+    const builtinConfig = readConfigJson(dir ? join(dir, 'config.json') : '');
+    const builtinCatalog = readConfigJson(builtinProviderConfigPath());
+    return [
+      ...providerConfigAiChannels(providerConfig, builtinCatalog),
+      ...builtinConfigAiChannels(builtinConfig),
+    ];
+  }
+
   async function discoverAiChannels(): Promise<AiChannel[]> {
     if (aiChannelCache && Date.now() - aiChannelCache.at < 15000) return aiChannelCache.channels;
     if (aiChannelPending) return aiChannelPending;
     aiChannelPending = (async () => {
-      const dir = aiConfigDir();
-      const providerConfig = readConfigJson(dir ? join(dir, 'provider_config.json') : '');
-      const builtinConfig = readConfigJson(dir ? join(dir, 'config.json') : '');
-      const builtinCatalog = readConfigJson(builtinProviderConfigPath());
-      const remote = [
-        ...providerConfigAiChannels(providerConfig, builtinCatalog),
-        ...builtinConfigAiChannels(builtinConfig),
-      ];
+      const remote = remoteAiChannels();
       const local = await localAiChannels(resolveFetchWithInit());
       const channels = [...remote, ...local];
       aiChannelCache = { at: Date.now(), channels };
@@ -7142,7 +7201,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         '请先在 ZCode「补丁设置 → ZCode Browser」里选择翻译模型的供应商与模型',
       );
     }
-    const channels = await discoverAiChannels();
+    const channels = settings.providerId.startsWith('local:')
+      ? await discoverAiChannels()
+      : remoteAiChannels();
     const channel = channels.find((item) => item.id === settings.providerId);
     if (!channel) {
       throw codedError('channel-unavailable', '翻译渠道不可用，请在补丁设置中重新选择翻译模型');
@@ -7153,34 +7214,85 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { channel, model: settings.modelId, settings };
   }
 
+  const reasoningEffortRejected = new Set<string>();
+
   async function requestTranslationText(
     channel: AiChannel,
     model: string,
     messages: Array<{ role: 'system' | 'user'; content: string }>,
     maxTokens: number,
-  ): Promise<string> {
-    const aiRequest = buildAiRequest(channel, model, messages, maxTokens, 0.2);
-    const doFetch = resolveFetchWithInit();
-    if (!doFetch) throw codedError('network-unavailable', '网络请求不可用');
-    const response = await withTimeout(
-      doFetch(aiRequest.url, {
-        method: 'POST',
-        headers: aiRequest.headers,
-        body: JSON.stringify(aiRequest.body),
-        credentials: 'omit',
-      }),
-      AI_REQUEST_TIMEOUT_MS,
-      '翻译请求超时',
-    );
+  ): Promise<{ text: string; finishReason: string | null }> {
+    const reasoningKey = `${channel.id}\u0000${model}`;
+    const wantsReasoningOff =
+      !reasoningEffortRejected.has(reasoningKey) &&
+      (channel.reasoningOff || channel.reasoningEffortModels?.has(model) === true);
+    const attempt = async (reasoningOff: boolean): Promise<{ response: unknown; status: number }> => {
+      const aiRequest = buildAiRequest(
+        channel,
+        model,
+        messages,
+        maxTokens,
+        0.2,
+        reasoningOff ? { reasoning: 'off' } : undefined,
+      );
+      const doFetch = resolveFetchWithInit();
+      if (!doFetch) throw codedError('network-unavailable', '网络请求不可用');
+      let response: unknown;
+      try {
+        response = await withTimeout(
+          doFetch(aiRequest.url, {
+            method: 'POST',
+            headers: aiRequest.headers,
+            body: JSON.stringify(aiRequest.body),
+            credentials: 'omit',
+          }),
+          AI_REQUEST_TIMEOUT_MS,
+          '翻译请求超时',
+        );
+      } catch (error) {
+        if (errorCode(error) !== 'internal-error') throw error;
+        throw codedError('network-error', `翻译请求失败：${errorMessage(error)}`);
+      }
+      const info = response as { ok?: boolean; status?: number } | null;
+      const status = typeof info?.status === 'number' ? info.status : 0;
+      return { response, status };
+    };
+    let { response, status } = await attempt(wantsReasoningOff);
+    if (wantsReasoningOff && (status === 400 || status === 422)) {
+      // Some providers reject an unknown reasoning field; retry once without it.
+      reasoningEffortRejected.add(reasoningKey);
+      channel.reasoningEffortRejected = true;
+      ({ response, status } = await attempt(false));
+    }
     const info = response as { ok?: boolean; status?: number } | null;
-    const status = typeof info?.status === 'number' ? info.status : 0;
     if (!info || info.ok === false || status >= 400) {
       logBrowser(`translation upstream error channel=${channel.id} status=${status}`);
       throw codedError('upstream-error', `翻译服务返回 HTTP ${status}`);
     }
-    const text = extractAiText(channel.apiType, await readResponseJson(response));
-    if (text === null) throw codedError('upstream-error', '翻译服务响应无法解析');
-    return text;
+    const raw = await readResponseJson(response);
+    const completion = extractAiCompletion(channel.apiType, raw);
+    if (completion.text === null || !completion.text.trim()) {
+      if (completion.finishReason === 'length' || completion.finishReason === 'max_tokens') {
+        throw codedError('truncated', '翻译结果被截断：模型在输出译文前耗尽输出额度（推理仍开启或译文过长）');
+      }
+      throw codedError('invalid-response', '翻译服务返回了空译文');
+    }
+    return { text: completion.text, finishReason: completion.finishReason };
+  }
+
+  async function requestTranslationWithBoost(
+    channel: AiChannel,
+    model: string,
+    messages: Array<{ role: 'system' | 'user'; content: string }>,
+    maxTokens: number,
+  ): Promise<{ text: string; finishReason: string | null }> {
+    try {
+      return await requestTranslationText(channel, model, messages, maxTokens);
+    } catch (error) {
+      if (errorCode(error) !== 'truncated' || maxTokens >= 8192) throw error;
+      const boosted = Math.min(8192, Math.max(maxTokens * 2, 2048));
+      return requestTranslationText(channel, model, messages, boosted);
+    }
   }
 
   function readPageTranslationSegments(raw: unknown): TranslationSegment[] {
@@ -7202,6 +7314,88 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return segments;
   }
 
+  async function requestPageTranslationBatch(
+    channel: AiChannel,
+    model: string,
+    language: string,
+    pageUrl: string,
+    segments: TranslationSegment[],
+    depth = 0,
+  ): Promise<Array<{ id: string; text: string }>> {
+    const splitAndRetry = async (): Promise<Array<{ id: string; text: string }>> => {
+      const middle = Math.ceil(segments.length / 2);
+      const left = await requestPageTranslationBatch(
+        channel,
+        model,
+        language,
+        pageUrl,
+        segments.slice(0, middle),
+        depth + 1,
+      );
+      const right = await requestPageTranslationBatch(
+        channel,
+        model,
+        language,
+        pageUrl,
+        segments.slice(middle),
+        depth + 1,
+      );
+      return [...left, ...right];
+    };
+    const totalChars = segments.reduce((sum, segment) => sum + segment.text.length, 0);
+    const messages = buildPageBatchMessages(segments, language, pageUrl);
+    const ids = segments.map((segment) => segment.id);
+    let completion: { text: string; finishReason: string | null };
+    try {
+      completion = await requestTranslationWithBoost(
+        channel,
+        model,
+        messages,
+        maxTokensForTranslation(totalChars, true),
+      );
+    } catch (error) {
+      const code = errorCode(error);
+      if (depth < 2 && segments.length > 1 && (code === 'truncated' || code === 'invalid-response')) {
+        return splitAndRetry();
+      }
+      throw error;
+    }
+    if (completion.finishReason === 'length' || completion.finishReason === 'max_tokens') {
+      if (depth < 2 && segments.length > 1) return splitAndRetry();
+      throw codedError('truncated', '翻译结果被截断，请缩短页面内容后重试');
+    }
+    let map: Map<string, string>;
+    try {
+      map = parsePageBatchResponse(completion.text, ids);
+    } catch (error) {
+      if (depth < 2 && segments.length > 1) return splitAndRetry();
+      throw codedError('invalid-response', errorMessage(error));
+    }
+    const translations: Array<{ id: string; text: string }> = [];
+    const missing: TranslationSegment[] = [];
+    for (const segment of segments) {
+      const text = map.get(segment.id);
+      if (text) translations.push({ id: segment.id, text });
+      else missing.push(segment);
+    }
+    if (missing.length > 0 && depth < 2) {
+      try {
+        const retried = await requestPageTranslationBatch(
+          channel,
+          model,
+          language,
+          pageUrl,
+          missing,
+          depth + 1,
+        );
+        translations.push(...retried);
+      } catch (error) {
+        logBrowser(`translation missing segments retry failed code=${errorCode(error)}`);
+      }
+    }
+    return translations;
+  }
+
   async function handleGuestTranslate(
     event: unknown,
     rawPayload: unknown,
@@ -7219,15 +7413,24 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         const context = typeof payload.context === 'string' ? payload.context.slice(0, 1200) : '';
         const { channel, model, settings } = await resolveTranslationModel();
         const messages = buildSelectionMessages(text, settings.targetLanguage, context);
-        const raw = await requestTranslationText(
+        const completion = await requestTranslationWithBoost(
           channel,
           model,
           messages,
           maxTokensForTranslation(text.length, false),
         );
+        if (completion.finishReason === 'length' || completion.finishReason === 'max_tokens') {
+          throw codedError('truncated', '译文被截断，请缩短选区或分段翻译');
+        }
+        let translated: string;
+        try {
+          translated = parseSelectionResponse(completion.text);
+        } catch (error) {
+          throw codedError('invalid-response', errorMessage(error));
+        }
         return {
           ok: true,
-          text: parseSelectionResponse(raw),
+          text: translated,
           model,
           channel: channel.id,
         };
@@ -7237,21 +7440,19 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         if (segments.length === 0) throw codedError('invalid-params', '没有可翻译的页面文本');
         const pageUrl = typeof payload.pageUrl === 'string' ? payload.pageUrl.slice(0, 300) : '';
         const { channel, model, settings } = await resolveTranslationModel();
-        const messages = buildPageBatchMessages(segments, settings.targetLanguage, pageUrl);
-        const totalChars = segments.reduce((sum, segment) => sum + segment.text.length, 0);
-        const raw = await requestTranslationText(
+        const wanted = segments.filter(
+          (segment) => !shouldSkipPageTranslation(segment.text, settings.targetLanguage),
+        );
+        if (wanted.length === 0) {
+          return { ok: true, translations: [], model, channel: channel.id };
+        }
+        const translations = await requestPageTranslationBatch(
           channel,
           model,
-          messages,
-          maxTokensForTranslation(totalChars, true),
+          settings.targetLanguage,
+          pageUrl,
+          wanted,
         );
-        const map = parsePageBatchResponse(
-          raw,
-          segments.map((segment) => segment.id),
-        );
-        const translations = segments
-          .filter((segment) => map.has(segment.id))
-          .map((segment) => ({ id: segment.id, text: map.get(segment.id)! }));
         if (translations.length === 0) {
           throw codedError('invalid-response', '模型没有返回对应段落的译文');
         }
@@ -7259,7 +7460,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       }
       throw codedError('invalid-params', '不支持的翻译请求类型');
     } catch (error) {
-      logBrowser(`translation failed code=${errorCode(error)}`);
+      logBrowser(`translation failed code=${errorCode(error)} message=${errorMessage(error).slice(0, 240)}`);
       return translationFailure(error);
     }
   }
@@ -7290,7 +7491,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     const guest = guestForTab(id);
     if (!guest || typeof guest.send !== 'function') return { ok: false, reason: 'guest-unavailable' };
     try {
-      guest.send(ENV_BROWSER_IPC.pageTranslate, { enabled });
+      const message = enabled
+        ? { enabled: true, targetLanguage: readTranslationSettings().targetLanguage }
+        : { enabled: false };
+      guest.send(ENV_BROWSER_IPC.pageTranslate, message);
     } catch {
       return { ok: false, reason: 'guest-unavailable' };
     }

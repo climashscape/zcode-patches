@@ -112,9 +112,57 @@ export function hasTranslatableLetter(text: string): boolean {
 }
 
 export function maxTokensForTranslation(inputChars: number, batch = false): number {
-  const words = Math.ceil(Math.max(1, inputChars) / 2);
-  const base = batch ? 320 : 192;
-  return Math.min(8192, Math.max(base, words * 2 + 256));
+  // Translation with reasoning off still needs room for JSON framing and dense
+  // scripts (one CJK character is roughly one token), so size by characters.
+  const chars = Math.max(1, Math.ceil(inputChars));
+  const base = batch ? 512 : 384;
+  return Math.min(8192, Math.max(base, Math.ceil(chars * 1.25) + 256));
+}
+
+const HAN_PATTERN = /\p{Script=Han}/gu;
+const KANA_PATTERN = /[\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+const HANGUL_PATTERN = /\p{Script=Hangul}/gu;
+const CYRILLIC_PATTERN = /\p{Script=Cyrillic}/gu;
+
+function countScript(text: string, pattern: RegExp): number {
+  const matches = text.match(pattern);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * Whole-page translation should leave text that is already in the target
+ * language alone; translating Chinese into Chinese wastes tokens, time and
+ * risks truncating a batch for no visible change. Selection translation is
+ * explicit and never consults this filter.
+ */
+export function shouldSkipPageTranslation(text: string, targetCode: string): boolean {
+  const sample = String(text ?? '');
+  const letters = sample.match(/\p{L}/gu);
+  if (!letters || letters.length === 0) return true;
+  const total = letters.length;
+  const target = String(targetCode ?? '')
+    .trim()
+    .toLowerCase();
+  const han = countScript(sample, HAN_PATTERN);
+  const kana = countScript(sample, KANA_PATTERN);
+  const hangul = countScript(sample, HANGUL_PATTERN);
+  const cyrillic = countScript(sample, CYRILLIC_PATTERN);
+  if (target === 'zh' || target.startsWith('zh-')) {
+    if (kana > 0 && kana / total >= 0.05) return false;
+    if (hangul > 0 || cyrillic > 0) return false;
+    return han / total >= 0.5;
+  }
+  if (target === 'ja' || target.startsWith('ja-')) {
+    return kana > 0 && (han + kana) / total >= 0.7;
+  }
+  if (target === 'ko' || target.startsWith('ko-')) {
+    return hangul / total >= 0.5;
+  }
+  if (target === 'ru' || target.startsWith('ru-')) {
+    return cyrillic / total >= 0.5;
+  }
+  // Latin-script targets (en/fr/de/es): cannot tell language from script alone.
+  return false;
 }
 
 export function buildSelectionMessages(

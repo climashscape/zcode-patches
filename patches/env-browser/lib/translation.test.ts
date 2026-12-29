@@ -10,6 +10,7 @@ import {
   parseSelectionResponse,
   parseTranslationSettings,
   preserveEdgeWhitespace,
+  shouldSkipPageTranslation,
   targetLanguageInfo,
 } from './translation.js';
 
@@ -106,7 +107,19 @@ describe('translation parsing and text helpers', () => {
     expect(preserveEdgeWhitespace('hello', '   ')).toBe('hello');
     expect(hasTranslatableLetter('12345')).toBe(false);
     expect(hasTranslatableLetter('こんにちは')).toBe(true);
-    expect(maxTokensForTranslation(100, false)).toBeGreaterThanOrEqual(192);
+    expect(maxTokensForTranslation(100, false)).toBeGreaterThanOrEqual(384);
     expect(maxTokensForTranslation(100000, true)).toBe(8192);
+  });
+
+  it('skips page text already in the target language but keeps mixed and foreign segments', () => {
+    expect(shouldSkipPageTranslation('这是一个中文段落，介绍页面功能。', 'zh-CN')).toBe(true);
+    expect(shouldSkipPageTranslation('使用 React 构建的界面', 'zh-CN')).toBe(true);
+    expect(shouldSkipPageTranslation('Hello world from a webpage', 'zh-CN')).toBe(false);
+    expect(shouldSkipPageTranslation('これは日本語の文章です。', 'zh-CN')).toBe(false);
+    expect(shouldSkipPageTranslation('これは日本語の文章です。', 'ja')).toBe(true);
+    expect(shouldSkipPageTranslation('한국어 문장입니다', 'ko')).toBe(true);
+    expect(shouldSkipPageTranslation('Русский текст', 'ru')).toBe(true);
+    expect(shouldSkipPageTranslation('Bonjour le monde', 'en')).toBe(false);
+    expect(shouldSkipPageTranslation('12345 — !!!', 'zh-CN')).toBe(true);
   });
 });

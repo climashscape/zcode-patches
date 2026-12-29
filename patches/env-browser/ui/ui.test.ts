@@ -321,6 +321,7 @@ function createMockBridge(options: MockOptions = {}) {
     return copy;
   };
   const tabs = (options.tabs ?? []).map((tab) => ({ ...tab }));
+  const providedDefault = (options.profiles ?? []).find((profile) => profile.id === 'default');
   const defaultProfiles: MockProfile[] = [
     {
       id: 'default',
@@ -328,6 +329,7 @@ function createMockBridge(options: MockOptions = {}) {
       color: '#4099ff',
       isDefault: true,
       partition: 'persist:zcode-embedded-browser',
+      ...(providedDefault ?? {}),
     },
     ...(options.profiles ?? [])
       .filter((profile) => profile.id !== 'default')
@@ -3444,6 +3446,18 @@ describe('能力界面槽位', () => {
     click(translateItem!);
     await settle();
     expect(lastCall(state, 'tabs', 'translateSelection')?.args).toEqual(['u1']);
+  });
+  it('默认配置的自定义颜色同步到地址栏配置徽章与站点图标', async () => {
+    const { bridge } = createMockBridge({
+      tabs: [{ id: 'u1', url: 'https://start.example/', title: 'Start', owner: 'user' }],
+      activeTabId: 'u1',
+      profiles: [{ id: 'default', name: '默认配置', color: '#747474' }],
+    });
+    startBrowser(bridge);
+    await settle();
+    const chip = q<HTMLButtonElement>('#profile-chip');
+    expect(chip.style.getPropertyValue('--profile-color')).toBe('#747474');
+    expect(q('.site-indicator')).toBeTruthy();
   });
   it('地址栏显示账号配置，链接与书签右键经同一配置弹窗选择并打开', async () => {
     const { bridge, state, emitPageMenu } = createMockBridge({

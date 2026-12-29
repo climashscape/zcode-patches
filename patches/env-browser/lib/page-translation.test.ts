@@ -131,6 +131,38 @@ describe('guest selection translation in place', () => {
     expect(paragraph.querySelector('[data-zcode-translation]')).toBeNull();
   });
 
+  it('restores instead of retranslating when the translated text is still selected', async () => {
+    document.body.innerHTML = '<p id="p">Hello world</p>';
+    mockSelectionFor('Hello world');
+    const harness = createHarness((payload) => ({
+      ok: true,
+      text: payload.text === 'Hello world' ? '你好，世界' : '?',
+    }));
+    install(harness.ipc);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', altKey: true, bubbles: true, cancelable: true }),
+    );
+    await wait(20);
+    const paragraph = document.getElementById('p')!;
+    expect(paragraph.textContent).toBe('你好，世界');
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    Object.defineProperty(window, 'getSelection', {
+      configurable: true,
+      value: () => ({
+        rangeCount: 1,
+        toString: () => paragraph.textContent ?? '',
+        getRangeAt: () => range,
+      }),
+    });
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', altKey: true, bubbles: true, cancelable: true }),
+    );
+    await wait(20);
+    expect(paragraph.textContent).toBe('Hello world');
+    expect(harness.invokes).toHaveLength(1);
+  });
+
   it('ignores the shortcut while an editable field is focused', async () => {
     document.body.innerHTML = '<input id="field" value="hello">';
     const input = document.getElementById('field') as HTMLInputElement;
@@ -158,6 +190,30 @@ describe('guest selection translation in place', () => {
     await wait(20);
     expect(document.getElementById('p')?.textContent).toBe('Failure case');
     expect(document.querySelector('[data-zcode-translation]')).toBeNull();
+  });
+
+  it('shows a pending pill while waiting and surfaces the failure message', async () => {
+    document.body.innerHTML = '<p id="p">Pending case</p>';
+    mockSelectionFor('Pending case');
+    const deferred: { resolve?: (value: unknown) => void } = {};
+    const harness = createHarness(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    install(harness.ipc);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', altKey: true, bubbles: true, cancelable: true }),
+    );
+    await wait(5);
+    const pending = document.querySelector('[data-zcode-translate="selection-status"]');
+    expect(pending?.shadowRoot?.textContent).toContain('翻译中');
+    deferred.resolve?.({ ok: false, error: { code: 'upstream-error', message: '翻译服务返回 HTTP 500' } });
+    await wait(20);
+    expect(document.getElementById('p')?.textContent).toBe('Pending case');
+    const failed = document.querySelector('[data-zcode-translate="selection-status"]');
+    expect(failed?.shadowRoot?.textContent).toContain('翻译服务返回 HTTP 500');
   });
 });
 
@@ -216,5 +272,34 @@ describe('full-page translation', () => {
     expect(document.getElementById('c')?.textContent).toBe('Added later');
     const idle = harness.sends.filter((entry) => entry.channel === CHANNELS.event).at(-1);
     expect(idle?.payload).toMatchObject({ state: 'idle' });
+  });
+
+  it('skips text already in the target language and batches larger pages', async () => {
+    document.body.innerHTML = [
+      '<p id="zh">这是中文段落，不需要再次翻译。</p>',
+      ...Array.from({ length: 45 }, (_, index) => `<p id="n${index}">Paragraph ${index}</p>`),
+    ].join('');
+    const harness = createHarness((payload) => {
+      const segments = Array.isArray(payload.segments) ? payload.segments : [];
+      return {
+        ok: true,
+        translations: (segments as Array<{ id: string; text: string }>).map((segment) => ({
+          id: segment.id,
+          text: '译:' + segment.text,
+        })),
+      };
+    });
+    install(harness.ipc);
+    harness.pageListeners[0]!({}, { enabled: true, targetLanguage: 'zh-CN' });
+    await wait(200);
+    expect(document.getElementById('zh')?.textContent).toBe('这是中文段落，不需要再次翻译。');
+    expect(document.getElementById('n0')?.textContent).toBe('译:Paragraph 0');
+    expect(document.getElementById('n44')?.textContent).toBe('译:Paragraph 44');
+    const sentTexts = harness.invokes.flatMap((entry) => {
+      const segments = (entry.payload as { segments?: Array<{ text: string }> }).segments ?? [];
+      return segments.map((segment) => segment.text);
+    });
+    expect(sentTexts).not.toContain('这是中文段落，不需要再次翻译。');
+    expect(harness.invokes.length).toBeGreaterThanOrEqual(2);
   });
 });

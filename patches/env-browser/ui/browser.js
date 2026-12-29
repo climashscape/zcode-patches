@@ -1062,9 +1062,9 @@
   function tabProfile(tab) {
     if (!tab) return defaultProfile();
     const id = tab.profileId || DEFAULT_PROFILE_ID;
-    if (sameId(id, DEFAULT_PROFILE_ID)) return defaultProfile();
     const found = findProfileById(id);
     if (found) return found;
+    if (sameId(id, DEFAULT_PROFILE_ID)) return defaultProfile();
     return { id: String(id), name: String(id), color: '#747474', isDefault: false, missing: true };
   }
 
