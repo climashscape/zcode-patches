@@ -22,6 +22,11 @@ real(`${ID} unit on the installed client`, () => {
     expect(renderer).toContain('__zpGW=globalThis.__zcodePatchesGitWorkbench?.usePane(');
     expect(renderer).toContain('"data-zp-git-mode":__zpGW?.mode??"changes"');
     expect(renderer).toContain('__zpGW?.renderModeBar?.({sourceId:M.id,changes:N,loading:n.loading})');
+    expect(renderer).toContain(
+      '__zpGW?.renderSourceBar?.({sourceId:j.id,options:n.sourceOptions.map(e=>({id:e.id,label:g.formatMessage({id:R2n(e.id)}),disabled:e.disabled})),onSelect:ee})',
+    );
+    expect(renderer).toContain('??(0,$.jsxs)(ev,{value:j.id,onValueChange:ee');
+    expect(renderer).toContain('?`unstaged`:`branch`');
     expect(renderer).toContain('__zpGW?.renderRowControls?.({change:e,sourceId:__zpSource})');
     expect(renderer).toContain('__zpGW?.renderRowMenu?.({change:e,sourceId:__zpSource})');
     expect(renderer).toContain('__zpGW?.renderHistory?.({gitService:h,gitState:n,workspacePath:t');
