@@ -6,10 +6,16 @@
 import type * as NodeCrypto from 'node:crypto';
 
 import type { VaultCipher, VaultCrypto, VaultDecipher } from './password-vault.js';
+import { base64UrlToBytes, type WebAuthnCryptoFacade } from './webauthn.js';
 
 export type NodeCryptoModule = Pick<
   typeof NodeCrypto,
   'randomBytes' | 'scryptSync' | 'createCipheriv' | 'createDecipheriv'
+>;
+
+export type NodeWebAuthnCryptoModule = Pick<
+  typeof NodeCrypto,
+  'randomBytes' | 'createHash' | 'generateKeyPairSync' | 'createPublicKey' | 'createPrivateKey' | 'sign'
 >;
 
 function copyBytes(value: Uint8Array): Uint8Array {
@@ -69,6 +75,47 @@ export function createNodeVaultCrypto(nodeCryptoModule: NodeCryptoModule): Vault
           decipher.setAAD(data);
         },
       };
+    },
+  };
+}
+
+/** Node crypto adapter for the env-browser WebAuthn authenticator (P-256 / ES256). */
+export function createNodeWebAuthnCrypto(nodeCryptoModule: NodeWebAuthnCryptoModule): WebAuthnCryptoFacade {
+  return {
+    randomBytes(length: number): Uint8Array {
+      return copyBytes(nodeCryptoModule.randomBytes(length));
+    },
+    sha256(data: Uint8Array): Uint8Array {
+      return copyBytes(nodeCryptoModule.createHash('sha256').update(data).digest());
+    },
+    generateP256() {
+      const pair = nodeCryptoModule.generateKeyPairSync('ec', {
+        namedCurve: 'prime256v1',
+        publicKeyEncoding: { type: 'spki', format: 'der' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'der' },
+      }) as unknown as { publicKey: Uint8Array; privateKey: Uint8Array };
+      const publicKeyDer = copyBytes(pair.publicKey);
+      const privateKeyDer = copyBytes(pair.privateKey);
+      const jwk = nodeCryptoModule
+        .createPublicKey({ key: Buffer.from(publicKeyDer), format: 'der', type: 'spki' })
+        .export({ format: 'jwk' }) as { x?: string; y?: string };
+      if (typeof jwk.x !== 'string' || typeof jwk.y !== 'string') {
+        throw new Error('env-browser: generated P-256 key is missing coordinates');
+      }
+      return {
+        privateKeyDer,
+        publicKeyDer,
+        x: base64UrlToBytes(jwk.x),
+        y: base64UrlToBytes(jwk.y),
+      };
+    },
+    signP256(privateKeyDer: Uint8Array, data: Uint8Array): Uint8Array {
+      const key = nodeCryptoModule.createPrivateKey({
+        key: Buffer.from(privateKeyDer),
+        format: 'der',
+        type: 'pkcs8',
+      });
+      return copyBytes(nodeCryptoModule.sign('sha256', Buffer.from(data), key));
     },
   };
 }

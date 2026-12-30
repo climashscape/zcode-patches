@@ -336,6 +336,7 @@ interface FakeElectronHarness {
     scripts: string[];
     mainScripts: string[];
     siteTheme?: 'light' | 'dark';
+    passkey?: boolean;
   };
   appEvent(): { sender: Record<string, unknown>; senderFrame: unknown };
   appInvoke(channel: string): unknown;
@@ -641,6 +642,7 @@ function createFakeElectron(): FakeElectronHarness {
       scripts: string[];
       mainScripts: string[];
       siteTheme?: 'light' | 'dark';
+      passkey?: boolean;
     };
   };
   const appEvent = (): { sender: Record<string, unknown>; senderFrame: unknown } => {
@@ -8002,4 +8004,118 @@ describe('env-browser downloads and capability handoff', () => {
       if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
+});
+
+describe('env-browser passkey authenticator', () => {
+  it('advertises the passkey bootstrap and serves create/get bound to the sender frame origin', async () => {
+    const { harness, controller, stateDir } = setup();
+    await controller.ready;
+
+    const guest = createFakeWebContents(905);
+    guest.url = 'https://www.npmjs.com/settings/climashscape/tfa';
+    harness.webContentsById.set(905, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    guest.emit('dom-ready');
+
+    const boot = harness.bootstrap({ url: guest.url, top: true }, 905);
+    expect(boot.passkey).toBe(true);
+
+    const handler = harness.handlers.get(ENV_BROWSER_IPC.passkey)!;
+    const event = { sender: guest, senderFrame: { url: guest.url } };
+    const b64 = (text: string): string => Buffer.from(text, 'utf8').toString('base64url');
+    const challenge = b64('challenge-1');
+    const created = (await handler(event, {
+      op: 'create',
+      options: {
+        challenge,
+        rp: { id: 'npmjs.com', name: 'npm' },
+        user: { id: b64('user-1'), name: 'climashscape', displayName: 'climashscape' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        excludeCredentials: [],
+      },
+    })) as { ok: boolean; credential?: Record<string, unknown> };
+    expect(created.ok).toBe(true);
+    const rawId = created.credential?.id;
+    const credentialId = typeof rawId === 'string' ? rawId : '';
+    expect(credentialId.length).toBeGreaterThan(10);
+    expect(created.credential?.attestationObject).toEqual(expect.any(String));
+
+    const storedFile = join(stateDir, 'passkeys.json');
+    expect(JSON.parse(readFileSync(storedFile, 'utf8'))).toMatchObject({
+      schemaVersion: 1,
+      credentials: [{ id: credentialId, rpId: 'npmjs.com' }],
+    });
+
+    const asserted = (await handler(event, {
+      op: 'get',
+      options: {
+        challenge: b64('challenge-2'),
+        rpId: 'npmjs.com',
+        allowCredentials: [{ type: 'public-key', id: credentialId }],
+      },
+    })) as { ok: boolean; credential?: Record<string, unknown> };
+    expect(asserted.ok).toBe(true);
+    expect(asserted.credential?.signature).toEqual(expect.any(String));
+    const afterAssert = JSON.parse(readFileSync(storedFile, 'utf8')) as {
+      credentials: Array<{ signCount: number }>;
+    };
+    expect(afterAssert.credentials[0]?.signCount).toBe(1);
+
+    // The origin comes from the sender frame, so a mismatching page cannot claim npmjs.com.
+    const crossOrigin = (await handler(
+      { sender: guest, senderFrame: { url: 'https://evil.example/' } },
+      {
+        op: 'get',
+        options: {
+          challenge: b64('challenge-3'),
+          rpId: 'npmjs.com',
+          allowCredentials: [{ type: 'public-key', id: credentialId }],
+        },
+      },
+    )) as { ok: boolean; error?: { name: string } };
+    expect(crossOrigin).toMatchObject({ ok: false, error: { name: 'SecurityError' } });
+
+    // Unknown senders are refused before any authenticator work.
+    const foreign = (await handler(
+      { sender: createFakeWebContents(999), senderFrame: { url: guest.url } },
+      { op: 'get', options: { challenge, rpId: 'npmjs.com' } },
+    )) as { ok: boolean; error?: { message: string } };
+    expect(foreign).toMatchObject({ ok: false, error: { message: 'unauthorized' } });
+  });
+
+  it('omits the passkey flag when the setting is off and enforces the domain allowlist', async () => {
+    const { harness, controller, runtimeApi } = setup();
+    await controller.ready;
+
+    runtimeApi.apply(computeState({ [UNIT]: true }, { 'env-browser.passkey': false }, CATALOG));
+    expect(
+      harness.bootstrap({ url: 'https://www.npmjs.com/settings/climashscape/tfa', top: true }, 1),
+    ).not.toHaveProperty('passkey');
+
+    runtimeApi.apply(
+      computeState(
+        { [UNIT]: true },
+        { 'env-browser.passkey': true, 'env-browser.passkeyDomains': 'npmjs.com' },
+        CATALOG,
+      ),
+    );
+    const guest = createFakeWebContents(906);
+    guest.url = 'https://example.com/login';
+    harness.webContentsById.set(906, guest);
+    harness.windows[0]!.webContents.emit('did-attach-webview', {}, guest, {});
+    guest.emit('dom-ready');
+    const handler = harness.handlers.get(ENV_BROWSER_IPC.passkey)!;
+    const denied = (await handler(
+      { sender: guest, senderFrame: { url: guest.url } },
+      {
+        op: 'create',
+        options: {
+          challenge: Buffer.from('challenge-4', 'utf8').toString('base64url'),
+          rp: { id: 'example.com' },
+          user: { id: Buffer.from('user-2', 'utf8').toString('base64url') },
+        },
+      },
+    )) as { ok: boolean; error?: { message: string } };
+    expect(denied).toMatchObject({ ok: false, error: { message: '该网站不在通行密钥允许列表内' } });
+  });
 });

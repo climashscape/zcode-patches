@@ -1,5 +1,6 @@
 import { ENV_BROWSER_BOOTSTRAP_CHANNEL } from '../lib/bootstrap.js';
 import { installTranslation } from '../lib/page-translation.js';
+import { WEBAUTHN_SHIM_SCRIPT } from '../lib/webauthn-shim.js';
 import {
   installSiteThemeSync,
   normalizeSiteTheme,
@@ -48,19 +49,26 @@ function extractBootstrapScripts(response: unknown): {
   scripts: string[];
   mainScripts: string[];
   siteTheme: SiteTheme | null;
+  passkey: boolean;
 } {
   if (Array.isArray(response)) {
-    return { scripts: extractScriptList(response), mainScripts: [], siteTheme: null };
+    return { scripts: extractScriptList(response), mainScripts: [], siteTheme: null, passkey: false };
   }
   if (response && typeof response === 'object') {
-    const record = response as { scripts?: unknown; mainScripts?: unknown; siteTheme?: unknown };
+    const record = response as {
+      scripts?: unknown;
+      mainScripts?: unknown;
+      siteTheme?: unknown;
+      passkey?: unknown;
+    };
     return {
       scripts: extractScriptList(record.scripts),
       mainScripts: extractScriptList(record.mainScripts),
       siteTheme: normalizeSiteTheme(record.siteTheme),
+      passkey: record.passkey === true,
     };
   }
-  return { scripts: [], mainScripts: [], siteTheme: null };
+  return { scripts: [], mainScripts: [], siteTheme: null, passkey: false };
 }
 
 function isTopFrame(): boolean {
@@ -722,6 +730,12 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
     }
   };
   const topFrame = isTopFrame();
+  const passkeyBridge = {
+    create: (options: unknown): Promise<unknown> =>
+      ipcRenderer.invoke(ENV_BROWSER_IPC.passkey, { op: 'create', options }),
+    get: (options: unknown): Promise<unknown> =>
+      ipcRenderer.invoke(ENV_BROWSER_IPC.passkey, { op: 'get', options }),
+  };
   if (typeof ipcRenderer.on === 'function' && topFrame) {
     try {
       ipcRenderer.on(ENV_BROWSER_IPC.siteTheme, (_event: unknown, payload: unknown) => {
@@ -882,7 +896,15 @@ export default function guestPreloadPayload(host: GuestPreloadHost, _data?: unkn
     }
     const boot = extractBootstrapScripts(response);
     applySiteTheme(boot.siteTheme);
+    if (boot.passkey && topFrame) {
+      try {
+        contextBridge.exposeInMainWorld('__zcodePasskey', passkeyBridge);
+      } catch {
+        // Exposing the passkey bridge is optional; the shim checks the global before installing.
+      }
+    }
     for (const code of boot.scripts) executeInIsolatedWorld(code);
+    if (boot.passkey && topFrame) executeInMainWorld(WEBAUTHN_SHIM_SCRIPT);
     for (const code of boot.mainScripts) executeInMainWorld(code);
     return true;
   };

@@ -28,6 +28,26 @@ export const ENV_BROWSER_SETTINGS: SettingDef[] = [
     default: true,
   },
   {
+    key: 'env-browser.passkey',
+    kind: 'toggle',
+    label: { zh: '启用通行密钥（WebAuthn）', en: 'Enable passkeys (WebAuthn)' },
+    description: {
+      zh: 'ZCode Browser 在本机充当软件安全密钥：网站调用 WebAuthn 注册或登录时，由内置认证器生成并保存私钥、完成签名，不需要实体安全密钥；适用于 npm 等只接受安全密钥的站点。',
+      en: 'ZCode Browser acts as a local software security key: when a site calls WebAuthn to register or sign in, the built-in authenticator creates and stores the key and signs the assertion, with no physical security key required.',
+    },
+    default: true,
+  },
+  {
+    key: 'env-browser.passkeyDomains',
+    kind: 'text',
+    label: { zh: '通行密钥允许的网站', en: 'Passkey allowed sites' },
+    description: {
+      zh: '留空表示所有 HTTPS 站点可用；填写域名（空格或逗号分隔，如 npmjs.com）后仅该域名及其子域可用。',
+      en: 'Empty allows every HTTPS site; list domains separated by spaces or commas (for example npmjs.com) to restrict passkeys to those domains and their subdomains.',
+    },
+    default: '',
+  },
+  {
     key: TRANSLATION_SETTING_KEYS.providerId,
     kind: 'select',
     optionsFrom: 'model-provider',

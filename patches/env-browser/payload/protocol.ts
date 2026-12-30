@@ -21,6 +21,8 @@ export const ENV_BROWSER_IPC = {
   openSessionRequest: 'zp:env-browser:open-session',
   autofill: 'zp:env-browser:autofill',
   autofillSave: 'zp:env-browser:autofill-save',
+  /** Guest preload → main: software WebAuthn authenticator request (create/get). */
+  passkey: 'zp:env-browser:passkey',
   themeChanged: 'zp:env-browser:theme-changed',
   /** Main → guest preload: the browser theme the page should mirror. */
   siteTheme: 'zp:env-browser:site-theme',

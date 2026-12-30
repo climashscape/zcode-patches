@@ -139,7 +139,11 @@ import {
   type FirefoxRunner,
   type FirefoxRunnerResult,
 } from '../lib/firefox-profile.js';
-import { createNodeVaultCrypto } from '../lib/node-crypto.js';
+import {
+  createNodeVaultCrypto,
+  createNodeWebAuthnCrypto,
+  type NodeWebAuthnCryptoModule,
+} from '../lib/node-crypto.js';
 import {
   addEntry,
   createVaultStore,
@@ -154,6 +158,19 @@ import {
   type UpdatePasswordEntryPatch,
   type VaultFs,
 } from '../lib/password-vault.js';
+import {
+  WebAuthnError,
+  appendPasskeyCredential,
+  createEmptyPasskeyStore,
+  createPasskey,
+  getPasskeyAssertion,
+  hostAllowedByDomainList,
+  normalizeWebAuthnOrigin,
+  parsePasskeyStore,
+  replacePasskeyCredential,
+  serializePasskeyStore,
+  type PasskeyStore,
+} from '../lib/webauthn.js';
 import {
   CAPABILITY_SCHEME,
   CAPABILITY_SCHEME_HOST,
@@ -1474,6 +1491,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   const bookmarksFile = join(stateDir, 'bookmarks.json');
   const historyFile = join(stateDir, 'history.json');
   const vaultFile = join(stateDir, 'passwords.vault');
+  const passkeysFile = join(stateDir, 'passkeys.json');
   const capabilitySecretsFile = join(stateDir, 'capability-secrets.json');
   const rememberedUnlockFile = join(stateDir, 'passwords-unlock.json');
   const capabilityReloadFile = join(stateDir, 'capability-reload.json');
@@ -3017,7 +3035,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   function handleGuestBootstrap(
     event: unknown,
     rawPayload: unknown,
-  ): { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark' } {
+  ): { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark'; passkey?: boolean } {
     const empty = { scripts: [], mainScripts: [] };
     const senderId = senderIdOf(event);
     if (senderId === undefined || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
@@ -3072,7 +3090,10 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
         else scripts.push(item.javascript);
       }
     }
-    return { scripts, mainScripts, siteTheme };
+    const passkeyEnabled = flag(ENV_BROWSER_UNIT, false) && value('env-browser.passkey', true);
+    return passkeyEnabled
+      ? { scripts, mainScripts, siteTheme, passkey: true }
+      : { scripts, mainScripts, siteTheme };
   }
 
   function isGuestAlive(guest: WebContentsLike): boolean {
@@ -7776,6 +7797,109 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     return { ok: true, saved: true, id: added.id };
   }
 
+  // -------------------------------------------------------------------------
+  // Passkeys (software WebAuthn authenticator)
+  // -------------------------------------------------------------------------
+
+  const webAuthnCrypto = createNodeWebAuthnCrypto(crypto as unknown as NodeWebAuthnCryptoModule);
+
+  function loadPasskeyStore(): PasskeyStore {
+    try {
+      if (!fs.existsSync(passkeysFile)) return createEmptyPasskeyStore();
+      return parsePasskeyStore(fs.readFileSync(passkeysFile, 'utf8'));
+    } catch (error) {
+      logBrowser(`read passkeys failed: ${errorMessage(error)}`);
+      return createEmptyPasskeyStore();
+    }
+  }
+
+  function savePasskeyStore(store: PasskeyStore): void {
+    ensurePrivateDir(fs, stateDir);
+    writeFileAtomic(fs, passkeysFile, serializePasskeyStore(store), 0o600);
+  }
+
+  function passkeyFailure(error: unknown): {
+    ok: false;
+    error: { name: string; message: string };
+  } {
+    const rawName =
+      typeof error === 'object' && error !== null && 'name' in error
+        ? (error as { name?: unknown }).name
+        : undefined;
+    const name =
+      error instanceof WebAuthnError
+        ? error.name
+        : typeof rawName === 'string' && rawName.length > 0
+          ? rawName
+          : 'NotAllowedError';
+    return { ok: false, error: { name, message: errorMessage(error) } };
+  }
+
+  function handlePasskeyRequest(event: unknown, rawPayload: unknown): unknown {
+    try {
+      if (!flag(ENV_BROWSER_UNIT, false) || !value('env-browser.passkey', true)) {
+        return { ok: false, error: { name: 'NotAllowedError', message: 'ZCode Browser 通行密钥未启用' } };
+      }
+      const senderId = senderIdOf(event);
+      if (senderId === undefined) {
+        return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
+      }
+      const guest = guests.get(senderId) ?? electron?.webContents?.fromId?.(senderId);
+      if (!guest || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
+        return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
+      }
+      const originInfo = normalizeWebAuthnOrigin(autofillOriginUrl(event, guest));
+      if (!originInfo) {
+        return { ok: false, error: { name: 'SecurityError', message: '当前页面不是安全上下文' } };
+      }
+      const passkeyDomains = String(value('env-browser.passkeyDomains', ''));
+      if (!hostAllowedByDomainList(originInfo.hostname, passkeyDomains)) {
+        return { ok: false, error: { name: 'NotAllowedError', message: '该网站不在通行密钥允许列表内' } };
+      }
+      const payload = readObject(rawPayload);
+      const op = payload && typeof payload.op === 'string' ? payload.op : '';
+      const options = payload ? readObject(payload.options) : null;
+      if (!options) {
+        return { ok: false, error: { name: 'DataError', message: '缺少通行密钥参数' } };
+      }
+      const store = loadPasskeyStore();
+      if (op === 'create') {
+        const created = createPasskey({
+          origin: originInfo.origin,
+          hostname: originInfo.hostname,
+          options,
+          credentials: store.credentials,
+          crypto: webAuthnCrypto,
+          now: Date.now(),
+        });
+        savePasskeyStore(appendPasskeyCredential(store, created.credential));
+        logBrowser(
+          `passkey registered rp=${created.credential.rpId} id=${created.credential.id.slice(0, 10)}…`,
+        );
+        return { ok: true, credential: created.publicKeyCredential };
+      }
+      if (op === 'get') {
+        const assertion = getPasskeyAssertion({
+          origin: originInfo.origin,
+          hostname: originInfo.hostname,
+          options,
+          credentials: store.credentials,
+          crypto: webAuthnCrypto,
+          now: Date.now(),
+        });
+        savePasskeyStore(replacePasskeyCredential(store, assertion.updated));
+        logBrowser(
+          `passkey asserted rp=${assertion.updated.rpId} id=${assertion.updated.id.slice(0, 10)}… count=${assertion.updated.signCount}`,
+        );
+        return { ok: true, credential: assertion.publicKeyCredential };
+      }
+      return { ok: false, error: { name: 'NotSupportedError', message: '不支持的通行密钥操作' } };
+    } catch (error) {
+      logBrowser(`passkey request failed: ${errorMessage(error)}`);
+      return passkeyFailure(error);
+    }
+  }
+
   function normalizeCapabilityProtocol(rawUrl: unknown): { url: string; protocol: string } | null {
     if (typeof rawUrl !== 'string') return null;
     const url = rawUrl.trim();
@@ -10173,6 +10297,9 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     ipcMain.handle(ENV_BROWSER_IPC.autofillSave, (event, payload) => {
       return handleSavePasswordRequest(event, payload);
     });
+    ipcMain.handle(ENV_BROWSER_IPC.passkey, (event, payload) => {
+      return handlePasskeyRequest(event, payload);
+    });
     ipcMain.handle(ENV_BROWSER_IPC.open, (event) => {
       assertAppSender(event);
       const opened = openWindow();
@@ -10191,7 +10318,12 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
       handleGuestTranslateEvent(event, payload);
     });
     ipcMain.on(ENV_BROWSER_BOOTSTRAP_CHANNEL, (event, payload) => {
-      let response: { scripts: string[]; mainScripts: string[]; siteTheme?: 'light' | 'dark' };
+      let response: {
+        scripts: string[];
+        mainScripts: string[];
+        siteTheme?: 'light' | 'dark';
+        passkey?: boolean;
+      };
       try {
         response = handleGuestBootstrap(event, payload);
       } catch (error) {
