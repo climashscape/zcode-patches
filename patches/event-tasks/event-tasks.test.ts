@@ -145,6 +145,9 @@ describe('event-tasks patch build', () => {
     expect(css).toContain('> :has(> [data-testid="offpeak-tab"])');
     expect(css).toContain('> :not([data-testid="offpeak-tab"]):not([data-zp-event-actions])');
     expect(css).not.toContain('> :not(:has([data-testid="offpeak-tab"]))');
+    // Stacked form fields keep natural height; only inline rows use a shared basis.
+    expect(css).not.toContain('flex: 1 1 200px');
+    expect(css).toContain('.zpe-inline-fields');
   });
 
   it('composes with env-session on the CLI built-in MCP table', async () => {

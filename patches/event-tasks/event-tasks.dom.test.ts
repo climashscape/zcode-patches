@@ -150,7 +150,8 @@ describe('event-tasks renderer payload', () => {
       'export default function (ctx) { return { stop() {} }; }',
     );
     expect(form.querySelector<HTMLInputElement>('[data-testid="event-form-workspace"]')).toBeTruthy();
-    form.querySelector<HTMLButtonElement>('[data-testid="event-form-submit"]')!.click();
+    expect(root.querySelector('[data-testid="event-screen-back"]')).not.toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-testid="event-form-submit"]')!.click();
     await wait(120);
     expect(calls.some((call) => call.channel === EVENT_IPC.create)).toBe(true);
     const createCall = calls.find((call) => call.channel === EVENT_IPC.create)!;
@@ -253,5 +254,76 @@ describe('event-tasks renderer payload', () => {
     expect(root.querySelector('[data-zp-event-tabbar]')).toBeNull();
     expect(root.querySelector('[data-zp-event-panel]')).toBeNull();
     expect(root.querySelector('[data-zp-event-actions]')).toBeNull();
+  });
+
+  it('shows source errors on cards and in the edit form', async () => {
+    document.documentElement.lang = 'zh-CN';
+    document.body.innerHTML = `
+      <main>
+        <div data-automations-content data-zp-event-workspace="/ws" data-zp-event-workspace-identity="identity-1">
+          <div class="header">header</div>
+          <div class="tabs-wrap">
+            <div data-testid="offpeak-tab">
+              <button class="tab-inactive">定时任务</button>
+            </div>
+          </div>
+          <div data-testid="official-content">official</div>
+        </div>
+      </main>`;
+    const catalog: UnitCatalogEntry[] = [
+      {
+        id: EVENT_TASKS_UNIT,
+        title: { zh: '事件任务', en: 'Event tasks' },
+        description: { zh: '', en: '' },
+        defaultEnabled: false,
+        experimental: true,
+        settings: [],
+      },
+    ];
+    const runtime = installRuntime('test', catalog, computeState({ [EVENT_TASKS_UNIT]: true }, {}, catalog));
+    const broken: EventTask = {
+      ...sampleTask,
+      id: 'event-broken',
+      title: '损坏的邮件整理',
+      lastError: '事件源启动失败：缺少必要配置',
+    };
+    const bridge = {
+      list: vi.fn(() => Promise.resolve({ enabled: true, tasks: [broken] })),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      setEnabled: vi.fn(),
+      runNow: vi.fn(),
+      runs: vi.fn(() => Promise.resolve({ runs: [] })),
+      clearSeen: vi.fn(),
+      models: vi.fn(() => Promise.resolve({ providers: [] })),
+      status: vi.fn(() => Promise.resolve({ enabled: true, taskCount: 1, version: 1 })),
+      onChanged: vi.fn(() => () => undefined),
+    };
+    (window as unknown as { zcodeEventTasks: typeof bridge }).zcodeEventTasks = bridge;
+    rendererPayload(undefined, {});
+    await wait(120);
+
+    const root = document.querySelector<HTMLElement>('[data-automations-content]')!;
+    root.querySelector<HTMLButtonElement>('[data-testid="event-tasks-tab"]')!.click();
+    await wait(80);
+    const card = root.querySelector<HTMLElement>('[data-testid="event-task-card"]')!;
+    expect(card.textContent).toContain('异常');
+    expect(card.querySelector('.zpe-card-status')!.getAttribute('title')).toContain('缺少必要配置');
+
+    card.click();
+    await wait(80);
+    const form = root.querySelector<HTMLElement>('[data-testid="event-tasks-form"]')!;
+    expect(form).not.toBeNull();
+    expect(root.textContent).toContain('最近错误：事件源启动失败：缺少必要配置');
+    const historyButton = root.querySelector<HTMLButtonElement>('[data-testid="event-form-history"]')!;
+    expect(historyButton).not.toBeNull();
+    historyButton.click();
+    await wait(80);
+    expect(root.textContent).toContain('运行历史');
+
+    runtime.apply({ flags: { [EVENT_TASKS_UNIT]: false }, values: {} });
+    window.dispatchEvent(new Event('zp:change'));
+    await wait(100);
   });
 });
