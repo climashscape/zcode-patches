@@ -188,6 +188,19 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
     `${ID} GitPane mode bar`,
   );
 
+  const sourceSelectOld =
+    '(0,$.jsxs)(ev,{value:j.id,onValueChange:ee,children:[(0,$.jsx)(nv,{className:`max-w-full`,size:`lg`,children:(0,$.jsx)(tv,{})}),(0,$.jsx)(rv,{align:`start`,children:n.sourceOptions.map(e=>(0,$.jsx)(iv,{value:e.id,disabled:e.disabled,children:g.formatMessage({id:R2n(e.id)})},e.id))})]})';
+  const sourceBar = `(__zpGW?.renderSourceBar?.({sourceId:j.id,options:n.sourceOptions.map(e=>({id:e.id,label:g.formatMessage({id:R2n(e.id)}),disabled:e.disabled})),onSelect:ee})??${sourceSelectOld})`;
+  replaceLiteral(ctx, renderer, sourceSelectOld, sourceBar, `${ID} source bar`);
+
+  replaceLiteral(
+    ctx,
+    renderer,
+    '[i,a]=(0,Q.useState)(`branch`),o=loe(',
+    `[i,a]=(0,Q.useState)(${ctx.flag()}?\`unstaged\`:\`branch\`),o=loe(`,
+    `${ID} side pane default source`,
+  );
+
   const cardPropsOld =
     '(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0})';
   const cardPropsNew =
@@ -302,8 +315,8 @@ export const gitWorkbench: PatchUnit = {
   id: ID,
   title: { zh: 'Git 更改与历史', en: 'Git changes and history' },
   description: {
-    zh: '把审查侧栏扩展为「更改 | 历史」双模式：逐文件暂存/取消暂存/丢弃、提交详情与文件 diff、历史搜索筛选、从提交创建分支，并让分支菜单与 Quick Pick 直达历史。',
-    en: 'Extends the Review side pane with Changes and History modes: per-file stage/unstage/discard, commit details with file diffs, history search and branch filtering, create-branch-from-commit, and direct History entry from the branch menu and Quick Pick.',
+    zh: '把审查侧栏扩展为「更改 | 历史」双模式：来源改为按钮行（未暂存｜已暂存｜上一轮更改｜全部分支更改，默认未暂存）、逐文件暂存/取消暂存/丢弃、提交详情与文件 diff、历史搜索筛选、从提交创建分支，并让分支菜单与 Quick Pick 直达历史。',
+    en: 'Extends the Review side pane with Changes and History modes: source buttons (Unstaged, Staged, Last turn, All branch changes; Unstaged by default), per-file stage/unstage/discard, commit details with file diffs, history search and branch filtering, create-branch-from-commit, and direct History entry from the branch menu and Quick Pick.',
   },
   targets: [HOST, RENDERER_JS, RENDERER_CSS],
   optionalEntries: [INTL_ENTRY],

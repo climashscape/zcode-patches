@@ -41,7 +41,7 @@ const HOST_FIXTURE = [
 const RENDERER_FIXTURE = [
   'var Q={useState:()=>[new Set,()=>{}],useMemo:(f)=>f(),useCallback:(f)=>f,useRef:(v)=>({current:v}),useEffect:()=>{}},',
   '  $={jsx:()=>null,jsxs:()=>null},J=()=>({intl:{formatMessage:()=>({})}}),vp=()=>({}),ZL=()=>({}),HL=()=>({}),pp=()=>({}),',
-  '  Nd=()=>({gitService:{}}),sBe="git-pane",G0n=new Set,DR=()=>null,NR=()=>null,iv=1,ov=1,av=1,sv=1,cv=1,X=1,mu=1,ll=1,',
+  '  Nd=()=>({gitService:{}}),sBe="git-pane",G0n=new Set,DR=()=>null,NR=()=>null,ev=1,nv=1,tv=1,rv=1,iv=1,ov=1,av=1,sv=1,cv=1,X=1,mu=1,ll=1,',
   '  pS=1,OI=1,kI=1,AI=1,jI=1,MI=1,Z=()=>undefined,zc=1,pl=1,el=1,Pl=1,F0n=()=>null,k0n=()=>"x",zc=1,xl=1,uu=1,bl=1,',
   '  l={openReviewTab:()=>I(Vn)},I=(f)=>f,de=!1,Ne=()=>{},He=()=>{};',
   'function iDt(e,t={}){let n=t.rowHeight??XEt,r=t.laneGap??ZEt,i=t.lanePadding??QEt,a=t.topPadding??$Et,o=t.bottomPadding??eDt,{vertices:s,vertexByHash:c,branchLines:l}=YEt(e);return{rows:[],paths:[],width:0,height:0,rowHeight:n}}',
@@ -58,9 +58,10 @@ const RENDERER_FIXTURE = [
   '  (0,Q.useEffect)(()=>{E.current+=1},[n.revision,t]);',
   '  let I=(0,Q.useCallback)(()=>{},[w,h,t]);',
   '  return(0,$.jsxs)(`section`,{"data-testid":sBe,"data-review-source":j.id===`last-turn`?`agent-turn`:`repository`,className:`flex h-full min-h-0 flex-col bg-background`,children:[n.summary.isRepository?(0,$.jsxs)(`div`,{"data-testid":`git-repository-actions`,className:`flex items-center justify-between gap-2 border-b border-border p-2`,children:[(0,$.jsx)(`div`,{"data-testid":`git-current-branch`,className:`min-w-0`,children:(0,$.jsx)(DR,{workspacePath:t,gitSummary:n.summary,onRefreshGit:d})}),(0,$.jsx)(NR,{workspacePath:t,workspaceIdentity:p,gitSummary:n.summary,onRefreshGit:d})]},JSON.stringify([p,m,t])):null,',
-  '  (0,$.jsx)(`div`,{className:`flex items-center justify-between gap-3 p-3`,children:(0,$.jsx)(`span`,{children:`toolbar`})}),',
+  '  (0,$.jsxs)(`div`,{className:`flex items-center justify-between gap-3 p-3`,children:[(0,$.jsxs)(ev,{value:j.id,onValueChange:ee,children:[(0,$.jsx)(nv,{className:`max-w-full`,size:`lg`,children:(0,$.jsx)(tv,{})}),(0,$.jsx)(rv,{align:`start`,children:n.sourceOptions.map(e=>(0,$.jsx)(iv,{value:e.id,disabled:e.disabled,children:g.formatMessage({id:R2n(e.id)})},e.id))})]}),(0,$.jsx)(`div`,{className:`flex items-center gap-2`,children:(0,$.jsxs)(X,{type:`button`,variant:`ghost`,size:`lg`,disabled:n.loading,onClick:d,children:[(0,$.jsx)(cu,{className:Z(`size-3.5`,n.loading&&`animate-spin`)}),g.formatMessage({id:`git.action.refresh`})]})})]}),',
   '  (0,$.jsx)(`div`,{className:`min-h-0 flex-1`,children:N.length>0?(0,$.jsx)(`div`,{children:N.map(t=>(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0}))}):(0,$.jsxs)(`div`,{className:`flex h-full flex-col items-center justify-center px-6 text-center`,children:[(0,$.jsx)(ll,{className:`size-8 text-foreground-subtlest`}),(0,$.jsxs)(`div`,{className:`mt-3 flex items-center gap-1`,children:[(0,$.jsx)(`p`,{className:`text-ui-base font-medium text-foreground`,children:F.title}),`help`in F?F.help:null]}),(0,$.jsx)(`p`,{className:`mt-1 text-ui-base text-foreground-subtle`,children:F.description})]})})]})}',
   'var pick=(l)=>{let u=[{id:`add-review-tab`,sectionId:`panels`,titleId:`quickPick.command.addReviewTab`,icon:`diff`,keywords:[`add`,`review`,`diff`,`changes`,`添加审查`,`审查标签`,`变更`],run:l.openReviewTab},{id:`settings`,sectionId:`configure`}];return u};',
+  'function o4n({source:e,...t}){let[n,r]=(0,Q.useState)(0),[i,a]=(0,Q.useState)(`branch`),o=loe({workspacePath:e.workspacePath});return null}',
   'let Bn=(0,Q.useCallback)(()=>{de||He()},[He,de]),Vn=(0,Q.useCallback)(()=>{de||Ne()},[Ne,de]),Vv=1;',
 ].join('\n');
 
@@ -101,6 +102,13 @@ describe(`${ID} unit build`, () => {
     expect(js).toContain('__zpGW=globalThis.__zcodePatchesGitWorkbench?.usePane(');
     expect(js).toContain('"data-zp-git-mode":__zpGW?.mode??"changes"');
     expect(js).toContain('__zpGW?.renderModeBar?.({sourceId:M.id,changes:N,loading:n.loading})');
+    expect(js).toContain(
+      '__zpGW?.renderSourceBar?.({sourceId:j.id,options:n.sourceOptions.map(e=>({id:e.id,label:g.formatMessage({id:R2n(e.id)}),disabled:e.disabled})),onSelect:ee})',
+    );
+    expect(js).toContain('??(0,$.jsxs)(ev,{value:j.id,onValueChange:ee');
+    expect(js).toContain(
+      '[i,a]=(0,Q.useState)(globalThis.__zcodePatches?.flags?.["git-workbench"]===true?`unstaged`:`branch`),o=loe(',
+    );
     expect(js).toContain('__zpGW?.renderRowControls?.({change:e,sourceId:__zpSource})');
     expect(js).toContain('__zpGW?.renderRowMenu?.({change:e,sourceId:__zpSource})');
     expect(js).toContain('__zpGW?.renderHistory?.({');
@@ -117,6 +125,8 @@ describe(`${ID} unit build`, () => {
     expect(css).toContain('html[data-zp-on~="git-workbench"]');
     expect(css).toContain('data-zp-git-history');
     expect(css).toContain('data-zp-git-modebar');
+    expect(css).toContain('.zp-gw-sources');
+    expect(css).toContain('.zp-gw-source-active');
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
 

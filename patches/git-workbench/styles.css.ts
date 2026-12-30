@@ -55,6 +55,62 @@ section[data-testid="git-pane"] [data-zp-git-modebar] {
   box-shadow: 0 1px 2px -1px color-mix(in oklab, var(--color-foreground) 18%, transparent);
 }
 
+.zp-gw-sources {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--color-background) 70%, var(--color-surface));
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-sizing: border-box;
+}
+
+.zp-gw-sources::-webkit-scrollbar {
+  display: none;
+}
+
+.zp-gw-source {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-foreground-subtle);
+  font-family: var(--font-sans);
+  font-size: var(--text-ui-sm);
+  line-height: 26px;
+  cursor: default;
+  outline: none;
+  white-space: nowrap;
+}
+
+.zp-gw-source:hover:not([disabled]):not(.zp-gw-source-active) {
+  color: var(--color-foreground);
+  background: var(--color-hover);
+}
+
+.zp-gw-source:focus-visible {
+  box-shadow: 0 0 0 1px var(--color-ring);
+}
+
+.zp-gw-source-active,
+.zp-gw-source-active:hover {
+  background: var(--color-selected);
+  color: var(--color-foreground);
+  box-shadow: 0 1px 2px -1px color-mix(in oklab, var(--color-foreground) 18%, transparent);
+}
+
+.zp-gw-source[disabled] {
+  opacity: 0.48;
+}
+
 .zp-gw-bulk {
   display: flex;
   min-width: 0;

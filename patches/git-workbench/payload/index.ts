@@ -7,8 +7,19 @@ import type { ChangeLike, HistoryRenderProps, PaneArgs, PaneMode, WorkbenchHost 
 type DiscardTarget = { change: ChangeLike; sourceId: string };
 type StatusState = { kind: 'info' | 'error'; text: string } | null;
 
+interface SourceBarOption {
+  id: string;
+  label: string;
+  disabled?: boolean;
+}
+
 interface PaneApi {
   mode: PaneMode;
+  renderSourceBar(args: {
+    sourceId?: string;
+    options: readonly SourceBarOption[];
+    onSelect: (sourceId: string) => void;
+  }): unknown;
   renderModeBar(args?: { sourceId?: string; changes?: readonly ChangeLike[]; loading?: boolean }): unknown;
   renderHistory(props: HistoryRenderProps): unknown;
   renderRowControls(args: { change: ChangeLike; sourceId: string }): unknown;
@@ -28,7 +39,15 @@ declare global {
 }
 
 const UNIT_ID = 'git-workbench';
+// Ordered by how often each source is used in the agent review loop:
+// working tree, index, last agent turn, then the widest branch comparison.
+const SOURCE_ORDER = ['unstaged', 'staged', 'last-turn', 'branch'];
 let openGitHandler: (() => void) | null = null;
+
+function sourceRank(id: string): number {
+  const index = SOURCE_ORDER.indexOf(id);
+  return index < 0 ? SOURCE_ORDER.length : index;
+}
 
 function isEnabled(): boolean {
   return globalThis.__zcodePatches?.flags?.[UNIT_ID] === true;
@@ -171,6 +190,46 @@ export default function install(host: WorkbenchHost, _data: unknown): void {
       if (!target) return;
       setPendingDiscard(null);
       void perform('discard', [target.change.path]);
+    };
+
+    const renderSourceBar = ({
+      sourceId,
+      options,
+      onSelect,
+    }: {
+      sourceId?: string;
+      options: readonly SourceBarOption[];
+      onSelect: (sourceId: string) => void;
+    }): unknown => {
+      if (!enabled) return null;
+      const ordered = [...options].sort((a, b) => sourceRank(a.id) - sourceRank(b.id));
+      return e(
+        'div',
+        {
+          className: 'zp-gw-sources',
+          'data-zp-git-sources': 'true',
+          role: 'tablist',
+        },
+        ordered.map((option) =>
+          e(
+            'button',
+            {
+              key: option.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': option.id === sourceId,
+              'data-zp-source-id': option.id,
+              disabled: option.disabled === true,
+              className: `zp-gw-source${option.id === sourceId ? ' zp-gw-source-active' : ''}`,
+              onClick: () => {
+                if (option.disabled || option.id === sourceId) return;
+                onSelect(option.id);
+              },
+            },
+            option.label,
+          ),
+        ),
+      );
     };
 
     const renderModeBar = (): unknown => {
@@ -435,6 +494,7 @@ export default function install(host: WorkbenchHost, _data: unknown): void {
 
     return {
       mode: enabled ? mode : 'changes',
+      renderSourceBar,
       renderModeBar,
       renderHistory,
       renderRowControls,
