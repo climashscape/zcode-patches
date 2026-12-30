@@ -145,6 +145,9 @@ function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Har
       listeners.push(listener);
       return () => void listeners.splice(listeners.indexOf(listener), 1);
     },
+    requestSuggestion: () => Promise.resolve({ accepted: false, reason: 'test' }),
+    cancelSuggestion: () => Promise.resolve(false),
+    onSuggestionResult: () => () => undefined,
   };
   (globalThis as { zcodePatches?: PatchBridge }).zcodePatches = bridge;
   installRuntime('0.1.0', CATALOG, state);
@@ -172,6 +175,9 @@ const fakeBridge = (): PatchBridge => ({
   clearSecret: () => Promise.reject(new Error('unexpected write')),
   getModelCatalog: () => Promise.resolve({ providers: [] }),
   onStateChanged: () => () => undefined,
+  requestSuggestion: () => Promise.resolve({ accepted: false, reason: 'test' }),
+  cancelSuggestion: () => Promise.resolve(false),
+  onSuggestionResult: () => () => undefined,
 });
 
 const page = (): HTMLElement => document.querySelector<HTMLElement>('[data-testid="settings-page"]')!;
