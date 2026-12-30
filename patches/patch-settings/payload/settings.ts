@@ -2,6 +2,7 @@ import type { PatchBridge, RuntimeState, SettingsView } from '../../../src/paylo
 import { flag } from '../../../src/payload-kit/flags.js';
 import { currentLocale } from '../../../src/payload-kit/i18n.js';
 import { h, svgIcon } from './dom.js';
+import { pagesForCatalog } from './pages.js';
 import { buildPanel } from './panel.js';
 import { stringsFor } from './strings.js';
 
@@ -11,8 +12,6 @@ const PAGE = '[data-testid="settings-page"]';
 const NAV_ITEM = '[data-settings-section-nav]';
 const NATIVE_GROUP = '[role="group"][aria-labelledby^="settings-sidebar-group-"]';
 const LABEL_ID = 'zp-settings-group-label';
-/** A rounded square with a plus: something added to the app. Drawn to match the host's 24-unit outline icons. */
-const ICON = '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/>';
 
 /** Class strings of the host's own sidebar, read from the live page so the section restyles with it. */
 interface NavStyle {
@@ -78,29 +77,44 @@ function mount(
 
   const strings = stringsFor(currentLocale());
   const style = readNavStyle(root);
-  const button = h(
-    'button',
-    {
-      class: style.off,
-      attrs: { type: 'button', 'aria-label': strings.heading, 'data-zp-settings-nav': '' },
-    },
-    h('span', { class: 'flex size-4 shrink-0 items-center justify-center text-current' }, svgIcon(ICON)),
-    h(
-      'span',
-      { class: 'min-w-0 flex-1' },
-      h('span', { class: 'truncate text-ui-base text-foreground' }, strings.heading),
-    ),
-  );
+  let view = viewOf(globalThis.__zcodePatches);
+  const pages = pagesForCatalog(view.catalog);
+  const pageButtons = new Map<string, HTMLButtonElement>();
   const group = h(
     'div',
     { class: style.group, attrs: { role: 'group', 'aria-labelledby': LABEL_ID } },
     h('div', { class: style.label, attrs: { id: LABEL_ID } }, strings.navGroup),
-    button,
+    ...pages.map(({ def }) => {
+      const label = def.label[currentLocale()];
+      const button = h(
+        'button',
+        {
+          class: style.off,
+          attrs: {
+            type: 'button',
+            'aria-label': label,
+            'data-zp-settings-nav': '',
+            'data-zp-settings-page': def.id,
+          },
+        },
+        h(
+          'span',
+          { class: 'flex size-4 shrink-0 items-center justify-center text-current' },
+          svgIcon(def.icon),
+        ),
+        h(
+          'span',
+          { class: 'min-w-0 flex-1' },
+          h('span', { class: 'truncate text-ui-base text-foreground' }, label),
+        ),
+      );
+      pageButtons.set(def.id, button);
+      return button;
+    }),
   );
   list.append(group);
   main.setAttribute('data-zp-native', '');
 
-  let view = viewOf(globalThis.__zcodePatches);
   const panel = buildPanel({
     view,
     bridge,
@@ -113,8 +127,31 @@ function mount(
   /** The host button that is active by React's state, parked while the patch section is shown. */
   let parked: { button: HTMLElement; className: string } | undefined;
   const isOpen = (): boolean => root.getAttribute('data-zp-settings') === 'open';
-  const setOpen = (open: boolean): void => {
-    if (open) {
+  const markPage = (pageId: string): void => {
+    for (const [id, button] of pageButtons) {
+      const active = id === pageId;
+      button.className = active ? style.on : style.off;
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+  };
+  const close = (): void => {
+    if (!isOpen()) return;
+    root.removeAttribute('data-zp-settings');
+    if (parked) {
+      parked.button.className = parked.className;
+      parked.button.setAttribute('aria-current', 'page');
+      parked = undefined;
+    }
+    for (const button of pageButtons.values()) {
+      button.className = style.off;
+      button.removeAttribute('aria-current');
+    }
+  };
+  const openPage = (pageId: string): void => {
+    const activeId = pages.some((page) => page.def.id === pageId) ? pageId : pages[0]!.def.id;
+    const opening = !isOpen();
+    if (opening) {
       root.setAttribute('data-zp-settings', 'open');
       const current = nav.querySelector<HTMLElement>(`${NAV_ITEM}[aria-current="page"]`);
       if (current) {
@@ -122,31 +159,21 @@ function mount(
         current.className = style.off;
         current.removeAttribute('aria-current');
       }
-    } else {
-      root.removeAttribute('data-zp-settings');
-      if (parked) {
-        parked.button.className = parked.className;
-        parked.button.setAttribute('aria-current', 'page');
-        parked = undefined;
-      }
     }
-    button.className = open ? style.on : style.off;
-    if (open) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
-    if (open) {
-      panel.refreshModelCatalog();
-      panel.root.scrollTop = 0;
-    }
+    markPage(activeId);
+    panel.showPage(activeId);
+    panel.root.scrollTop = 0;
+    if (opening) panel.refreshModelCatalog();
   };
 
   const onNavClick = (event: Event): void => {
-    if (isOpen() && event.target instanceof Node && !button.contains(event.target)) setOpen(false);
+    if (isOpen() && event.target instanceof Node && !group.contains(event.target)) close();
   };
   const onPageAttribute = (): void => {
     // The host switched section on its own (search, deep link) and has already restyled its buttons.
     if (isOpen()) {
       parked = undefined;
-      setOpen(false);
+      close();
     }
   };
   const onState = (state: RuntimeState): void => {
@@ -155,7 +182,9 @@ function mount(
   };
   const offState = bridge.onStateChanged(onState);
   nav.addEventListener('click', onNavClick, true);
-  button.addEventListener('click', () => setOpen(true));
+  for (const [pageId, button] of pageButtons) {
+    button.addEventListener('click', () => openPage(pageId));
+  }
   const attributes = new MutationObserver(onPageAttribute);
   attributes.observe(root, { attributes: true, attributeFilter: ['data-active-section'] });
   void bridge.getSettings().then(
@@ -171,7 +200,7 @@ function mount(
       attributes.disconnect();
       offState();
       nav.removeEventListener('click', onNavClick, true);
-      setOpen(false);
+      close();
       panel.dispose();
       group.remove();
       panel.root.remove();

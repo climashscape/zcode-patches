@@ -59,6 +59,15 @@ const CATALOG: UnitCatalogEntry[] = [
   },
 ];
 
+const unitEntry = (id: string): UnitCatalogEntry => ({
+  id,
+  title: { zh: id, en: id },
+  description: { zh: '', en: '' },
+  defaultEnabled: true,
+  experimental: false,
+  settings: [],
+});
+
 const OFF = 'btn text-remote-foreground-muted hover:bg-surface-hover hover:text-foreground';
 const ON = 'btn bg-surface-hover text-foreground';
 
@@ -85,9 +94,14 @@ const DEFAULTS: RuntimeState = {
   values: { 'demo.where': 'top', 'demo.count': 3, 'demo.name': 'x' },
 };
 
-const viewOf = (state: RuntimeState, secretsSet: string[] = [], problems: string[] = []): SettingsView => ({
+const viewOf = (
+  catalog: UnitCatalogEntry[],
+  state: RuntimeState,
+  secretsSet: string[] = [],
+  problems: string[] = [],
+): SettingsView => ({
   version: '0.1.0',
-  catalog: CATALOG,
+  catalog,
   state,
   secretsSet,
   problems,
@@ -106,10 +120,15 @@ interface Harness {
   change: (state: RuntimeState) => void;
 }
 
-function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Harness {
+function mount(
+  lang = 'en',
+  modelCatalog: ModelCatalog = { providers: [] },
+  catalog: UnitCatalogEntry[] = CATALOG,
+  initial: RuntimeState = DEFAULTS,
+): Harness {
   document.body.innerHTML = PAGE;
   document.documentElement.lang = lang;
-  let state = { ...DEFAULTS };
+  let state = { ...initial };
   let secrets: string[] = [];
   const listeners: Array<(state: RuntimeState) => void> = [];
   const apply = (next: SettingsView): SettingsView => {
@@ -122,6 +141,7 @@ function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Har
     Promise.resolve(
       apply(
         viewOf(
+          catalog,
           {
             flags: { ...state.flags, ...patch.units } as RuntimeState['flags'],
             values: { ...state.values, ...patch.values } as RuntimeState['values'],
@@ -131,12 +151,12 @@ function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Har
       ),
     ),
   );
-  const setSecret = vi.fn((key: string) => Promise.resolve(apply(viewOf({ ...state }, [key]))));
-  const clearSecret = vi.fn(() => Promise.resolve(apply(viewOf({ ...state }, []))));
+  const setSecret = vi.fn((key: string) => Promise.resolve(apply(viewOf(catalog, { ...state }, [key]))));
+  const clearSecret = vi.fn(() => Promise.resolve(apply(viewOf(catalog, { ...state }, []))));
   const getModelCatalog = vi.fn(() => Promise.resolve(modelCatalog));
   const bridge: PatchBridge = {
-    stateSync: () => ({ ...viewOf(state, secrets), flags: state.flags, values: state.values }),
-    getSettings: () => Promise.resolve(viewOf(state, secrets)),
+    stateSync: () => ({ ...viewOf(catalog, state, secrets), flags: state.flags, values: state.values }),
+    getSettings: () => Promise.resolve(viewOf(catalog, state, secrets)),
     updateSettings,
     setSecret,
     clearSecret,
@@ -150,7 +170,7 @@ function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Har
     onSuggestionResult: () => () => undefined,
   };
   (globalThis as { zcodePatches?: PatchBridge }).zcodePatches = bridge;
-  installRuntime('0.1.0', CATALOG, state);
+  installRuntime('0.1.0', catalog, state);
   // Same order as the real renderer: the runtime unit relays state changes before any section sees them.
   bridge.onStateChanged((next) => globalThis.__zcodePatches?.apply(next));
   stops.push(startSection(bridge, '4.2.0'));
@@ -159,7 +179,7 @@ function mount(lang = 'en', modelCatalog: ModelCatalog = { providers: [] }): Har
     setSecret,
     clearSecret,
     getModelCatalog,
-    change: (next) => void apply(viewOf(next, secrets)),
+    change: (next) => void apply(viewOf(catalog, next, secrets)),
   };
 }
 
@@ -168,8 +188,8 @@ const stops: Array<() => void> = [];
 
 /** The smallest bridge the payload entry accepts; it is never called in the tests that use it. */
 const fakeBridge = (): PatchBridge => ({
-  stateSync: () => ({ ...viewOf(DEFAULTS), flags: DEFAULTS.flags, values: DEFAULTS.values }),
-  getSettings: () => Promise.resolve(viewOf(DEFAULTS)),
+  stateSync: () => ({ ...viewOf(CATALOG, DEFAULTS), flags: DEFAULTS.flags, values: DEFAULTS.values }),
+  getSettings: () => Promise.resolve(viewOf(CATALOG, DEFAULTS)),
   updateSettings: (patch) => Promise.reject(new Error(`unexpected write ${JSON.stringify(patch)}`)),
   setSecret: () => Promise.reject(new Error('unexpected write')),
   clearSecret: () => Promise.reject(new Error('unexpected write')),
@@ -198,6 +218,7 @@ describe('patch-settings build', () => {
     const js = build.files.get(RENDERER_JS)!;
     expect(css).toContain('/*zcode-patches:patch-settings:begin*/');
     expect(css).toContain('html:not([data-zp-off~="patch-settings"]) .zp-panel{');
+    expect(css).toContain('html:not([data-zp-off~="patch-settings"]) .zp-page{');
     expect(css).toContain('html:not([data-zp-off~="patch-settings"]) [data-zp-settings-panel]{');
     expect(css).toContain(
       'html:not([data-zp-off~="patch-settings"]) [data-zp-settings="open"] [data-zp-settings-panel]{',
@@ -242,7 +263,7 @@ describe('patch-settings section', () => {
     expect(group.className).toBe('space-y-1');
     expect(group.firstElementChild?.className).toBe('px-2.5 pb-1');
     expect(button.className).toBe(OFF);
-    expect(button.getAttribute('aria-label')).toBe('Patch settings');
+    expect(button.getAttribute('aria-label')).toBe('Other');
     expect(button.querySelector('svg path')?.getAttribute('d')).toBe('M12 8v8M8 12h8');
     const panel = page().querySelector<HTMLElement>('[data-zp-settings-panel]')!;
     expect(panel.textContent).toContain('zcode-patches 0.1.0 · ZCode 4.2.0');
@@ -254,8 +275,87 @@ describe('patch-settings section', () => {
 
   it('follows the interface language', () => {
     mount('zh-CN');
-    expect(navButton().getAttribute('aria-label')).toBe('补丁设置');
+    expect(navButton().getAttribute('aria-label')).toBe('其他');
+    expect(page().querySelector('.zp-head h2')?.textContent).toBe('其他');
     expect(page().querySelector('.zp-unit-title')?.textContent).toBe('演示实验');
+  });
+
+  it('splits units into semantic sidebar pages and switches pages without closing', () => {
+    const catalog = [
+      'db-watch',
+      'sidebar-appearance',
+      'conversation-window',
+      'longshot',
+      'git-workbench',
+      'env-browser',
+      'demo',
+    ].map(unitEntry);
+    const state: RuntimeState = {
+      flags: Object.fromEntries([['patch-settings', true], ...catalog.map((unit) => [unit.id, true])]),
+      values: {},
+    };
+    mount('en', { providers: [] }, catalog, state);
+    const buttons = [...page().querySelectorAll<HTMLButtonElement>('[data-zp-settings-nav]')];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'General',
+      'Interface',
+      'Conversation',
+      'Content',
+      'Workspaces',
+      'Environment',
+      'Other',
+    ]);
+    expect(buttons.map((button) => button.getAttribute('data-zp-settings-page'))).toEqual([
+      'general',
+      'interface',
+      'conversation',
+      'content',
+      'workspaces',
+      'environment',
+      'other',
+    ]);
+    const pageOf = (id: string): HTMLElement =>
+      page().querySelector<HTMLElement>(`[data-zp-settings-page-content="${id}"]`)!;
+    const unitsOf = (id: string): Array<string | null> =>
+      Array.from(pageOf(id).querySelectorAll('[data-zp-unit]'), (element) =>
+        element.getAttribute('data-zp-unit'),
+      );
+    expect(unitsOf('general')).toEqual(['db-watch']);
+    expect(unitsOf('interface')).toEqual(['sidebar-appearance']);
+    expect(unitsOf('conversation')).toEqual(['conversation-window']);
+    expect(unitsOf('content')).toEqual(['longshot']);
+    expect(unitsOf('workspaces')).toEqual(['git-workbench']);
+    expect(unitsOf('environment')).toEqual(['env-browser']);
+    expect(unitsOf('other')).toEqual(['demo']);
+    expect(pageOf('general').hidden).toBe(false);
+    for (const id of ['interface', 'conversation', 'content', 'workspaces', 'environment', 'other']) {
+      expect(pageOf(id).hidden).toBe(true);
+    }
+
+    click(buttons[1]!);
+    expect(page().getAttribute('data-zp-settings')).toBe('open');
+    expect(buttons[1]!.className).toBe(ON);
+    expect(buttons[1]!.getAttribute('aria-current')).toBe('page');
+    expect(buttons[0]!.className).toBe(OFF);
+    expect(pageOf('general').hidden).toBe(true);
+    expect(pageOf('interface').hidden).toBe(false);
+    expect(page().querySelector('.zp-head h2')?.textContent).toBe('Interface');
+
+    click(buttons[2]!);
+    expect(page().getAttribute('data-zp-settings')).toBe('open');
+    expect(buttons[2]!.className).toBe(ON);
+    expect(buttons[1]!.className).toBe(OFF);
+    expect(buttons[1]!.hasAttribute('aria-current')).toBe(false);
+    expect(pageOf('interface').hidden).toBe(true);
+    expect(pageOf('conversation').hidden).toBe(false);
+    expect(page().querySelector('.zp-head h2')?.textContent).toBe('Conversation');
+
+    click(native('agent'));
+    expect(page().hasAttribute('data-zp-settings')).toBe(false);
+    expect(buttons.every((button) => button.className === OFF)).toBe(true);
+    expect(buttons.some((button) => button.hasAttribute('aria-current'))).toBe(false);
+    expect(native('general').className).toBe(ON);
+    expect(native('general').getAttribute('aria-current')).toBe('page');
   });
 
   it('opens on click, parks the active host button, and restores it when a host section is chosen', () => {

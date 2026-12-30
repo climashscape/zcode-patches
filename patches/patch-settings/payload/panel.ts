@@ -8,6 +8,7 @@ import type {
   UnitCatalogEntry,
 } from '../../../src/payload-kit/settings.js';
 import { h } from './dom.js';
+import { pagesForCatalog } from './pages.js';
 import type { Strings } from './strings.js';
 
 const DEBOUNCE_MS = 600;
@@ -26,6 +27,8 @@ export interface Panel {
   root: HTMLElement;
   /** Move a newer view into the existing controls without rebuilding them. */
   update(view: SettingsView): void;
+  /** Show one page of the section; unknown ids fall back to the first page. */
+  showPage(pageId: string): void;
   /** Re-read the model catalog for dynamic model selects. */
   refreshModelCatalog(): void;
   dispose(): void;
@@ -416,10 +419,29 @@ export function buildPanel(input: PanelInput): Panel {
     problems.hidden = messages.length === 0;
   }
 
+  const pages = pagesForCatalog(input.view.catalog);
+  const heading = h('h2', undefined, text(pages[0]!.def.label));
+  const pageRoots = new Map<string, HTMLElement>();
+  for (const page of pages) {
+    pageRoots.set(
+      page.def.id,
+      h(
+        'div',
+        { class: 'zp-page', dataset: { zpSettingsPageContent: page.def.id } },
+        ...page.units.map(buildUnit),
+      ),
+    );
+  }
+  function showPage(pageId: string): void {
+    const def = pages.find((page) => page.def.id === pageId)?.def ?? pages[0]!.def;
+    heading.textContent = text(def.label);
+    for (const [id, page] of pageRoots) page.hidden = id !== def.id;
+  }
+
   const head = h(
     'header',
     { class: 'zp-head' },
-    h('h2', undefined, strings.heading),
+    heading,
     h('span', { class: 'zp-badge' }, `zcode-patches ${input.view.version} · ZCode ${input.clientVersion}`),
   );
   const root = h(
@@ -428,15 +450,17 @@ export function buildPanel(input: PanelInput): Panel {
     h(
       'div',
       { class: input.frameClass },
-      h('div', { class: 'zp-panel' }, head, problems, ...input.view.catalog.map(buildUnit)),
+      h('div', { class: 'zp-panel' }, head, problems, ...pageRoots.values()),
     ),
   );
 
+  showPage(pages[0]!.def.id);
   update(input.view);
   refreshModelCatalog();
   return {
     root,
     update,
+    showPage,
     refreshModelCatalog,
     dispose() {
       for (const timer of timers) clearTimeout(timer);

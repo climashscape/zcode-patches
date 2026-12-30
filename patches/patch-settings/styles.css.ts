@@ -32,6 +32,17 @@ export default `
   gap: 2rem;
 }
 
+.zp-page {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  min-width: 0;
+}
+
+.zp-page[hidden] {
+  display: none;
+}
+
 .zp-head {
   display: flex;
   flex-wrap: wrap;
