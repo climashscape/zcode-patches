@@ -169,7 +169,7 @@ function icon(paths: string[], options: { size?: number; strokeWidth?: number } 
   svg.setAttribute('height', String(size));
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', String(options.strokeWidth ?? 1.33));
+  svg.setAttribute('stroke-width', String(options.strokeWidth ?? 2));
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
@@ -700,7 +700,6 @@ function cardStatus(task: EventTask): {
   label: string;
   paths: string[];
   className: string;
-  dimmed: boolean;
   title: string;
 } {
   if (!task.enabled) {
@@ -708,17 +707,7 @@ function cardStatus(task: EventTask): {
       label: pick('已停用', 'Disabled'),
       paths: ['M8 5v14', 'M16 5v14'],
       className: 'is-off',
-      dimmed: true,
-      title: statusLabel(task.lastStatus),
-    };
-  }
-  if (task.lastStatus === 'failed') {
-    return {
-      label: statusLabel('failed'),
-      paths: ['M12 4 21 20H3Z', 'M12 10v4', 'M12 17h.01'],
-      className: 'is-failed',
-      dimmed: true,
-      title: task.lastError || statusLabel('failed'),
+      title: task.lastError || statusLabel(task.lastStatus),
     };
   }
   if (task.lastStatus === 'running' || task.lastStatus === 'starting') {
@@ -726,15 +715,38 @@ function cardStatus(task: EventTask): {
       label: statusLabel(task.lastStatus),
       paths: ['M8 5v14l11-7z'],
       className: 'is-running',
-      dimmed: false,
       title: statusLabel(task.lastStatus),
+    };
+  }
+  // Source startup failures and ctx.reportError set lastError without touching
+  // lastStatus, so surface the error even when the last run did not fail.
+  if (task.lastStatus === 'failed' || task.lastError) {
+    return {
+      label: task.lastStatus === 'failed' ? statusLabel('failed') : pick('异常', 'Error'),
+      paths: ['M12 4 21 20H3Z', 'M12 10v4', 'M12 17h.01'],
+      className: 'is-failed',
+      title:
+        task.lastStatus === 'failed'
+          ? task.lastError ||
+            pick('上次运行失败，打开运行历史查看详情', 'Last run failed; open run history for details')
+          : task.lastError || statusLabel('failed'),
+    };
+  }
+  if (task.lastStatus === 'skipped') {
+    return {
+      label: statusLabel('skipped'),
+      paths: ['M12 4 21 20H3Z', 'M12 10v4', 'M12 17h.01'],
+      className: 'is-warning',
+      title: pick(
+        '上次触发已跳过，打开运行历史查看原因',
+        'Last trigger was skipped; open run history for the reason',
+      ),
     };
   }
   return {
     label: pick('已启用', 'Enabled'),
     paths: ['M5 12l4 4L19 6'],
     className: 'is-active',
-    dimmed: false,
     title: statusLabel(task.lastStatus),
   };
 }
@@ -771,7 +783,7 @@ function renderTaskCard(task: EventTask): HTMLElement {
   statusIcon.append(icon(statusInfo.paths));
   status.append(statusIcon, make('span', { text: statusInfo.label }));
   const sourceChip = make('span', {
-    className: `zpe-source-chip${statusInfo.dimmed ? ' is-dimmed' : ''}`,
+    className: 'zpe-source-chip',
     attrs: {
       title: pick(
         `事件源：${summarizeSource(task.source, 'zh')}`,
@@ -786,7 +798,7 @@ function renderTaskCard(task: EventTask): HTMLElement {
     make('span', { className: 'zpe-source-chip-text', text: sourceLabel(task.source) }),
   );
   const runCount = make('span', {
-    className: `zpe-run-count${statusInfo.dimmed ? ' is-dimmed' : ''}`,
+    className: 'zpe-run-count',
     text: pick(`已运行 ${task.runCount} 次`, `Runs: ${task.runCount}`),
     attrs: {
       title: task.lastRunAt
@@ -833,7 +845,7 @@ function renderList(container: HTMLElement): void {
     const head = make('div', { className: 'zpe-list-head' });
     const title = make('h2', { className: 'zpe-list-title' });
     title.append(
-      make('span', { text: pick('已创建事件任务', 'Created event tasks') }),
+      make('span', { text: pick('已创建任务', 'Created tasks') }),
       make('span', { className: 'zpe-count', text: String(tasks.length) }),
     );
     head.append(title);
@@ -926,11 +938,54 @@ function syncRowActions(): void {
   }
 }
 
-function buildField(label: string, control: HTMLElement, hint?: string): HTMLElement {
-  const wrapper = make('label', { className: 'zpe-field' });
+function buildField(label: string, control: HTMLElement, hint?: string, className?: string): HTMLElement {
+  const wrapper = make('label', {
+    className: `zpe-field${className ? ` ${className}` : ''}`,
+  });
   wrapper.append(make('span', { className: 'zpe-field-label', text: label }), control);
   if (hint) wrapper.append(make('span', { className: 'zpe-field-hint', text: hint }));
   return wrapper;
+}
+
+function formSection(title: string, ...children: HTMLElement[]): HTMLElement {
+  const section = make('section', { className: 'zpe-form-section' });
+  section.append(make('h2', { className: 'zpe-form-section-title', text: title }), ...children);
+  return section;
+}
+
+function screenHeader(options: {
+  title: string;
+  subtitle?: string;
+  onBack: () => void;
+  actions?: HTMLElement[];
+}): HTMLElement {
+  const head = make('div', { className: 'zpe-screen-head' });
+  const main = make('div', { className: 'zpe-screen-head-main' });
+  const back = make('button', {
+    className: 'zpe-icon-btn zpe-back-btn',
+    testid: 'event-screen-back',
+    attrs: { 'aria-label': pick('返回', 'Back'), title: pick('返回', 'Back') },
+  });
+  back.type = 'button';
+  back.append(icon(['M19 12H5', 'M12 19l-7-7 7-7']));
+  back.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onBack();
+  });
+  const titles = make('div', { className: 'zpe-screen-titles' });
+  titles.append(make('h1', { className: 'zpe-screen-title', text: options.title }));
+  if (options.subtitle) {
+    titles.append(make('p', { className: 'zpe-screen-subtitle', text: options.subtitle }));
+  }
+  main.append(back, titles);
+  head.append(main);
+  if (options.actions && options.actions.length > 0) {
+    const actions = make('div', { className: 'zpe-screen-actions' });
+    actions.append(...options.actions);
+    head.append(actions);
+  }
+  return head;
 }
 
 function inputValue(
@@ -994,7 +1049,7 @@ function renderSourceFields(
   setDraft: (next: FormDraft) => void,
   updateDraft: (patch: Partial<FormDraft>) => void,
 ): HTMLElement {
-  const box = make('div', { className: 'zpe-trigger-fields' });
+  const box = make('div', { className: 'zpe-field-stack' });
   const modeSelect = selectValue(
     [
       { value: 'code', label: pick('内联脚本（写入任务）', 'Inline script (stored in task)') },
@@ -1007,7 +1062,9 @@ function renderSourceFields(
     },
     'event-source-mode',
   );
-  box.append(buildField(pick('事件源存放方式', 'Source location'), modeSelect));
+  box.append(
+    buildField(pick('事件源存放方式', 'Source location'), modeSelect, undefined, 'zpe-field-compact'),
+  );
 
   if (draft.sourceMode === 'module') {
     const moduleInput = inputValue((value) => updateDraft({ sourceModule: value }), {
@@ -1108,7 +1165,7 @@ function renderModelFields(
   setDraft: (next: FormDraft) => void,
   updateDraft: (patch: Partial<FormDraft>) => void,
 ): HTMLElement {
-  const box = make('div', { className: 'zpe-model-fields' });
+  const box = make('div', { className: 'zpe-field-stack' });
   const providers: EventProviderOption[] = modelsResult?.providers ?? [];
   if (providers.length > 0) {
     const providerKnown = providers.some((item) => item.providerId === draft.providerId);
@@ -1142,7 +1199,8 @@ function renderModelFields(
       },
       'event-model-provider',
     );
-    box.append(buildField(pick('模型供应商', 'Model provider'), providerSelect));
+    const row = make('div', { className: 'zpe-inline-fields zpe-model-row' });
+    row.append(buildField(pick('模型供应商', 'Model provider'), providerSelect));
     const provider = providers.find((item) => item.providerId === draft.providerId);
     if (provider) {
       const models = provider.models;
@@ -1165,7 +1223,7 @@ function renderModelFields(
         },
         'event-model-id',
       );
-      box.append(buildField(pick('模型', 'Model'), modelSelect));
+      row.append(buildField(pick('模型', 'Model'), modelSelect));
       const model = models.find((item) => item.modelId === draft.modelId);
       if (model && model.reasoningLevels.length > 0) {
         const levelKnown = !draft.reasoningLevel || model.reasoningLevels.includes(draft.reasoningLevel);
@@ -1186,9 +1244,11 @@ function renderModelFields(
           (value) => setDraft({ ...draft, reasoningLevel: value }),
           'event-model-level',
         );
-        box.append(buildField(pick('思考档位', 'Reasoning level'), levelSelect));
+        row.append(buildField(pick('思考档位', 'Reasoning level'), levelSelect));
       }
-    } else if (draft.providerId) {
+    }
+    box.append(row);
+    if (!provider && draft.providerId) {
       box.append(
         make('p', {
           className: 'zpe-field-hint',
@@ -1228,21 +1288,62 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     Object.assign(screen.draft, patch);
     formTouched = true;
   };
-  const header = make('div', { className: 'zpe-screen-head' });
-  header.append(
-    makeButton(pick('← 返回', '← Back'), 'zpe-btn zpe-btn-sm', () => openList()),
-    make('h3', {
-      className: 'zpe-section-title',
-      text:
+  const cancelButton = makeButton(pick('取消', 'Cancel'), 'zpe-btn', () => openList(), 'event-form-cancel');
+  const submitButton = makeButton(
+    busy ? pick('保存中…', 'Saving…') : pick('保存', 'Save'),
+    'zpe-btn zpe-btn-primary',
+    () => {
+      if (!busy) void submitForm(screen.draft, screen.mode, screen.taskId);
+    },
+    'event-form-submit',
+  );
+  if (busy) submitButton.disabled = true;
+  const editingTaskId = screen.mode === 'edit' ? screen.taskId : undefined;
+  const editingTask = editingTaskId ? tasks.find((item) => item.id === editingTaskId) : undefined;
+  const headerActions: HTMLElement[] = [];
+  if (editingTaskId) {
+    headerActions.push(
+      makeButton(
+        pick('运行历史', 'Run history'),
+        'zpe-btn',
+        () => openHistory(editingTaskId),
+        'event-form-history',
+      ),
+    );
+  }
+  headerActions.push(cancelButton, submitButton);
+  container.append(
+    screenHeader({
+      title:
         screen.mode === 'create'
           ? pick('新建事件任务', 'New event task')
           : pick('编辑事件任务', 'Edit event task'),
+      subtitle:
+        screen.mode === 'create'
+          ? pick(
+              '事件发生时，会在指定工作区新建会话并执行任务内容。',
+              'When an event fires, a new conversation runs the task prompt in the workspace below.',
+            )
+          : pick(
+              '修改事件源、触发控制或模型权限。',
+              'Edit the event source, trigger control or model permissions.',
+            ),
+      onBack: openList,
+      actions: headerActions,
     }),
   );
-  container.append(header);
   if (formError) container.append(make('div', { className: 'zpe-error', text: formError }));
+  if (editingTask?.lastError) {
+    container.append(
+      make('div', {
+        className: 'zpe-error',
+        text: pick(`最近错误：${editingTask.lastError}`, `Last error: ${editingTask.lastError}`),
+      }),
+    );
+  }
 
   const form = make('div', { className: 'zpe-form', testid: 'event-tasks-form' });
+  const basics = make('div', { className: 'zpe-form-fields' });
 
   const title = inputValue(
     (value) => {
@@ -1254,7 +1355,7 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     },
   );
   title.value = draft.title;
-  form.append(buildField(pick('标题', 'Title'), title));
+  basics.append(buildField(pick('标题', 'Title'), title));
 
   const prompt = inputValue(
     (value) => {
@@ -1270,7 +1371,7 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     },
   );
   prompt.value = draft.prompt;
-  form.append(buildField(pick('任务内容', 'Task prompt'), prompt));
+  basics.append(buildField(pick('任务内容', 'Task prompt'), prompt));
 
   const workspace = inputValue(
     (value) => {
@@ -1279,25 +1380,19 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     { placeholder: '/absolute/workspace/path', testid: 'event-form-workspace' },
   );
   workspace.value = draft.workspacePath;
-  form.append(
+  basics.append(
     buildField(
       pick('工作区路径', 'Workspace path'),
       workspace,
       pick('事件触发后在该工作区新建会话', 'The event creates a new conversation in this workspace'),
     ),
   );
+  form.append(basics);
 
-  const sourceBox = make('div', { className: 'zpe-form-section' });
-  sourceBox.append(
-    make('h4', { className: 'zpe-form-section-title', text: pick('事件定义', 'Event definition') }),
-    renderSourceFields(draft, setDraft, updateDraft),
+  form.append(
+    formSection(pick('事件定义', 'Event definition'), renderSourceFields(draft, setDraft, updateDraft)),
   );
-  form.append(sourceBox);
 
-  const behavior = make('div', { className: 'zpe-form-section' });
-  behavior.append(
-    make('h4', { className: 'zpe-form-section-title', text: pick('触发控制', 'Trigger control') }),
-  );
   const behaviorRow = make('div', { className: 'zpe-inline-fields' });
   const debounce = inputValue(
     (value) => {
@@ -1310,10 +1405,7 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     buildField(
       pick('防抖（毫秒）', 'Debounce (ms)'),
       debounce,
-      pick(
-        `0 – ${MAX_DEBOUNCE_MS}，窗口内多次事件合并处理`,
-        `0–${MAX_DEBOUNCE_MS}; events in the window are merged`,
-      ),
+      pick('窗口内多次事件合并处理', 'Multiple events in the window are merged'),
     ),
   );
   const busySelect = selectValue(
@@ -1344,12 +1436,11 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
   );
   maxQueue.value = draft.maxQueue;
   behaviorRow.append(buildField(pick('排队上限', 'Queue limit'), maxQueue));
-  behavior.append(behaviorRow);
-  form.append(behavior);
+  form.append(formSection(pick('触发控制', 'Trigger control'), behaviorRow));
 
-  const modelSection = make('div', { className: 'zpe-form-section' });
+  const modelSection = make('section', { className: 'zpe-form-section' });
   modelSection.append(
-    make('h4', { className: 'zpe-form-section-title', text: pick('模型与权限', 'Model & permissions') }),
+    make('h2', { className: 'zpe-form-section-title', text: pick('模型与权限', 'Model & permissions') }),
     renderModelFields(draft, setDraft, updateDraft),
   );
   const modeSelect = selectValue(
@@ -1364,70 +1455,63 @@ function renderForm(container: HTMLElement, screen: Extract<Screen, { kind: 'for
     },
     'event-form-mode',
   );
-  modelSection.append(buildField(pick('权限模式', 'Permission mode'), modeSelect));
-  const enabledLabel = make('label', { className: 'zpe-checkbox' });
+  const enabledLabel = make('label', { className: 'zpe-switch' });
   const enabledBox = make('input', { attrs: { type: 'checkbox' }, testid: 'event-form-enabled' });
   enabledBox.checked = draft.enabled;
   enabledBox.addEventListener('change', () => {
     screen.draft.enabled = enabledBox.checked;
     formTouched = true;
   });
+  const switchTrack = make('span', { className: 'zpe-switch-track' });
+  switchTrack.append(make('span', { className: 'zpe-switch-thumb' }));
   enabledLabel.append(
     enabledBox,
+    switchTrack,
     make('span', {
       text: screen.mode === 'create' ? pick('创建后立即启用', 'Enabled') : pick('启用', 'Enabled'),
     }),
   );
-  modelSection.append(enabledLabel);
+  const permissionRow = make('div', { className: 'zpe-permission-row' });
+  permissionRow.append(buildField(pick('权限模式', 'Permission mode'), modeSelect), enabledLabel);
+  modelSection.append(permissionRow);
   form.append(modelSection);
 
-  const footer = make('div', { className: 'zpe-form-footer' });
-  footer.append(
-    makeButton(pick('取消', 'Cancel'), 'zpe-btn', () => openList(), 'event-form-cancel'),
-    makeButton(
-      busy ? pick('保存中…', 'Saving…') : pick('保存', 'Save'),
-      'zpe-btn zpe-btn-primary',
-      () => {
-        if (!busy) void submitForm(screen.draft, screen.mode, screen.taskId);
-      },
-      'event-form-submit',
-    ),
-  );
-  form.append(footer);
   container.append(form);
 }
 
 function renderHistory(container: HTMLElement, taskId: string): void {
   const task = tasks.find((item) => item.id === taskId);
-  const header = make('div', { className: 'zpe-screen-head' });
-  header.append(
-    makeButton(pick('← 返回', '← Back'), 'zpe-btn zpe-btn-sm', () => openList()),
-    make('h3', {
-      className: 'zpe-section-title',
-      text: pick(`运行历史${task ? `：${task.title}` : ''}`, `Run history${task ? `: ${task.title}` : ''}`),
-    }),
-    makeButton(
-      pick('清除已看事件', 'Clear seen events'),
-      'zpe-btn zpe-btn-sm',
-      () => {
-        void bridge()
-          ?.clearSeen(taskId)
-          .then(() => {
-            showNotice(pick('已清除已看事件记录', 'Seen event memory cleared'));
-            void refreshData();
-          })
-          .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
-      },
-      'event-history-clear-seen',
-    ),
+  const clearSeen = makeButton(
+    pick('清除已看事件', 'Clear seen events'),
+    'zpe-btn',
+    () => {
+      void bridge()
+        ?.clearSeen(taskId)
+        .then(() => {
+          showNotice(pick('已清除已看事件记录', 'Seen event memory cleared'));
+          void refreshData();
+        })
+        .catch((error: unknown) => showError(error instanceof Error ? error.message : String(error)));
+    },
+    'event-history-clear-seen',
   );
-  container.append(header);
+  container.append(
+    screenHeader({
+      title: pick('运行历史', 'Run history'),
+      ...(task ? { subtitle: task.title || pick('未命名事件任务', 'Untitled event task') } : {}),
+      onBack: openList,
+      actions: [clearSeen],
+    }),
+  );
   if (notice) container.append(make('div', { className: 'zpe-notice', text: notice }));
   if (errorText) container.append(make('div', { className: 'zpe-error', text: errorText }));
   const runs = runsByTask[taskId] ?? [];
   if (runs.length === 0) {
     container.append(
-      make('div', { className: 'zpe-empty', text: pick('还没有运行记录。', 'No runs recorded yet.') }),
+      make('div', {
+        className: 'zpe-empty zpe-empty-compact',
+        text: pick('还没有运行记录。', 'No runs recorded yet.'),
+      }),
     );
     return;
   }
@@ -1448,7 +1532,7 @@ function renderHistory(container: HTMLElement, taskId: string): void {
       ...(run.finishedAt
         ? [
             make('span', {
-              className: 'zpe-meta-item',
+              className: 'zpe-meta-item zpe-history-duration',
               text: pick(
                 `耗时 ${Math.max(0, Math.round((run.finishedAt - run.startedAt) / 1000))} 秒`,
                 `${Math.max(0, Math.round((run.finishedAt - run.startedAt) / 1000))}s`,
@@ -1461,8 +1545,8 @@ function renderHistory(container: HTMLElement, taskId: string): void {
     if (run.skipReason) {
       item.append(
         make('div', {
-          className: 'zpe-inline-error',
-          text: `${pick('跳过原因', 'Skipped')}: ${run.skipReason}`,
+          className: 'zpe-inline-warning',
+          text: pick(`跳过原因：${run.skipReason}`, `Skipped: ${run.skipReason}`),
         }),
       );
     }
@@ -1485,16 +1569,13 @@ function renderHistory(container: HTMLElement, taskId: string): void {
       item.append(events);
     }
     if (run.sessionId) {
-      const session = makeButton(
-        `${pick('复制会话 ID', 'Copy session ID')}: ${run.sessionId}`,
-        'zpe-btn zpe-btn-sm',
-        () => {
-          void navigator.clipboard?.writeText(run.sessionId ?? '').then(
-            () => showNotice(pick('会话 ID 已复制', 'Session ID copied')),
-            () => showError(pick('复制失败', 'Copy failed')),
-          );
-        },
-      );
+      const session = makeButton(pick('复制会话 ID', 'Copy session ID'), 'zpe-btn zpe-btn-sm', () => {
+        void navigator.clipboard?.writeText(run.sessionId ?? '').then(
+          () => showNotice(pick('会话 ID 已复制', 'Session ID copied')),
+          () => showError(pick('复制失败', 'Copy failed')),
+        );
+      });
+      session.title = run.sessionId;
       item.append(session);
     }
     list.append(item);
