@@ -18,6 +18,9 @@ export const CHANNELS = {
   setSecret: 'zp:set-secret',
   clearSecret: 'zp:clear-secret',
   modelCatalog: 'zp:model-catalog',
+  suggestionRequest: 'zp:suggestion-request',
+  suggestionCancel: 'zp:suggestion-cancel',
+  suggestionResult: 'zp:suggestion-result',
 } as const;
 
 /** Answered synchronously so the renderer has its switches before React renders. */
@@ -39,6 +42,61 @@ export interface SettingsView {
   problems: string[];
 }
 
+export type SuggestionRole = 'user' | 'assistant';
+
+export interface SuggestionMessage {
+  role: SuggestionRole;
+  text: string;
+}
+
+export interface SuggestionSessionOverview {
+  totalRows?: number;
+  firstUserText?: string;
+  goal?: string;
+  plan?: string;
+  lastAssistantState?: string;
+}
+
+export interface SuggestionContext {
+  title: string;
+  mode: string;
+  workspaceName: string;
+  locale: string;
+  messages: SuggestionMessage[];
+  overview?: SuggestionSessionOverview;
+}
+
+/** Renderer to main: one composer hint request; the context is already bounded and scrubbed. */
+export interface SuggestionRequestInput {
+  requestId: string;
+  sessionId: string;
+  contextHash: string;
+  lastMessageId: string;
+  fallbackPlaceholder: string;
+  providerId: string;
+  modelId: string;
+  context: SuggestionContext;
+}
+
+export interface SuggestionAck {
+  accepted: boolean;
+  requestId?: string;
+  reason?: string;
+}
+
+export type SuggestionResultStatus = 'ok' | 'none' | 'rejected' | 'timeout' | 'error';
+
+/** Main to renderer: requestId + sessionId + contextHash let the renderer drop late results. */
+export interface SuggestionResultPayload {
+  requestId: string;
+  sessionId: string;
+  contextHash: string;
+  status: SuggestionResultStatus;
+  suggestion?: string;
+  reason?: string;
+  latencyMs: number;
+}
+
 export interface PatchBridge {
   stateSync(): StateSnapshot;
   getSettings(): Promise<SettingsView>;
@@ -47,6 +105,9 @@ export interface PatchBridge {
   clearSecret(key: string): Promise<SettingsView>;
   getModelCatalog(): Promise<ModelCatalog>;
   onStateChanged(listener: (state: RuntimeState) => void): () => void;
+  requestSuggestion(input: SuggestionRequestInput): Promise<SuggestionAck>;
+  cancelSuggestion(requestId: string): Promise<unknown>;
+  onSuggestionResult(listener: (result: SuggestionResultPayload) => void): () => void;
 }
 
 export const BRIDGE_KEY = 'zcodePatches';
@@ -87,7 +148,29 @@ export function createBridge(transport: BridgeTransport): PatchBridge {
       transport.on(CHANNELS.stateChanged, handler);
       return () => transport.off(CHANNELS.stateChanged, handler);
     },
+    requestSuggestion: (input) =>
+      transport.invoke(CHANNELS.suggestionRequest, input) as Promise<SuggestionAck>,
+    cancelSuggestion: (requestId) => transport.invoke(CHANNELS.suggestionCancel, requestId),
+    onSuggestionResult(listener) {
+      const handler = (payload: unknown) => {
+        if (isSuggestionResult(payload)) listener(payload);
+      };
+      transport.on(CHANNELS.suggestionResult, handler);
+      return () => transport.off(CHANNELS.suggestionResult, handler);
+    },
   };
+}
+
+function isSuggestionResult(value: unknown): value is SuggestionResultPayload {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { requestId, sessionId, contextHash, status, latencyMs } = value as Record<string, unknown>;
+  return (
+    typeof requestId === 'string' &&
+    typeof sessionId === 'string' &&
+    typeof contextHash === 'string' &&
+    typeof status === 'string' &&
+    typeof latencyMs === 'number'
+  );
 }
 
 function isState(value: unknown): value is RuntimeState {
