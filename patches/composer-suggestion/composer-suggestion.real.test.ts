@@ -26,7 +26,7 @@ real('composer-suggestion unit on the installed client', () => {
     expect(renderer).toContain('LexicalPlugin');
     expect(renderer).toContain('placeholderProps');
     const css = build.entries.get(rendererCss)!;
-    expect(css).toContain('html:not([data-zp-off~="composer-suggestion"]) [data-zp-suggestion]');
+    expect(css).toContain('html[data-zp-on~="composer-suggestion"] [data-zp-suggestion]');
     expect(css).toContain('text-overflow: ellipsis');
   }, 120_000);
 });
