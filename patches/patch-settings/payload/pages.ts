@@ -48,6 +48,7 @@ export const SETTINGS_PAGES: readonly SettingsPageDef[] = [
       'icon-fill',
       'custom-css',
       'ui-polish',
+      'browser-float',
     ],
   },
   {

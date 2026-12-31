@@ -34,6 +34,7 @@ import { linuxCua } from './linux-cua/patch.js';
 import { envKernel } from './env-kernel/patch.js';
 import { envBrowser } from './env-browser/patch.js';
 import { envSession } from './env-session/patch.js';
+import { browserFloat } from './browser-float/patch.js';
 import { eventTasks } from './event-tasks/patch.js';
 import { queueSendNowSteer } from './queue-send-now-steer/patch.js';
 import { composerSuggestion } from './composer-suggestion/patch.js';
@@ -81,6 +82,7 @@ export const QUEUE: PatchUnit[] = [
   envKernel,
   envBrowser,
   envSession,
+  browserFloat,
   gitWorkbench,
   eventTasks,
   queueSendNowSteer,
