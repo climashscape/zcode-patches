@@ -48,7 +48,7 @@ export const WEBAUTHN_SHIM_SCRIPT = String.raw`
   }
 
   function fieldToB64(value) {
-    if (value === null || value === undefined) return '';
+    if (value == null) return '';
     if (typeof value === 'string') return value;
     try {
       if (value instanceof ArrayBuffer) return bytesToB64Url(new Uint8Array(value));
@@ -64,12 +64,14 @@ export const WEBAUTHN_SHIM_SCRIPT = String.raw`
   function makeError(name, message) {
     var text = message || 'The operation is not allowed.';
     try {
-      return new DOMException(text, name || 'NotAllowedError');
-    } catch (error) {
-      var err = new Error(text);
+      var DomError = window.DOMException;
+      if (typeof DomError === 'function') return new DomError(text, name || 'NotAllowedError');
+    } catch (error) {}
+    var err = new Error(text);
+    try {
       err.name = name || 'NotAllowedError';
-      return err;
-    }
+    } catch (error) {}
+    return err;
   }
 
   function serializeCreation(options) {
@@ -81,8 +83,8 @@ export const WEBAUTHN_SHIM_SCRIPT = String.raw`
     return {
       challenge: fieldToB64(pub.challenge),
       rp: {
-        id: typeof rp.id === 'string' ? rp.id : undefined,
-        name: typeof rp.name === 'string' ? rp.name : undefined,
+        id: typeof rp.id === 'string' ? rp.id : void 0,
+        name: typeof rp.name === 'string' ? rp.name : void 0,
       },
       user: {
         id: fieldToB64(user.id),
@@ -96,8 +98,8 @@ export const WEBAUTHN_SHIM_SCRIPT = String.raw`
         return { type: item && item.type, id: fieldToB64(item && item.id), transports: item && item.transports };
       }),
       authenticatorSelection: pub.authenticatorSelection || null,
-      attestation: typeof pub.attestation === 'string' ? pub.attestation : undefined,
-      timeout: typeof pub.timeout === 'number' ? pub.timeout : undefined,
+      attestation: typeof pub.attestation === 'string' ? pub.attestation : void 0,
+      timeout: typeof pub.timeout === 'number' ? pub.timeout : void 0,
     };
   }
 
@@ -106,9 +108,9 @@ export const WEBAUTHN_SHIM_SCRIPT = String.raw`
     var allow = Array.isArray(pub.allowCredentials) ? pub.allowCredentials : [];
     return {
       challenge: fieldToB64(pub.challenge),
-      rpId: typeof pub.rpId === 'string' ? pub.rpId : undefined,
-      userVerification: typeof pub.userVerification === 'string' ? pub.userVerification : undefined,
-      timeout: typeof pub.timeout === 'number' ? pub.timeout : undefined,
+      rpId: typeof pub.rpId === 'string' ? pub.rpId : void 0,
+      userVerification: typeof pub.userVerification === 'string' ? pub.userVerification : void 0,
+      timeout: typeof pub.timeout === 'number' ? pub.timeout : void 0,
       allowCredentials: allow.map(function (item) {
         return { type: item && item.type, id: fieldToB64(item && item.id), transports: item && item.transports };
       }),

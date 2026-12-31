@@ -124,7 +124,7 @@ zcode-patches rollback
 - 每个补丁单元声明自己验证过的 ZCode 精确版本。构建生成随 npm 包分发的 `dist/compat.json`：默认启用单元及其依赖全部支持的客户端进入包级支持列表，可选实验单元按客户端单列；`zcode-patches list --json` 给出同一矩阵。
 - 工具或 ZCode 客户端升级后运行 `zcode-patches reinstall --defer`。`zcode-patches doctor` 对比安装记录的 `toolVersion`、客户端版本与 schema 版本，把不一致列为失败项并给出修复命令；`doctor` 自身只读。
 - `settings.json`、`secrets.json`、构建清单与安装记录都带 `schemaVersion`。读取旧版本时在内存迁移，首次写入前备份一次为 `<file>.v<旧版本>.bak`（权限 `0600`）；遇到比当前工具更新的 schema 明确报错并拒绝写入。
-- 打 tag 的发布在 Node 22/24 上跑校验，创建带 tarball 与 SHA-256 的 GitHub Release 草稿，并在人工发布该 Release 后把包发布到 npm。不设预发布渠道。
+- 打 tag 的发布在 Node 22/24 上跑校验，创建带 tarball 与 SHA-256 的 GitHub Release 草稿，并在人工发布该 Release 后通过 npm Trusted Publishing（GitHub Actions OIDC）把包发布到 npm。不设预发布渠道。
 
 ## 仓库结构
 

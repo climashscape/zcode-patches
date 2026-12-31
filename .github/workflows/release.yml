@@ -109,6 +109,11 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: npm
+      - name: Ensure npm supports trusted publishing
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          npm install -g npm@latest
+          npm --version
       - name: Install Linux native build dependencies
         if: steps.gate.outputs.enabled == 'true'
         run: |
@@ -128,13 +133,11 @@ jobs:
       - name: Publish to npm when the version is new
         if: steps.gate.outputs.enabled == 'true'
         shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
           if npm view "zcode-patches@$VERSION" version >/dev/null 2>&1; then
             echo "zcode-patches@$VERSION is already on npm; skipping publish"
           else
-            npm publish --provenance --access public
+            npm publish --access public
           fi

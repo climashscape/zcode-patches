@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- New experimental `composer-suggestion` unit: when the composer is empty and idle, shows one short next-line suggestion from a bounded slice of the session context and fills it on Tab or click without sending, falling back to the official placeholder on failure.
+- `env-browser` gains a built-in software WebAuthn authenticator (passkeys): sites that require a security key, such as npm two-factor authentication, can register and sign in from ZCode Browser. A persistent passkey store under the browser state directory, an origin-bound `zp:env-browser:passkey` main-process handler, a document-start `navigator.credentials` shim, and two settings (`env-browser.passkey`, `env-browser.passkeyDomains`) back the feature. The same bridge and shim are also injected into the official in-app browser's guest preload, and the passkey IPC is registered in the ZCode main process for its webview guests.
+
+### Changed
+
+- The Patches settings section is split into six semantic sidebar pages under the Patches group (with an Other fallback for new units) instead of one long page.
+- `git-workbench` review pane replaces the hidden source dropdown with one-click buttons for Unstaged, Staged, Last turn and All branch changes, keeping the stock selector as fallback.
+- Event task cards and forms show the last source error and use the host screen header, save/cancel/history actions and form controls.
+- npm releases publish through npm Trusted Publishing (GitHub Actions OIDC, workflow `release.yml`) instead of an `NPM_TOKEN` secret; provenance is generated automatically and the repository's `NPM_TOKEN` secret has been removed.
+
+### Fixed
+
+- The ZCode 4.2.3 branch menu's Git graph command opens the git-workbench review tab instead of a terminal, resolved from the `openReviewTab` command mapping.
+- The in-app browser's passkey shim is prepended to the official guest preload: the preload's trailing main-world callback throws `ReferenceError` and aborts the rest of the file, so an appended shim never ran.
+- `composer-suggestion` real-client build test asserts the off-by-default stylesheet guard (`data-zp-on`).
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

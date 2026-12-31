@@ -125,7 +125,7 @@ Example capability source packages `save-single-html` and `long-screenshot` live
 - Every patch unit declares the exact ZCode versions it was verified against. The build generates `dist/compat.json`, shipped in the npm package, with the per-client matrix: default-enabled units (and their dependencies) make a client supported, while optional experimental units are listed per client. `zcode-patches list --json` exposes the same matrix.
 - Upgrading the tool or the ZCode client is followed by `zcode-patches reinstall --defer`. `zcode-patches doctor` compares the installed record's tool version, client version and schema version with the live environment and reports mismatches as failed checks. `doctor` is read-only.
 - `settings.json`, `secrets.json`, build manifests and install records carry `schemaVersion`. Older files are upgraded in memory and backed up once as `<file>.v<old>.bak` (mode `0600`) before the first write; a newer schema is refused with an explicit error.
-- A tagged release runs the checks on Node 22 and 24, opens a draft GitHub Release with the tarball and SHA-256, and publishes the npm package when that release is published. There is no prerelease channel.
+- A tagged release runs the checks on Node 22 and 24, opens a draft GitHub Release with the tarball and SHA-256, and publishes the npm package via npm Trusted Publishing (GitHub Actions OIDC) when that release is published. There is no prerelease channel.
 
 ## Repository layout
 

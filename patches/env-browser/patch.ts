@@ -6,8 +6,50 @@ import { locate, type Located } from '../../src/engine/locate.js';
 import { resolveTargets } from '../../src/engine/session.js';
 import { MAIN, PRELOAD, RENDERER_JS, type PatchContext, type PatchUnit } from '../../src/engine/unit.js';
 import { ENV_BROWSER_SETTINGS } from './settings.js';
+import { WEBAUTHN_SHIM_SCRIPT } from './lib/webauthn-shim.js';
 
 const ID = 'env-browser';
+
+/** Official in-app browser guest preload. */
+const EMBEDDED_BROWSER_PRELOAD_ENTRY = /^\/out\/preload\/embeddedBrowserJavaScriptDialog\.cjs$/;
+
+/**
+ * Appended to the official in-app browser preload: exposes the passkey bridge
+ * and installs the navigator.credentials shim at document-start so the ZCode
+ * in-app browser can use the same software WebAuthn authenticator.
+ */
+function embeddedBrowserPasskeyCode(shimSource: string): string {
+  return `(function () {
+  try {
+    var electron = require('electron');
+    if (!electron || !electron.contextBridge || !electron.ipcRenderer) return;
+    try {
+      electron.contextBridge.exposeInMainWorld('__zcodePasskey', {
+        create: function (options) {
+          return electron.ipcRenderer.invoke('zp:env-browser:passkey', {
+            op: 'create',
+            options: options,
+          });
+        },
+        get: function (options) {
+          return electron.ipcRenderer.invoke('zp:env-browser:passkey', {
+            op: 'get',
+            options: options,
+          });
+        },
+      });
+    } catch (error) {}
+    try {
+      electron.contextBridge.executeInMainWorld({
+        func: function () {
+${shimSource}
+        },
+        args: [],
+      });
+    } catch (error) {}
+  } catch (error) {}
+})();`;
+}
 
 /** The main bundle builds its own require beside the path helpers. */
 const CREATE_REQUIRE =
@@ -374,6 +416,7 @@ export const envBrowser: PatchUnit = {
     en: 'ZCode Browser: provides tabs, bookmarks, history, an encrypted local password vault and page capability management in a standalone BrowserWindow; experimental and off by default, writing nothing while disabled.',
   },
   targets: [MAIN, PRELOAD, RENDERER_JS],
+  optionalEntries: [EMBEDDED_BROWSER_PRELOAD_ENTRY],
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime', 'env-kernel'],
@@ -387,6 +430,24 @@ export const envBrowser: PatchUnit = {
     if (!main) return fail('target-missing', `${ID} needs the main bundle`);
     if (!preload) return fail('target-missing', `${ID} needs the preload bundle`);
     if (!renderer) return fail('target-missing', `${ID} needs the renderer bundle`);
+
+    const embeddedPreloads = ctx.archive.find((entry) => EMBEDDED_BROWSER_PRELOAD_ENTRY.test(entry));
+    if (embeddedPreloads.length > 1) {
+      return fail(
+        'entry-count',
+        `${ID} embedded browser preload matched ${embeddedPreloads.length} entries`,
+        {
+          entries: embeddedPreloads,
+        },
+      );
+    }
+    if (embeddedPreloads.length === 1) {
+      // The official preload's trailing main-world calls throw (they reference a
+      // bundler-local helper from the main world) and abort the rest of the file,
+      // so the passkey bridge and shim have to be prepended to the top.
+      const code = `${embeddedBrowserPasskeyCode(WEBAUTHN_SHIM_SCRIPT)}\n/*zcode-patches:${ID}*/\n`;
+      ctx.edits(embeddedPreloads[0]!).prepend(code, ID);
+    }
 
     const mainText = ctx.text(main);
     const preloadText = ctx.text(preload);

@@ -1292,6 +1292,33 @@ describe('env-browser build wiring', () => {
     }
   }, 60_000);
 
+  it('appends the passkey bridge to the official in-app browser preload when present', async () => {
+    const fixtureWithInAppPreload = withFile(
+      fixture(FIXTURE_MAIN_BASE),
+      '/out/preload/embeddedBrowserJavaScriptDialog.cjs',
+      'var qt=require("electron");\n',
+    );
+    const build = await buildFixture(
+      [runtime, envKernel, envBrowser],
+      { only: [UNIT] },
+      fixtureWithInAppPreload,
+    );
+    const embedded = build.files.get('/out/preload/embeddedBrowserJavaScriptDialog.cjs')!;
+    expect(embedded).toContain('__zcodePasskey');
+    expect(embedded).toContain('zp:env-browser:passkey');
+    expect(embedded).toContain('__zcodePasskeyInstalled');
+    const record = build.manifest.units.find((unit) => unit.id === UNIT)!;
+    expect(record.markers['/out/preload/embeddedBrowserJavaScriptDialog.cjs']).toBe(1);
+    expect(record.markers[MAIN]).toBe(2);
+    const reader = AsarReader.open(build.archivePath);
+    try {
+      const checks = verifyArchive(reader, build.manifest, null, { deep: false });
+      expect(checks.filter((check) => !check.ok)).toEqual([]);
+    } finally {
+      reader.close();
+    }
+  }, 60_000);
+
   it('leaves the client close-request last-window guard untouched', async () => {
     const build = await buildFixture(
       [runtime, envKernel, envBrowser],
@@ -1370,7 +1397,7 @@ describe('env-browser launcher mode', () => {
 
     expect(controller.getWindow()).toBeNull();
     expect([...harness.handlers.keys()].sort()).toEqual(
-      [ENV_BROWSER_IPC.open, ENV_BROWSER_IPC.status].sort(),
+      [ENV_BROWSER_IPC.open, ENV_BROWSER_IPC.passkey, ENV_BROWSER_IPC.status].sort(),
     );
     expect(harness.handlers.has(ENV_BROWSER_IPC.call)).toBe(false);
     expect(harness.handlers.has(ENV_BROWSER_IPC.capRequest)).toBe(false);
@@ -8117,5 +8144,47 @@ describe('env-browser passkey authenticator', () => {
       },
     )) as { ok: boolean; error?: { message: string } };
     expect(denied).toMatchObject({ ok: false, error: { message: '该网站不在通行密钥允许列表内' } });
+  });
+
+  it('accepts passkey requests from the official in-app browser webview guests', async () => {
+    const { harness, controller } = setup();
+    await controller.ready;
+
+    const inApp = createFakeWebContents(907);
+    inApp.url = 'https://www.npmjs.com/package/zcode-patches/access';
+    (inApp as unknown as { getType?: () => string }).getType = () => 'webview';
+    harness.webContentsById.set(907, inApp);
+    const handler = harness.handlers.get(ENV_BROWSER_IPC.passkey)!;
+    const created = (await handler(
+      { sender: inApp, senderFrame: { url: inApp.url } },
+      {
+        op: 'create',
+        options: {
+          challenge: Buffer.from('challenge-5', 'utf8').toString('base64url'),
+          rp: { id: 'npmjs.com' },
+          user: { id: Buffer.from('user-3', 'utf8').toString('base64url') },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        },
+      },
+    )) as { ok: boolean; credential?: { id?: string } };
+    expect(created.ok).toBe(true);
+    expect(typeof created.credential?.id).toBe('string');
+
+    const windowSender = createFakeWebContents(908);
+    windowSender.url = 'https://www.npmjs.com/';
+    (windowSender as unknown as { getType?: () => string }).getType = () => 'window';
+    harness.webContentsById.set(908, windowSender);
+    const rejected = (await handler(
+      { sender: windowSender, senderFrame: { url: windowSender.url } },
+      {
+        op: 'create',
+        options: {
+          challenge: Buffer.from('challenge-6', 'utf8').toString('base64url'),
+          rp: { id: 'npmjs.com' },
+          user: { id: Buffer.from('user-3', 'utf8').toString('base64url') },
+        },
+      },
+    )) as { ok: boolean; error?: { message: string } };
+    expect(rejected).toMatchObject({ ok: false, error: { message: 'unauthorized' } });
   });
 });

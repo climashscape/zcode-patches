@@ -170,6 +170,7 @@ import {
   replacePasskeyCredential,
   serializePasskeyStore,
   type PasskeyStore,
+  type WebAuthnCryptoFacade,
 } from '../lib/webauthn.js';
 import {
   CAPABILITY_SCHEME,
@@ -243,6 +244,7 @@ interface WebContentsLike {
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
   send?(channel: string, ...args: unknown[]): void;
   getURL?(): string;
+  getType?(): string;
   getTitle?(): string;
   isDestroyed?(): boolean;
   loadURL?(url: string): unknown;
@@ -1436,6 +1438,164 @@ function cloneHistoryEntry(entry: HistoryEntry): HistoryEntry {
   return { ...entry };
 }
 
+interface PasskeyRequestHost {
+  fs: MainFs;
+  passkeysFile: string;
+  stateDir: string;
+  electron: ElectronLike | undefined;
+  guests: ReadonlyMap<number, WebContentsLike>;
+  knownGuestIds: ReadonlySet<number>;
+  webAuthnCrypto: WebAuthnCryptoFacade;
+  log: (message: string) => void;
+}
+
+function loadPasskeyStore(host: PasskeyRequestHost): PasskeyStore {
+  try {
+    if (!host.fs.existsSync(host.passkeysFile)) return createEmptyPasskeyStore();
+    return parsePasskeyStore(host.fs.readFileSync(host.passkeysFile, 'utf8'));
+  } catch (error) {
+    host.log(`read passkeys failed: ${errorMessage(error)}`);
+    return createEmptyPasskeyStore();
+  }
+}
+
+function savePasskeyStore(host: PasskeyRequestHost, store: PasskeyStore): void {
+  ensurePrivateDir(host.fs, host.stateDir);
+  writeFileAtomic(host.fs, host.passkeysFile, serializePasskeyStore(store), 0o600);
+}
+
+function passkeyFailure(error: unknown): { ok: false; error: { name: string; message: string } } {
+  const rawName =
+    typeof error === 'object' && error !== null && 'name' in error
+      ? (error as { name?: unknown }).name
+      : undefined;
+  const name =
+    error instanceof WebAuthnError
+      ? error.name
+      : typeof rawName === 'string' && rawName.length > 0
+        ? rawName
+        : 'NotAllowedError';
+  return { ok: false, error: { name, message: errorMessage(error) } };
+}
+
+function passkeyFrameUrl(event: unknown, guest: WebContentsLike): string {
+  const eventRecord = readObject(event);
+  const frame = eventRecord ? readObject(eventRecord.senderFrame) : null;
+  const frameUrl = frame && typeof frame.url === 'string' ? frame.url.trim() : '';
+  if (frameUrl.startsWith('http://') || frameUrl.startsWith('https://')) return frameUrl;
+  try {
+    const current = typeof guest.getURL === 'function' ? guest.getURL() : '';
+    return typeof current === 'string' ? current : '';
+  } catch {
+    return '';
+  }
+}
+
+function handlePasskeyRequest(host: PasskeyRequestHost, event: unknown, rawPayload: unknown): unknown {
+  try {
+    if (!flag(ENV_BROWSER_UNIT, false) || !value('env-browser.passkey', true)) {
+      return { ok: false, error: { name: 'NotAllowedError', message: 'ZCode Browser 通行密钥未启用' } };
+    }
+    const senderId = senderIdOf(event);
+    if (senderId === undefined) {
+      return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
+    }
+    const guest = host.guests.get(senderId) ?? host.electron?.webContents?.fromId?.(senderId);
+    const senderType = guest && typeof guest.getType === 'function' ? guest.getType() : '';
+    // The official in-app browser pane also hosts its pages in webview guests.
+    const trustedSender =
+      host.guests.has(senderId) || host.knownGuestIds.has(senderId) || senderType === 'webview';
+    if (!guest || !trustedSender) {
+      return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
+    }
+    const originInfo = normalizeWebAuthnOrigin(passkeyFrameUrl(event, guest));
+    if (!originInfo) {
+      return { ok: false, error: { name: 'SecurityError', message: '当前页面不是安全上下文' } };
+    }
+    const passkeyDomains = String(value('env-browser.passkeyDomains', ''));
+    if (!hostAllowedByDomainList(originInfo.hostname, passkeyDomains)) {
+      return { ok: false, error: { name: 'NotAllowedError', message: '该网站不在通行密钥允许列表内' } };
+    }
+    const payload = readObject(rawPayload);
+    const op = payload && typeof payload.op === 'string' ? payload.op : '';
+    const options = payload ? readObject(payload.options) : null;
+    if (!options) {
+      return { ok: false, error: { name: 'DataError', message: '缺少通行密钥参数' } };
+    }
+    const store = loadPasskeyStore(host);
+    if (op === 'create') {
+      const created = createPasskey({
+        origin: originInfo.origin,
+        hostname: originInfo.hostname,
+        options,
+        credentials: store.credentials,
+        crypto: host.webAuthnCrypto,
+        now: Date.now(),
+      });
+      savePasskeyStore(host, appendPasskeyCredential(store, created.credential));
+      host.log(`passkey registered rp=${created.credential.rpId} id=${created.credential.id.slice(0, 10)}…`);
+      return { ok: true, credential: created.publicKeyCredential };
+    }
+    if (op === 'get') {
+      const assertion = getPasskeyAssertion({
+        origin: originInfo.origin,
+        hostname: originInfo.hostname,
+        options,
+        credentials: store.credentials,
+        crypto: host.webAuthnCrypto,
+        now: Date.now(),
+      });
+      savePasskeyStore(host, replacePasskeyCredential(store, assertion.updated));
+      host.log(
+        `passkey asserted rp=${assertion.updated.rpId} id=${assertion.updated.id.slice(0, 10)}… count=${assertion.updated.signCount}`,
+      );
+      return { ok: true, credential: assertion.publicKeyCredential };
+    }
+    return { ok: false, error: { name: 'NotSupportedError', message: '不支持的通行密钥操作' } };
+  } catch (error) {
+    host.log(`passkey request failed: ${errorMessage(error)}`);
+    return passkeyFailure(error);
+  }
+}
+
+function installPasskeyIpc(ipcMain: IpcMainLike | undefined, host: PasskeyRequestHost): void {
+  if (!ipcMain || typeof ipcMain.handle !== 'function') return;
+  ipcMain.handle(ENV_BROWSER_IPC.passkey, (event, payload) => handlePasskeyRequest(host, event, payload));
+}
+
+/** Registers the passkey IPC in the ZCode main process, where the in-app browser webviews live. */
+function installLauncherPasskeyIpc(host: PayloadHost, data: MainPayloadData): void {
+  try {
+    const path = host.require('node:path') as MainPath;
+    const join = (...parts: string[]): string => path.join(...parts);
+    const fs = host.require('node:fs') as MainFs;
+    const crypto = host.require('node:crypto') as MainCrypto;
+    const electron = readElectron(host);
+    if (!electron?.ipcMain || typeof electron.ipcMain.handle !== 'function') return;
+    const root = resolveRoot(host, rootOverride(data));
+    const paths: EnvPaths = envPaths(root, join);
+    const stateDir =
+      typeof data.stateDir === 'string' && isSafeAbsolutePath(data.stateDir)
+        ? data.stateDir
+        : paths.stateDir('browser', 'personal');
+    const passkeyHost: PasskeyRequestHost = {
+      fs,
+      passkeysFile: join(stateDir, 'passkeys.json'),
+      stateDir,
+      electron,
+      guests: new Map<number, WebContentsLike>(),
+      knownGuestIds: new Set<number>(),
+      webAuthnCrypto: createNodeWebAuthnCrypto(crypto as unknown as NodeWebAuthnCryptoModule),
+      log: (message: string): void => {
+        appendLog(fs, join(root, 'apps', 'browser', 'logs', 'browser.log'), message);
+      },
+    };
+    installPasskeyIpc(electron.ipcMain, passkeyHost);
+  } catch {
+    // The passkey IPC is optional; never block the launcher.
+  }
+}
+
 /**
  * Main-process payload for the standalone browser window. It materializes the
  * UI and preload scripts under `<dataDir>/env/apps/browser/ui/<hash>/`, opens
@@ -1445,6 +1605,7 @@ function cloneHistoryEntry(entry: HistoryEntry): HistoryEntry {
  */
 export default function mainPayload(host: PayloadHost, data: MainPayloadData = {}): BrowserController {
   if (data.launcher === true) {
+    installLauncherPasskeyIpc(host, data);
     return launcherPayload(host, data);
   }
   const path = host.require('node:path') as MainPath;
@@ -7801,104 +7962,16 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
   // Passkeys (software WebAuthn authenticator)
   // -------------------------------------------------------------------------
 
-  const webAuthnCrypto = createNodeWebAuthnCrypto(crypto as unknown as NodeWebAuthnCryptoModule);
-
-  function loadPasskeyStore(): PasskeyStore {
-    try {
-      if (!fs.existsSync(passkeysFile)) return createEmptyPasskeyStore();
-      return parsePasskeyStore(fs.readFileSync(passkeysFile, 'utf8'));
-    } catch (error) {
-      logBrowser(`read passkeys failed: ${errorMessage(error)}`);
-      return createEmptyPasskeyStore();
-    }
-  }
-
-  function savePasskeyStore(store: PasskeyStore): void {
-    ensurePrivateDir(fs, stateDir);
-    writeFileAtomic(fs, passkeysFile, serializePasskeyStore(store), 0o600);
-  }
-
-  function passkeyFailure(error: unknown): {
-    ok: false;
-    error: { name: string; message: string };
-  } {
-    const rawName =
-      typeof error === 'object' && error !== null && 'name' in error
-        ? (error as { name?: unknown }).name
-        : undefined;
-    const name =
-      error instanceof WebAuthnError
-        ? error.name
-        : typeof rawName === 'string' && rawName.length > 0
-          ? rawName
-          : 'NotAllowedError';
-    return { ok: false, error: { name, message: errorMessage(error) } };
-  }
-
-  function handlePasskeyRequest(event: unknown, rawPayload: unknown): unknown {
-    try {
-      if (!flag(ENV_BROWSER_UNIT, false) || !value('env-browser.passkey', true)) {
-        return { ok: false, error: { name: 'NotAllowedError', message: 'ZCode Browser 通行密钥未启用' } };
-      }
-      const senderId = senderIdOf(event);
-      if (senderId === undefined) {
-        return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
-      }
-      const guest = guests.get(senderId) ?? electron?.webContents?.fromId?.(senderId);
-      if (!guest || (!guests.has(senderId) && !knownGuestIds.has(senderId))) {
-        return { ok: false, error: { name: 'NotAllowedError', message: 'unauthorized' } };
-      }
-      const originInfo = normalizeWebAuthnOrigin(autofillOriginUrl(event, guest));
-      if (!originInfo) {
-        return { ok: false, error: { name: 'SecurityError', message: '当前页面不是安全上下文' } };
-      }
-      const passkeyDomains = String(value('env-browser.passkeyDomains', ''));
-      if (!hostAllowedByDomainList(originInfo.hostname, passkeyDomains)) {
-        return { ok: false, error: { name: 'NotAllowedError', message: '该网站不在通行密钥允许列表内' } };
-      }
-      const payload = readObject(rawPayload);
-      const op = payload && typeof payload.op === 'string' ? payload.op : '';
-      const options = payload ? readObject(payload.options) : null;
-      if (!options) {
-        return { ok: false, error: { name: 'DataError', message: '缺少通行密钥参数' } };
-      }
-      const store = loadPasskeyStore();
-      if (op === 'create') {
-        const created = createPasskey({
-          origin: originInfo.origin,
-          hostname: originInfo.hostname,
-          options,
-          credentials: store.credentials,
-          crypto: webAuthnCrypto,
-          now: Date.now(),
-        });
-        savePasskeyStore(appendPasskeyCredential(store, created.credential));
-        logBrowser(
-          `passkey registered rp=${created.credential.rpId} id=${created.credential.id.slice(0, 10)}…`,
-        );
-        return { ok: true, credential: created.publicKeyCredential };
-      }
-      if (op === 'get') {
-        const assertion = getPasskeyAssertion({
-          origin: originInfo.origin,
-          hostname: originInfo.hostname,
-          options,
-          credentials: store.credentials,
-          crypto: webAuthnCrypto,
-          now: Date.now(),
-        });
-        savePasskeyStore(replacePasskeyCredential(store, assertion.updated));
-        logBrowser(
-          `passkey asserted rp=${assertion.updated.rpId} id=${assertion.updated.id.slice(0, 10)}… count=${assertion.updated.signCount}`,
-        );
-        return { ok: true, credential: assertion.publicKeyCredential };
-      }
-      return { ok: false, error: { name: 'NotSupportedError', message: '不支持的通行密钥操作' } };
-    } catch (error) {
-      logBrowser(`passkey request failed: ${errorMessage(error)}`);
-      return passkeyFailure(error);
-    }
-  }
+  const passkeyHost: PasskeyRequestHost = {
+    fs,
+    passkeysFile,
+    stateDir,
+    electron,
+    guests,
+    knownGuestIds,
+    webAuthnCrypto: createNodeWebAuthnCrypto(crypto as unknown as NodeWebAuthnCryptoModule),
+    log: logBrowser,
+  };
 
   function normalizeCapabilityProtocol(rawUrl: unknown): { url: string; protocol: string } | null {
     if (typeof rawUrl !== 'string') return null;
@@ -10297,9 +10370,7 @@ export default function mainPayload(host: PayloadHost, data: MainPayloadData = {
     ipcMain.handle(ENV_BROWSER_IPC.autofillSave, (event, payload) => {
       return handleSavePasswordRequest(event, payload);
     });
-    ipcMain.handle(ENV_BROWSER_IPC.passkey, (event, payload) => {
-      return handlePasskeyRequest(event, payload);
-    });
+    installPasskeyIpc(ipcMain, passkeyHost);
     ipcMain.handle(ENV_BROWSER_IPC.open, (event) => {
       assertAppSender(event);
       const opened = openWindow();
