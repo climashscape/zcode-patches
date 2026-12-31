@@ -15,6 +15,7 @@ import {
   type ReaddirEntry,
 } from './payload/paths.js';
 import { GitScopeRuntime, type StorageLike, type StoreStateLike } from './payload/runtime.js';
+import type { ScopeSyncState } from './payload/sync.js';
 
 function tree(entries: Record<string, ReaddirEntry[]>): Readdir {
   return ({ path }) => {
@@ -60,6 +61,7 @@ function createRuntime(
     storage?: StorageLike;
     readdir?: Readdir;
     state?: StoreStateLike;
+    sync?: (state: ScopeSyncState) => void;
   } = {},
 ) {
   const state: StoreStateLike = options.state ?? {
@@ -86,6 +88,7 @@ function createRuntime(
     isEnabled: () => enabled,
     getFileService: () => ({ readdir }),
     storage: options.storage ?? memoryStorage(),
+    ...(options.sync ? { sync: options.sync } : {}),
   });
   return {
     runtime,
@@ -490,6 +493,73 @@ describe('GitScopeRuntime session bindings', () => {
     state.workspaces!['/ws']!.activeTaskId = 'sess1';
     runtime.setDraftRepo('/ws', undefined, '/ws/repos/beta');
     expect(runtime.resolveContainerRepo('/ws')).toBeNull();
+  });
+
+  it('keeps worktree tasks on their own checkout instead of binding a nested workspace repo', async () => {
+    const synced: ScopeSyncState[] = [];
+    const { runtime, state } = createRuntime({ sync: (value) => synced.push(value) });
+    await runtime.ensureDiscovery('/ws');
+    runtime.observeFrame(
+      toolCallFrame('conversation/sess2', {
+        toolCallId: 'w-wt',
+        toolName: 'Write',
+        status: 'success',
+        input: { file_path: 'repos/alpha/src/a.ts' },
+      }),
+    );
+    expect(runtime.effectiveRepo('sess2')).toBe('/ws/repos/alpha');
+    expect(synced.at(-1)?.sessions['sess2']).toBe('/ws/repos/alpha');
+
+    // Worktree metadata arrives after the first binding; the session must stop binding.
+    state.workspaces!['/ws']!.taskListCache = [
+      { taskId: 'sess1', workspacePath: '/ws' },
+      { taskId: 'sess2', workspacePath: '/ws', worktreeRoot: '/outside/wt/sess2' },
+      { taskId: 'sess3', workspacePath: '/ws' },
+      { taskId: 'sess4', workspacePath: '/ws' },
+    ];
+    state.workspaces!['/ws']!.activeTaskId = 'sess2';
+    runtime.refresh();
+    expect(runtime.isWorktreeTask('sess2')).toBe(true);
+    expect(runtime.effectiveRepo('sess2')).toBeNull();
+    expect(runtime.sessionView('sess2').effective).toBeNull();
+    expect(runtime.fileTreeRoot('/ws', 'sess2')).toBeNull();
+    expect(runtime.resolveContainerRepo('/ws')).toBeNull();
+    expect(synced.at(-1)?.sessions['sess2']).toBeUndefined();
+
+    // Late tool rows never restore a binding for the worktree session.
+    runtime.observeFrame(
+      toolCallFrame('conversation/sess2', {
+        toolCallId: 'w-wt-2',
+        toolName: 'Write',
+        status: 'success',
+        input: { file_path: 'repos/beta/README.md' },
+      }),
+    );
+    expect(runtime.effectiveRepo('sess2')).toBeNull();
+    expect(synced.at(-1)?.sessions['sess2']).toBeUndefined();
+
+    // A worktree task shown by the header suppresses remapping even while the
+    // workspace store still points at a bound session from the previous task.
+    const refresh = vi.fn((args: { workspacePath: string }) => args.workspacePath);
+    const wrapped = runtime.wrapServices({ gitService: { refresh } });
+    const git = wrapped.gitService as unknown as {
+      refresh(args: { workspacePath: string }): string;
+    };
+    state.workspaces!['/ws']!.activeTaskId = 'sess1';
+    runtime.observeFrame(
+      toolCallFrame('conversation/sess1', {
+        toolCallId: 'w-s1',
+        toolName: 'Write',
+        status: 'success',
+        input: { file_path: 'repos/beta/README.md' },
+      }),
+    );
+    expect(runtime.resolveContainerRepo('/ws')).toBe('/ws/repos/beta');
+    runtime.noteActiveTask('sess2', '/outside/wt/sess2');
+    expect(runtime.resolveContainerRepo('/ws')).toBeNull();
+    expect(git.refresh({ workspacePath: '/ws' })).toBe('/ws');
+    runtime.noteActiveTask('sess1', null);
+    expect(runtime.resolveContainerRepo('/ws')).toBe('/ws/repos/beta');
   });
 
   it('passes requests through unchanged when the unit switch is off', async () => {

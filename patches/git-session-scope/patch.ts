@@ -300,6 +300,23 @@ export const gitSessionScope: PatchUnit = {
       'async resolveSessionDirectories(s,a){let c=await t(a),__zp=await(c?c.resolveSessionDirectories(s):(await e.repository()).resolveSessionDirectories(s));if(!c)try{let __zr=await globalThis.__zcodePatchesGitScopeHost?.repoFor?.(s.taskId,s.workspacePath);if(typeof __zr==="string"&&__zr!==__zp.workspacePath&&!(__zp.additionalDirectories??[]).includes(__zr))return{...__zp,additionalDirectories:[...(__zp.additionalDirectories??[]),__zr]}}catch(error){}return __zp},async prepareSession(s){',
       'host session directories merge',
     );
+
+    // 9. Session git contexts: a worktree task's git context is its cwd checkout, not the
+    // container workspace's additional directories that belong to the project.
+    const directoryList = locateOne(
+      text,
+      /(?<paths>[\w$]+)=\[\.\.\.new Set\(\[(?<resolved>[\w$]+)\.cwd\?\?\k<resolved>\.workspacePath,\.\.\.\k<resolved>\.additionalDirectories\]\)\]/,
+      'session git directory list',
+    );
+    const dirPaths = directoryList.groups.paths!;
+    const dirResolved = directoryList.groups.resolved!;
+    ctx.replace(
+      entry,
+      directoryList,
+      `${dirPaths}=[...new Set([${dirResolved}.cwd??${dirResolved}.workspacePath,...(${dirResolved}.cwd?[]:${dirResolved}.additionalDirectories)])]`,
+      'worktree session git directory list',
+    );
+
     if (/\b(?:const|let|var|function)\s+require\b/.test(ctx.text(preload))) {
       return fail('symbol-ambiguous', `${ID}: the preload bundle shadows require`);
     }

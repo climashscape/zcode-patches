@@ -464,6 +464,9 @@ export class GitScopeRuntime {
   effectiveRepo(sessionId: string): string | null {
     const state = this.sessionState(sessionId);
     if (!state) return null;
+    // Worktree tasks run in their own checkout outside the container workspace, so the
+    // nested-repo binding never applies to them.
+    if (this.isWorktreeTask(sessionId)) return null;
     return (
       state.manualRepoRoot ?? state.touched[0]?.repoRoot ?? state.initialRepoRoot ?? state.auxHint ?? null
     );
@@ -570,6 +573,8 @@ export class GitScopeRuntime {
     if (this.lastActiveTaskId === normalized && this.lastActiveWorktreeRoot === root) return;
     this.lastActiveTaskId = normalized;
     this.lastActiveWorktreeRoot = root;
+    // A worktree task reported by the selector must drop any stale nested-repo binding from the host sync map.
+    this.emitSync();
     this.notify();
   }
 
@@ -808,6 +813,10 @@ export class GitScopeRuntime {
     const state = this.store.getState();
     const wsState = state.workspaces?.[ws];
     if (!wsState) return null;
+    // The header selectors report the task the UI is showing; that can run ahead of the
+    // workspace store's activeTaskId during a task switch. A worktree task must never
+    // inherit the previous session's nested-repo mapping for the container path.
+    if (this.lastActiveTaskId && this.isWorktreeTask(this.lastActiveTaskId)) return null;
     if (wsState.activeTaskId) {
       const effective = this.effectiveRepo(wsState.activeTaskId);
       if (effective && isStrictlyInside(ws, effective)) return effective;
@@ -864,6 +873,8 @@ export class GitScopeRuntime {
 
   private applyObservation(observation: PendingObservation, repos: readonly string[]): void {
     if (!this.isEnabled()) return;
+    // Worktree metadata can arrive after the first tool rows; never bind those sessions late.
+    if (this.isWorktreeTask(observation.sessionId)) return;
     const now = this.now();
     if (observation.kind === 'write') {
       const paths = observation.paths ?? [];
