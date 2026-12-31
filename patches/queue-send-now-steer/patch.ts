@@ -4,7 +4,7 @@ import { CLI, CLI_ENTRY, type PatchContext, type PatchUnit } from '../../src/eng
 const ID = 'queue-send-now-steer';
 
 const HANDLER_ANCHOR =
-  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new J$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
+  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new K$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
 
 const STEER_GUARD =
   'if(!n.steerable)return await this.rejectTurnSteer("turn_not_steerable",{activeTurn:n,expectedTurnId:t.expectedTurnId,inputPreview:i,inputSize:o,traceContext:t.traceContext});';
@@ -63,7 +63,7 @@ export const queueSendNowSteer: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     replaceLiteral(
       ctx,

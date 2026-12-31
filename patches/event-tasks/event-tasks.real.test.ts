@@ -4,7 +4,7 @@ import { buildReal, real } from '../../test/helpers/real.js';
 import { eventTasks } from './patch.js';
 
 real('event-tasks real client build', () => {
-  it('builds, verifies and injects all five targets into the installed 4.2.3 client', async () => {
+  it('builds, verifies and injects all five targets into the installed 4.2.4 client', async () => {
     const build = await buildReal([eventTasks]);
     const unit = build.manifest.units.find((record) => record.id === 'event-tasks');
     expect(unit).toBeDefined();

@@ -19,7 +19,7 @@ const PLACEHOLDER =
   /let (?<zr>[\w$]+)=(?<layout>[\w$]+)===`inline`&&(?<canStop>[\w$]+)\?(?<workFn>[\w$]+)\((?<wd>[\w$]+),(?<intl>[\w$]+),(?<loc>[\w$]+)\):null,(?<qr>[\w$]+)=(?<sid>[\w$]+)!==null&&(?<snap>[\w$]+)===null\?``:(?<zr2>[\w$]+)\?(?<intl2>[\w$]+)\.formatMessage\(\{id:`chat\.history\.workingFor`\},\{duration:(?<zr3>[\w$]+)\}\):(?<intl3>[\w$]+)\.formatMessage\(\{id:(?<keyFn>[\w$]+)\(\{hasHistoryMessages:\((?<snap2>[\w$]+)\?\.rows\.totalCount\?\?0\)>0,isTaskProcessing:(?<pending>[\w$]+)\|\|(?<inputPending>[\w$]+)\|\|(?<canStop2>[\w$]+),compactNewTask:(?<compact>[\w$]+)\|\|(?<layout2>[\w$]+)===`inline`\}\)\}\),(?<nextVar>[\w$]+)=/;
 
 const INPUT_REF =
-  /l4t\(\{inputApiRef:(?<inputRef>[\w$]+),sessionId:[\w$]+,enabled:![\w$]+,blocked:[\w$]+\}\)/;
+  /y6t\(\{inputApiRef:(?<inputRef>[\w$]+),sessionId:[\w$]+,enabled:![\w$]+,blocked:[\w$]+\}\)/;
 
 const LEXICAL_PLUGIN =
   /function (?<utn>[\w$]+)\(\{editorApiRef:(?<editorApiRef>[\w$]+)\}\)\{let\[[\w$]+\]=(?<useLexical>[\w$]+)\(\);return\(0,(?<react>[\w$]+)\.useEffect/;
@@ -58,7 +58,7 @@ export const composerSuggestion: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: COMPOSER_SUGGESTION_SETTINGS,
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);

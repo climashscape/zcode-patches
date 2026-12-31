@@ -32,7 +32,7 @@ export const sidebarAppearance: PatchUnit = {
   targets: [RENDERER_CSS, RENDERER_JS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: SIDEBAR_SETTINGS,
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);

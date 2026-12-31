@@ -24,20 +24,20 @@ function replaceLiteral(ctx: PatchContext, oldText: string, replacement: string,
 }
 
 const USER_PROMPT_HOOK =
-  'async function y_i(e,t,n,o){return this.hookRunner?this.hookRunner.run({agentName:this.config.agentName,attachmentsSummary:PRc(t),cwd:this.workingDirectory,hookEventName:kc.UserPromptSubmit,mode:this.getMode(),prompt:e,sessionId:this.sessionId,timestamp:new Date().toISOString(),traceId:n.traceId,turnId:n.turnId},{signal:o}):tLt}';
+  'async function y_i(e,t,n,o){return this.hookRunner?this.hookRunner.run({agentName:this.config.agentName,attachmentsSummary:MRc(t),cwd:this.workingDirectory,hookEventName:xc.UserPromptSubmit,mode:this.getMode(),prompt:e,sessionId:this.sessionId,timestamp:new Date().toISOString(),traceId:n.traceId,turnId:n.turnId},{signal:o}):tLt}';
 
 const USER_PROMPT_WRAPPED =
-  'async function y_i(e,t,n,o){let __zs=null;try{__zs=globalThis.__zcodePatchesStudy?.prompt?.(e,t,this)??null}catch{}let __zh=this.hookRunner?await this.hookRunner.run({agentName:this.config.agentName,attachmentsSummary:PRc(t),cwd:this.workingDirectory,hookEventName:kc.UserPromptSubmit,mode:this.getMode(),prompt:e,sessionId:this.sessionId,timestamp:new Date().toISOString(),traceId:n.traceId,turnId:n.turnId},{signal:o}):tLt;return globalThis.__zcodePatchesStudy?.merge?.(__zh,__zs)??__zh}';
+  'async function y_i(e,t,n,o){let __zs=null;try{__zs=globalThis.__zcodePatchesStudy?.prompt?.(e,t,this)??null}catch{}let __zh=this.hookRunner?await this.hookRunner.run({agentName:this.config.agentName,attachmentsSummary:MRc(t),cwd:this.workingDirectory,hookEventName:xc.UserPromptSubmit,mode:this.getMode(),prompt:e,sessionId:this.sessionId,timestamp:new Date().toISOString(),traceId:n.traceId,turnId:n.turnId},{signal:o}):tLt;return globalThis.__zcodePatchesStudy?.merge?.(__zh,__zs)??__zh}';
 
 const STOP_HOOK_PREFIX = 'async function v_i(e,t,n,o,i=!1){if(!this.hookRunner)return tLt;';
 const STOP_HOOK_WRAPPED =
   'async function v_i(e,t,n,o,i=!1){try{globalThis.__zcodePatchesStudy?.stop?.(e,t,this,i)}catch{}if(!this.hookRunner)return tLt;';
 
 const POST_TOOL_HOOK =
-  'async function kqo(e,t,n,o,i,a,c){return e.hookRunner?e.hookRunner.run({artifactRefs:i?[i]:void 0,cwd:e.getWorkingDirectory(),hookEventName:kc.PostToolUse,mode:e.getMode(),sessionId:e.sessionId,timestamp:new Date().toISOString(),toolCallId:t.id,toolInput:n,toolName:t.name,toolResponse:o,toolResultPreview:BUo(o),traceId:a.traceId,turnId:a.turnId??e.turnId},{matchValue:t.name,matchValues:D$e(t.name),signal:c}):{additionalContexts:[]}}';
+  'async function kqo(e,t,n,o,i,a,c){return e.hookRunner?e.hookRunner.run({artifactRefs:i?[i]:void 0,cwd:e.getWorkingDirectory(),hookEventName:xc.PostToolUse,mode:e.getMode(),sessionId:e.sessionId,timestamp:new Date().toISOString(),toolCallId:t.id,toolInput:n,toolName:t.name,toolResponse:o,toolResultPreview:BUo(o),traceId:a.traceId,turnId:a.turnId??e.turnId},{matchValue:t.name,matchValues:D$e(t.name),signal:c}):{additionalContexts:[]}}';
 
 const POST_TOOL_WRAPPED =
-  'async function kqo(e,t,n,o,i,a,c){let __zs=null;try{__zs=globalThis.__zcodePatchesStudy?.postTool?.(e,t.name,n,o)??null}catch{}let __zh=e.hookRunner?await e.hookRunner.run({artifactRefs:i?[i]:void 0,cwd:e.getWorkingDirectory(),hookEventName:kc.PostToolUse,mode:e.getMode(),sessionId:e.sessionId,timestamp:new Date().toISOString(),toolCallId:t.id,toolInput:n,toolName:t.name,toolResponse:o,toolResultPreview:BUo(o),traceId:a.traceId,turnId:a.turnId??e.turnId},{matchValue:t.name,matchValues:D$e(t.name),signal:c}):{additionalContexts:[]};return globalThis.__zcodePatchesStudy?.merge?.(__zh,__zs)??__zh}';
+  'async function kqo(e,t,n,o,i,a,c){let __zs=null;try{__zs=globalThis.__zcodePatchesStudy?.postTool?.(e,t.name,n,o)??null}catch{}let __zh=e.hookRunner?await e.hookRunner.run({artifactRefs:i?[i]:void 0,cwd:e.getWorkingDirectory(),hookEventName:xc.PostToolUse,mode:e.getMode(),sessionId:e.sessionId,timestamp:new Date().toISOString(),toolCallId:t.id,toolInput:n,toolName:t.name,toolResponse:o,toolResultPreview:BUo(o),traceId:a.traceId,turnId:a.turnId??e.turnId},{matchValue:t.name,matchValues:D$e(t.name),signal:c}):{additionalContexts:[]};return globalThis.__zcodePatchesStudy?.merge?.(__zh,__zs)??__zh}';
 
 const PREVIEW_PANE_RETURN =
   /\(0,(?<jsx>[\w$]+)\.jsxs\)\(`aside`,\{"data-testid":(?<testid>[\w$]+),className:`flex h-full flex-col overflow-hidden bg-background`,children:\[(?<portal>[\w$]+)\?\(0,(?<portalNs>[\w$]+)\.createPortal\)\((?<portalVal>[\w$]+),(?<portalKey>[\w$]+)\):(?<portalKey2>[\w$]+),\(0,(?<jsx2>[\w$]+)\.jsx\)\(`div`,\{className:`min-h-0 flex-1`,children:(?=[\s\S]{0,800}?source:(?<source>[^,]+),)(?=[\s\S]{0,3000}?workspacePath:(?<workspace>[\w$]+),)/;
@@ -58,7 +58,7 @@ export const studyMemory: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: STUDY_MEMORY_SETTINGS,
   apply(ctx: PatchContext): void {
     // ---- CLI bundle: capture + recall + optional Socratic phase ------------

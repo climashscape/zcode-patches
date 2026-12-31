@@ -33,7 +33,7 @@ export const envSession: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime', 'env-kernel'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const serverCode = ctx.payload('server');
     if (!serverCode) {

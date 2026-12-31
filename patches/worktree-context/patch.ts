@@ -29,7 +29,7 @@ export const worktreeContext: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     replaceOnce(
       ctx,
@@ -45,8 +45,8 @@ export const worktreeContext: PatchUnit = {
     );
     replaceOnce(
       ctx,
-      'if(o){let b=t?.shell===FU&&e.shell!==FU;return{content:o8o(e,b?t.shell:void 0),environment:{full:o,snapshot:e}}}',
-      'if(o){let b=t?.shell===FU&&e.shell!==FU,__zpc=o8o(e,b?t.shell:void 0),__zpr=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,e.additionalWorkingDirectories);if(__zpr)__zpc+="\\n"+__zpr;return{content:__zpc,environment:{full:o,snapshot:e}}}',
+      'if(o){let b=t?.shell===jU&&e.shell!==jU;return{content:o8o(e,b?t.shell:void 0),environment:{full:o,snapshot:e}}}',
+      'if(o){let b=t?.shell===jU&&e.shell!==jU,__zpc=o8o(e,b?t.shell:void 0),__zpr=globalThis.__zcodePatchesCli?.worktreeReminder?.(e.cwd,e.additionalWorkingDirectories);if(__zpr)__zpc+="\\n"+__zpr;return{content:__zpc,environment:{full:o,snapshot:e}}}',
       'CLI environment announcement reminder for worktree sessions',
     );
     replaceOnce(

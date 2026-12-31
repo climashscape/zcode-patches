@@ -26,7 +26,7 @@ const readFixture = (name: string): string =>
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', name), 'utf8');
 
 export function conversationFixture(overrides: Partial<Record<string, string>> = {}): FixtureFile[] {
-  let files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.3"}');
+  let files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.4"}');
   files = withFile(files, MAIN, overrides[MAIN] ?? readFixture('main.txt'));
   files = withFile(files, PRELOAD, overrides[PRELOAD] ?? '"use strict";const r=require("electron");\n');
   files = withFile(files, RENDERER_JS, overrides[RENDERER_JS] ?? readFixture('renderer.txt'));

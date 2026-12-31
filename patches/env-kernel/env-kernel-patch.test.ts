@@ -19,7 +19,7 @@ import { computeSocketPath } from './payload/util.js';
 
 const UNIT = 'env-kernel';
 const MARKER = `zcode-patches:${UNIT}`;
-const CLIENT_VERSION = '4.2.3';
+const CLIENT_VERSION = '4.2.4';
 const FIXTURE_MAIN =
   'import{createRequire as gB}from"node:module";import{dirname as hB,join as wB}from"node:path";const keep=1;\n';
 const FIXTURE_PRELOAD = '"use strict";const r=require("electron");\n';
@@ -330,7 +330,7 @@ describe('env-kernel main payload', () => {
     const script = readFileSync(fork.modulePath, 'utf8');
     expect(script.startsWith("'use strict';\n(")).toBe(true);
     expect(script).toContain('({require: require}, ');
-    expect(script).toContain('"kernelVersion":"4.2.3"');
+    expect(script).toContain('"kernelVersion":"4.2.4"');
 
     const tokenPath = join(kernelDir, 'token');
     expect(statSync(tokenPath).mode & 0o777).toBe(0o600);

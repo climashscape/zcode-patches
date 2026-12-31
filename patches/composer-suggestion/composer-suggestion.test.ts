@@ -52,7 +52,7 @@ const RENDERER = [
   'function Ktn({placeholder:e,disabled:t=!1,submitDisabled:n=!1,allowSubmitWhenEmpty:r=!1}){let P=e?{"aria-placeholder":e,placeholder:(0,$.jsx)(`div`,{className:`pointer-events-none absolute left-0 top-0 ${C?`line-clamp-2`:``} ${FZ({avoidIosInputFocusZoom:S})} text-foreground-subtlest`,children:e})}:{placeholder:null};let F=(0,$.jsx)(n9t,{...P});return (0,$.jsx)(R5t,{children:[(0,$.jsx)(Ltn,{inputTestId:y}),(0,$.jsx)(Utn,{editorApiRef:b}),(0,$.jsx)(Btn,{disabled:t}),F]})}',
   'function Comp({statusContent:e,queueContent:t,snapshot:n,selectionSourceRows:r,inputPending:i=!1,lifecycle:a,sessionId:o=null,skillCatalogSessionId:s=o,fileMentionTaskId:c,pluginUiSessionId:l=o,draftMode:u=!1,draftConfig:d,composerDraft:f,composerDraftScopeToken:p,rootDraftScopeKey:m,stageComposerContent:h,captureComposerContentLifecycleCommit:g,captureComposerSubmissionDraftTransaction:_,updateComposerContent:v,persistComposerContent:y,replaceComposerDraft:b,submissionReady:x=!0,createSubmissionFromComposer:S,telemetryDraftConfig:C,contextHeader:w,centered:T=!1,layout:E=`stacked`,workingDurationMs:D,blockingRequestId:O=null,disabled:k=!1,modelSelectionPending:A=!1,onRetryInitialization:j,onRetryError:M,highspeedCard:N=null,highspeedActivationCardId:P=null,onHighspeedActivationApplied:F,autoFocusEnabled:I=!0,ownsKeyboardShortcut:L,smoothCaret:R,isWebRemoteControl:z=!1,workspacePath:B,workspaceIdentity:V,worktreeCwd:ee,remoteSessionId:te,modelSelectionView:ne=null,modelSelectionState:H=Pln}){',
   'let Pt=(0,Q.useRef)(null);',
-  'l4t({inputApiRef:Pt,sessionId:o,enabled:!z,blocked:Ft});',
+  'y6t({inputApiRef:Pt,sessionId:o,enabled:!z,blocked:Ft});',
   'let Zr=E===`inline`&&Sr?vK(D,Ye,Xe):null,Qr=o!==null&&n===null?``:Zr?Ye.formatMessage({id:`chat.history.workingFor`},{duration:Zr}):Ye.formatMessage({id:Onn({hasHistoryMessages:(n?.rows.totalCount??0)>0,isTaskProcessing:ct||i||Sr,compactNewTask:qt||E===`inline`})}),$r=Ye.formatMessage({id:`chat.send`});',
   'return (0,$.jsx)(nnn,{placeholder:Be?Qr:Ye.formatMessage({id:`remote.unavailable`})});}',
 ].join('\n');
@@ -122,7 +122,7 @@ describe('composer-suggestion build', () => {
       code: 'anchor-missing',
     });
 
-    const missingInputAnchor = fixture(RENDERER.replace('l4t({inputApiRef:Pt,', 'l4x({inputApiRef:Pt,'));
+    const missingInputAnchor = fixture(RENDERER.replace('y6t({inputApiRef:Pt,', 'l4x({inputApiRef:Pt,'));
     await expect(
       buildFixture([runtime, composerSuggestion], { only: [UNIT] }, missingInputAnchor),
     ).rejects.toMatchObject({

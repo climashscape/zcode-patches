@@ -6,9 +6,9 @@ import { fileNavWorkbench } from './patch.js';
 const ID = 'file-nav-workbench';
 
 real(`${ID} unit on the installed client`, () => {
-  it('builds against ZCode 4.2.3 and injects every workbench anchor', async () => {
+  it('builds against ZCode 4.2.4 and injects every workbench anchor', async () => {
     const build = await buildReal([fileNavWorkbench]);
-    expect(build.manifest.clientVersion).toBe('4.2.3');
+    expect(build.manifest.clientVersion).toBe('4.2.4');
     expect(build.manifest.units.map((unit) => unit.id)).toEqual(['runtime', ID]);
     const rendererEntry = build.manifest.entries.find((entry) =>
       /^\/out\/renderer\/assets\/styles-[\w-]+\.js$/.test(entry.path),

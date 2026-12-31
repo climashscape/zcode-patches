@@ -111,7 +111,7 @@ async function buildFixtureCli(dir: string, sourceText: string) {
       'import{createRequire as gB}from"node:module";import{dirname as hB,join as wB}from"node:path";const keep=1;\n',
     ),
     '/package.json',
-    '{"name":"client","version":"4.2.3"}',
+    '{"name":"client","version":"4.2.4"}',
   );
   const sourcePath = join(dir, 'official.asar');
   writeFileSync(sourcePath, buildFixtureArchive(files));
@@ -285,7 +285,7 @@ describe('env-session unit metadata', () => {
     expect(envSession.defaultEnabled).toBe(false);
     expect(envSession.experimental).toBe(true);
     expect(envSession.requires).toEqual(['runtime', 'env-kernel']);
-    expect(envSession.compat).toEqual(['4.2.3']);
+    expect(envSession.compat).toEqual(['4.2.4']);
     expect(envSession.targets).toEqual(['cli']);
   });
 });
@@ -395,7 +395,7 @@ describe('env-session CLI helper behavior', () => {
     expect(statSync(scriptPath).mode & 0o777).toBe(0o600);
     const content = readFileSync(scriptPath, 'utf8');
     expect(content.startsWith("'use strict';\n(")).toBe(true);
-    expect(content).toContain('({require: require}, {"clientVersion":"4.2.3"});');
+    expect(content).toContain('({require: require}, {"clientVersion":"4.2.4"});');
 
     const oldTime = new Date('2020-01-01T00:00:00.000Z');
     utimesSync(scriptPath, oldTime, oldTime);

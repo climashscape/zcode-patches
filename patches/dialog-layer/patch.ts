@@ -23,7 +23,7 @@ export const dialogLayer: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     if (!targets[RENDERER_CSS]) {

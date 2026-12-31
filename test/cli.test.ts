@@ -30,7 +30,7 @@ import { QUEUE } from '../patches/queue.js';
 import { loadPayloads } from './helpers/payloads.js';
 
 const CLIENT: FixtureFile[] = [
-  { path: '/package.json', content: '{"name":"client","version":"4.2.3"}' },
+  { path: '/package.json', content: '{"name":"client","version":"4.2.4"}' },
   {
     path: '/out/main/index.js',
     content: 'import{createRequire as Q}from"electron";const r=Q(import.meta.url);\n',
@@ -177,9 +177,9 @@ describe('install, verify and rollback', () => {
   });
 
   it('adopts a new official archive instead of restoring the stale copy', async () => {
-    // Simulate an official update: the live app is a pristine 4.2.3, while the
+    // Simulate an official update: the live app is a pristine 4.2.4, while the
     // kept official copy is still 4.1.0. Restoring it would downgrade the client.
-    writeFileSync(join(resources, 'app.asar'), buildFixtureArchive(archiveFor('4.2.3')));
+    writeFileSync(join(resources, 'app.asar'), buildFixtureArchive(archiveFor('4.2.4')));
     writeFileSync(join(resources, 'app.asar.orig'), buildFixtureArchive(archiveFor('4.1.0')));
 
     expect(await run(reinstall, { resources, only: 'runtime' })).toBe(0);
@@ -187,7 +187,7 @@ describe('install, verify and rollback', () => {
       manifest: { clientVersion: string };
       artifactSha256: string;
     };
-    expect(state.manifest.clientVersion).toBe('4.2.3');
+    expect(state.manifest.clientVersion).toBe('4.2.4');
     expect(sha256FileStreaming(join(resources, 'app.asar'))).toBe(state.artifactSha256);
 
     const archived = readdirSync(resources).find((name) =>
@@ -202,7 +202,7 @@ describe('install, verify and rollback', () => {
     }
     const official = AsarReader.open(join(resources, 'app.asar.orig'));
     try {
-      expect(readClientVersion(official)).toBe('4.2.3');
+      expect(readClientVersion(official)).toBe('4.2.4');
     } finally {
       official.close();
     }

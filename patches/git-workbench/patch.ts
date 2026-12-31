@@ -175,8 +175,8 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   replaceLiteral(
     ctx,
     renderer,
-    '{"data-testid":sBe,"data-review-source":',
-    '{"data-testid":sBe,"data-zp-git-mode":__zpGW?.mode??"changes","data-review-source":',
+    '{"data-testid":_Ve,"data-review-source":',
+    '{"data-testid":_Ve,"data-zp-git-mode":__zpGW?.mode??"changes","data-review-source":',
     `${ID} GitPane mode attribute`,
   );
 
@@ -189,22 +189,22 @@ function patchRenderer(ctx: PatchContext, renderer: string): void {
   );
 
   const sourceSelectOld =
-    '(0,$.jsxs)(ev,{value:j.id,onValueChange:ee,children:[(0,$.jsx)(nv,{className:`max-w-full`,size:`lg`,children:(0,$.jsx)(tv,{})}),(0,$.jsx)(rv,{align:`start`,children:n.sourceOptions.map(e=>(0,$.jsx)(iv,{value:e.id,disabled:e.disabled,children:g.formatMessage({id:R2n(e.id)})},e.id))})]})';
-  const sourceBar = `(__zpGW?.renderSourceBar?.({sourceId:j.id,options:n.sourceOptions.map(e=>({id:e.id,label:g.formatMessage({id:R2n(e.id)}),disabled:e.disabled})),onSelect:ee})??${sourceSelectOld})`;
+    '(0,$.jsxs)(p_,{value:j.id,onValueChange:ee,children:[(0,$.jsx)(h_,{className:`max-w-full`,size:`lg`,children:(0,$.jsx)(m_,{})}),(0,$.jsx)(g_,{align:`start`,children:n.sourceOptions.map(e=>(0,$.jsx)(__,{value:e.id,disabled:e.disabled,children:g.formatMessage({id:U2n(e.id)})},e.id))})]})';
+  const sourceBar = `(__zpGW?.renderSourceBar?.({sourceId:j.id,options:n.sourceOptions.map(e=>({id:e.id,label:g.formatMessage({id:U2n(e.id)}),disabled:e.disabled})),onSelect:ee})??${sourceSelectOld})`;
   replaceLiteral(ctx, renderer, sourceSelectOld, sourceBar, `${ID} source bar`);
 
   replaceLiteral(
     ctx,
     renderer,
-    '[i,a]=(0,Q.useState)(`branch`),o=loe(',
-    `[i,a]=(0,Q.useState)(${ctx.flag()}?\`unstaged\`:\`branch\`),o=loe(`,
+    '[i,a]=(0,Q.useState)(`branch`),o=Doe(',
+    `[i,a]=(0,Q.useState)(${ctx.flag()}?\`unstaged\`:\`branch\`),o=Doe(`,
     `${ID} side pane default source`,
   );
 
   const cardPropsOld =
-    '(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0})';
+    '(0,$.jsx)($2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0})';
   const cardPropsNew =
-    '(0,$.jsx)(J2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0,zpGW:__zpGW,zpSource:M.id})';
+    '(0,$.jsx)($2n,{change:t,contextMenuLabels:oe,diffState:i,isDiffLoading:a,isExpanded:n,canRevealInFileManager:b.canRevealInFileManager({path:ne(t),deleted:t.kind===`deleted`}),codePreviewSettings:v,resolvedTheme:x,onCopyAbsolutePath:H,onCopyRelativePath:re,onOpenChange:te,onRevealInFileManager:ie,onRevealInFileTree:f?ae:void 0,zpGW:__zpGW,zpSource:M.id})';
   replaceLiteral(ctx, renderer, cardPropsOld, cardPropsNew, `${ID} GitPaneChangeCard props`);
 
   replaceLiteral(
@@ -323,7 +323,7 @@ export const gitWorkbench: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const host = targets[HOST];

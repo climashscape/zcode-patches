@@ -182,7 +182,7 @@ export function createPickerUnit(readUsage: UsageReader = readSkillUsage): Patch
     targets: [RENDERER_JS, RENDERER_CSS],
     defaultEnabled: true,
     requires: ['runtime'],
-    compat: ['4.2.3'],
+    compat: ['4.2.4'],
     settings: SETTINGS,
     apply(ctx: PatchContext): void {
       const entry = ctx.findEntry(RENDERER_JS_ENTRY);

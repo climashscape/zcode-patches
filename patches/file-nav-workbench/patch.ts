@@ -46,7 +46,7 @@ export const fileNavWorkbench: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: FILE_NAV_WORKBENCH_SETTINGS,
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
@@ -117,8 +117,8 @@ export const fileNavWorkbench: PatchUnit = {
       ctx,
       entry,
       text,
-      'onClick:()=>{v(g,!C),b(null),S(null)},"aria-label":D,title:D,"aria-expanded":T,children:(0,$.jsx)(pl,{className:`size-4`})})}):null,',
-      'onClick:()=>{v(g,!C),b(null),S(null)},"aria-label":D,title:D,"aria-expanded":T,children:(0,$.jsx)(pl,{className:`size-4`})})}):null,__zpFN?.headerNav??null,',
+      'onClick:()=>{v(g,!C),b(null),S(null)},"aria-label":D,title:D,"aria-expanded":T,children:(0,$.jsx)(ol,{className:`size-4`})})}):null,',
+      'onClick:()=>{v(g,!C),b(null),S(null)},"aria-label":D,title:D,"aria-expanded":T,children:(0,$.jsx)(ol,{className:`size-4`})})}):null,__zpFN?.headerNav??null,',
       'file manager header actions',
     );
 
@@ -148,8 +148,8 @@ export const fileNavWorkbench: PatchUnit = {
       ctx,
       entry,
       text,
-      'f=pp(e=>e.theme),p=pp(e=>e.codePreviewSettings),',
-      'f=pp(e=>e.theme),__zpRawSettings=pp(e=>e.codePreviewSettings),p=globalThis.__zcodePatchesFileNavWb?.previewSettings?.(__zpRawSettings,!!a)??__zpRawSettings,',
+      'f=Yf(e=>e.theme),p=Yf(e=>e.codePreviewSettings),',
+      'f=Yf(e=>e.theme),__zpRawSettings=Yf(e=>e.codePreviewSettings),p=globalThis.__zcodePatchesFileNavWb?.previewSettings?.(__zpRawSettings,!!a)??__zpRawSettings,',
       'preview settings',
     );
 
@@ -166,8 +166,8 @@ export const fileNavWorkbench: PatchUnit = {
       ctx,
       entry,
       text,
-      'te=ld({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>y5,overscan:12});',
-      'te=ld({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>y5,overscan:12});globalThis.__zcodePatchesFileNavWb?.useTreeContext({workspacePath:e,workspaceIdentity:n,workspaceKey:n?.trim()||e,activePath:s,rows:ee,virtualizer:te,treeData:D,selectedPath:_,setSelectedPath:v,searchQuery:y,setSearchQuery:b,changedOnly:x,setChangedOnly:S,treeElementRef:m});',
+      'te=Zu({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});',
+      'te=Zu({count:ee.length,getScrollElement:()=>m.current,estimateSize:()=>b5,overscan:12});globalThis.__zcodePatchesFileNavWb?.useTreeContext({workspacePath:e,workspaceIdentity:n,workspaceKey:n?.trim()||e,activePath:s,rows:ee,virtualizer:te,treeData:D,selectedPath:_,setSelectedPath:v,searchQuery:y,setSearchQuery:b,changedOnly:x,setChangedOnly:S,treeElementRef:m});',
       'tree workbench context',
     );
 
@@ -175,8 +175,8 @@ export const fileNavWorkbench: PatchUnit = {
       ctx,
       entry,
       text,
-      'function sZn({workspacePath:e,workspaceIdentity:t,workspaceRemoteSessionId:n,enabled:r}){let{fileService:i}=AD(e,n,t),[a,o]=',
-      'function sZn({workspacePath:e,workspaceIdentity:t,workspaceRemoteSessionId:n,enabled:r}){let{fileService:i}=AD(e,n,t),__zpReg=globalThis.__zcodePatchesFileNavWb?.registerWorkspaceService(t?.trim()||e,i),[a,o]=',
+      'function fZn({workspacePath:e,workspaceIdentity:t,workspaceRemoteSessionId:n,enabled:r}){let{fileService:i}=jD(e,n,t),[a,o]=',
+      'function fZn({workspacePath:e,workspaceIdentity:t,workspaceRemoteSessionId:n,enabled:r}){let{fileService:i}=jD(e,n,t),__zpReg=globalThis.__zcodePatchesFileNavWb?.registerWorkspaceService(t?.trim()||e,i),[a,o]=',
       'workspace file service registration',
     );
 

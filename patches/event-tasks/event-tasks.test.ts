@@ -76,7 +76,7 @@ function fixture(options: { renderer?: string; main?: string; host?: string } = 
           options.renderer ?? RENDERER_FIXTURE,
         ),
         '/package.json',
-        '{"name":"client","version":"4.2.3"}',
+        '{"name":"client","version":"4.2.4"}',
       ),
       RENDERER_CSS,
       '.a{color:red}\n',

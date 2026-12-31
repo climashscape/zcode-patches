@@ -7,12 +7,12 @@ import { runtime } from '../runtime/patch.js';
 import { worktreeNestedRepo } from './patch.js';
 
 const HOST_FIXTURE = `
-async function start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake){
+async function start(F,g,Qr,W,K,nl,YM,ee,t,e,Uu,cI,SM,Mr,NI,Eke){
 let ie=ee.payload;
-let Be=(await g(F.projectId)).roots.find(ae=>ae.isPrimary)?.rootPath;if(!Be||!Xr(Be,F.workspacePath))throw new Error("worktree.not-primary-root");return await W(F)?K({record:{id:Qd(),kind:"new-task",projectId:F.projectId,workspacePath:F.workspacePath,...VM(F),phase:"creating",ref:F.ref,worktreePath:null,output:"",error:null,promptText:"",parentSessionId:null,createdAt:t()},envelope:ee,sourcePath:F.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1}):{ok:!1,error:{code:"unsupported-agent"}}}
-async function fork(F,e,X,VM,Qd,K,t){
+let Ne=(await g(F.projectId)).roots.find(ae=>ae.isPrimary)?.rootPath;if(!Ne||!Qr(Ne,F.workspacePath))throw new Error("worktree.not-primary-root");return await W(F)?K({record:{id:nl(),kind:"new-task",projectId:F.projectId,workspacePath:F.workspacePath,...YM(F),phase:"creating",ref:F.ref,worktreePath:null,output:"",error:null,promptText:"",parentSessionId:null,createdAt:t()},envelope:ee,sourcePath:F.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1}):{ok:!1,error:{code:"unsupported-agent"}}}
+async function fork(F,e,X,YM,nl,K,t){
 let{envelope:ee}=F;
-let ie=(await e.repository()).resolveSessionDirectories({workspacePath:F.workspacePath,...VM(F),taskId:ee.sessionId});if(!ie.projectId)throw new Error("worktree.requires-project");return K({record:{id:Qd(),kind:"fork",projectId:ie.projectId,workspacePath:F.workspacePath,...VM(F),phase:"creating",ref:null,worktreePath:null,output:"",error:null,promptText:null,parentSessionId:ee.sessionId,createdAt:t()},envelope:ee,sourcePath:ie.cwd??ie.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1})}
+let ie=(await e.repository()).resolveSessionDirectories({workspacePath:F.workspacePath,...YM(F),taskId:ee.sessionId});if(!ie.projectId)throw new Error("worktree.requires-project");return K({record:{id:nl(),kind:"fork",projectId:ie.projectId,workspacePath:F.workspacePath,...YM(F),phase:"creating",ref:null,worktreePath:null,output:"",error:null,promptText:null,parentSessionId:ee.sessionId,createdAt:t()},envelope:ee,sourcePath:ie.cwd??ie.workspacePath,created:null,sessionId:"s",sentCommand:null,commandId:"c",localMode:!1,running:!1})}
 async function create(F,e,X){let se=await e.git.create({sourcePath:F.sourcePath,...X?{initializeBranch:X}:{},...F.record.ref?{startRef:F.record.ref}:{},...F.record.kind==="fork"?{carryChanges:!0}:{}},{});return se}
 const svc={async listStartRefs(F){let ie=(await g(F.projectId)).roots.find(Pe=>Pe.isPrimary)?.rootPath;return ie?await e.git.listStartRefs({sourcePath:ie}):null}};
 `;
@@ -21,7 +21,7 @@ function fixture(host = HOST_FIXTURE) {
   return withFile(
     withFile(clientFixture(), HOST, host),
     '/package.json',
-    '{"name":"client","version":"4.2.3"}',
+    '{"name":"client","version":"4.2.4"}',
   );
 }
 
@@ -96,17 +96,17 @@ function startEnv(overrides: Record<string, unknown> = {}) {
   };
   const env: Record<string, unknown> = {
     __zcodePatches: { flags: { 'worktree-nested-repo': true } },
-    Xr: (a: string, b: string) => a === b,
-    Fu: isInside,
-    sI: (from: string, to: string) => (isInside(from, to) ? to.slice(from.length + 1) : ''),
-    wM: (a: string, b: string) => (b ? `${a.replace(/\/+$/, '')}/${b}` : a),
+    Qr: (a: string, b: string) => a === b,
+    Uu: isInside,
+    cI: (from: string, to: string) => (isInside(from, to) ? to.slice(from.length + 1) : ''),
+    SM: (a: string, b: string) => (b ? `${a.replace(/\/+$/, '')}/${b}` : a),
     W: () => Promise.resolve(true),
     K: (state: Record<string, unknown>) => {
       captured.push(state);
       return { ok: true, creationId: (state.record as { id: string }).id };
     },
-    Qd: () => 'id1',
-    VM: () => ({}),
+    nl: () => 'id1',
+    YM: () => ({}),
     ee: {
       type: 'createSession',
       commandId: 'cmd1',
@@ -121,8 +121,8 @@ function startEnv(overrides: Record<string, unknown> = {}) {
         ],
       }),
     Mr: (code: string) => ({ code }),
-    OI: 'sess_',
-    Ake: (envValue: { payload?: { sessionId?: string } }) => envValue?.payload?.sessionId,
+    NI: 'sess_',
+    Eke: (envValue: { payload?: { sessionId?: string } }) => envValue?.payload?.sessionId,
     e,
     ...overrides,
   };
@@ -137,7 +137,7 @@ describe('worktree-nested-repo runtime', () => {
       F: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/wt' },
     });
     const result = await runInNewContext(
-      `${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`,
+      `${source};(async()=>await start(F,g,Qr,W,K,nl,YM,ee,t,e,Uu,cI,SM,Mr,NI,Eke))()`,
       { ...env },
     );
     // `start` takes F as its first parameter in the fixture.
@@ -176,7 +176,7 @@ describe('worktree-nested-repo runtime', () => {
         },
       },
     });
-    await runInNewContext(`${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`, {
+    await runInNewContext(`${source};(async()=>await start(F,g,Qr,W,K,nl,YM,ee,t,e,Uu,cI,SM,Mr,NI,Eke))()`, {
       ...nested.env,
     });
     expect((nested.captured[0] as { created: { cwd: string } }).created.cwd).toBe('/wt/sub');
@@ -185,7 +185,7 @@ describe('worktree-nested-repo runtime', () => {
       F: { projectId: 'p1', workspacePath: '/proj', worktreeRoot: '/nope' },
     });
     await expect(
-      runInNewContext(`${source};(async()=>await start(F,g,Xr,W,K,Qd,VM,ee,t,e,Fu,sI,wM,Mr,OI,Ake))()`, {
+      runInNewContext(`${source};(async()=>await start(F,g,Qr,W,K,nl,YM,ee,t,e,Uu,cI,SM,Mr,NI,Eke))()`, {
         ...missing.env,
       }),
     ).rejects.toThrow('worktree.not-managed');
@@ -226,7 +226,7 @@ describe('worktree-nested-repo runtime', () => {
     const forkEnv = startEnv();
     const forkCalls: Array<{ record: { carryChanges: boolean } }> = [];
     const runFork = (carryChanges: boolean | undefined) =>
-      runInNewContext(`${forkSource};(async()=>await fork(F,e,X,VM,Qd,K,t))()`, {
+      runInNewContext(`${forkSource};(async()=>await fork(F,e,X,YM,nl,K,t))()`, {
         ...forkEnv.env,
         F: {
           workspacePath: '/proj',
@@ -238,8 +238,8 @@ describe('worktree-nested-repo runtime', () => {
           forkCalls.push(state);
           return { ok: true };
         },
-        Qd: () => 'id1',
-        VM: () => ({}),
+        nl: () => 'id1',
+        YM: () => ({}),
         t: () => 123456,
       });
     await runFork(false);

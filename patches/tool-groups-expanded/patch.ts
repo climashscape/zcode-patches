@@ -44,7 +44,7 @@ export const toolGroupsExpanded: PatchUnit = {
   targets: [RENDERER_JS, RENDERER_CSS],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: [
     {
       key: KEEP_OPEN,

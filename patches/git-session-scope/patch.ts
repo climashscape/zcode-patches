@@ -48,7 +48,7 @@ export const gitSessionScope: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const entry = targets[RENDERER_JS];
@@ -100,15 +100,15 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      'let i=coe(p.current,e);if(p.current=e,!i)return;',
-      'let i=coe(p.current,e)||__zpPrev.current!==__zpRev;__zpPrev.current=__zpRev;if(p.current=e,!i)return;',
+      'let i=Eoe(p.current,e);if(p.current=e,!i)return;',
+      'let i=Eoe(p.current,e)||__zpPrev.current!==__zpRev;__zpPrev.current=__zpRev;if(p.current=e,!i)return;',
       'useGitRepository revision refresh',
     );
     replaceLiteral(
       ctx,
       entry,
-      `}),()=>{a=!0}},[s,n,r,o,l,t,c]),(0,${react}.useMemo)(()=>{let e=u.workspaceKey===l?u:ef(t,{workspaceKey:l})`,
-      `}),()=>{a=!0}},[s,n,r,o,l,t,c,__zpRev]),(0,${react}.useMemo)(()=>{let e=u.workspaceKey===l?u:ef(t,{workspaceKey:l})`,
+      `}),()=>{a=!0}},[s,n,r,o,l,t,c]),(0,${react}.useMemo)(()=>{let e=u.workspaceKey===l?u:Ld(t,{workspaceKey:l})`,
+      `}),()=>{a=!0}},[s,n,r,o,l,t,c,__zpRev]),(0,${react}.useMemo)(()=>{let e=u.workspaceKey===l?u:Ld(t,{workspaceKey:l})`,
       'useGitRepository effect dependencies',
     );
 
@@ -123,8 +123,8 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      `},[R,B,V,t,e]);let ae=QXn({workspacePath:e`,
-      `},[R,B,V,t,e]);(0,${react}.useEffect)(()=>{if(__zpScopeRev>0)V({workspaceGeneration:s.current})},[__zpScopeRev]);let ae=QXn({workspacePath:e`,
+      `},[R,B,V,t,e]);let ae=rZn({workspacePath:e`,
+      `},[R,B,V,t,e]);(0,${react}.useEffect)(()=>{if(__zpScopeRev>0)V({workspaceGeneration:s.current})},[__zpScopeRev]);let ae=rZn({workspacePath:e`,
       'file tree git status refresh on scope change',
     );
 
@@ -141,8 +141,8 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      'children:rn&&!cn?(0,$.jsx)(uBn,{onOpen:f,onSelectPlugin:di,workspacePath:I,workspaceIdentity:R,remoteSessionId:L??void 0}):',
-      'children:[globalThis.__zcodePatchesGitScope?.draftSelectorNode?.({workspacePath:I,workspaceIdentity:R})??null,rn&&!cn?(0,$.jsx)(uBn,{onOpen:f,onSelectPlugin:di,workspacePath:I,workspaceIdentity:R,remoteSessionId:L??void 0}):',
+      'children:rn&&!cn?(0,$.jsx)(LBn,{onOpen:f,onSelectPlugin:di,workspacePath:I,workspaceIdentity:R,remoteSessionId:L??void 0}):',
+      'children:[globalThis.__zcodePatchesGitScope?.draftSelectorNode?.({workspacePath:I,workspaceIdentity:R})??null,rn&&!cn?(0,$.jsx)(LBn,{onOpen:f,onSelectPlugin:di,workspacePath:I,workspaceIdentity:R,remoteSessionId:L??void 0}):',
       'draft composer repository selector',
     );
     replaceLiteral(
@@ -155,15 +155,15 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      '(0,$.jsx)(QCt,{projectId:pi,workspaceIdentity:R,selectedRef:gi.ref,currentBranchLabel:nR(',
-      '(0,$.jsx)(QCt,{projectId:pi,workspaceIdentity:R,selectedRef:gi.ref,repoRoot:globalThis.__zcodePatchesGitScope?.draftRepoFor?.(I,R)??void 0,selectedWorktree:gi.worktreeRoot,onSelectExisting:vi.onSelectExisting,workspacePath:I,currentBranchLabel:nR(',
+      '(0,$.jsx)(nTt,{projectId:pi,workspaceIdentity:R,selectedRef:gi.ref,currentBranchLabel:$I(',
+      '(0,$.jsx)(nTt,{projectId:pi,workspaceIdentity:R,selectedRef:gi.ref,repoRoot:globalThis.__zcodePatchesGitScope?.draftRepoFor?.(I,R)??void 0,selectedWorktree:gi.worktreeRoot,onSelectExisting:vi.onSelectExisting,workspacePath:I,currentBranchLabel:$I(',
       'draft worktree start-ref repoRoot prop',
     );
     replaceLiteral(
       ctx,
       entry,
-      'function QCt({projectId:e,workspaceIdentity:t,selectedRef:n,currentBranchLabel:r,onSelect:i,className:a})',
-      'function QCt({projectId:e,workspaceIdentity:t,selectedRef:n,currentBranchLabel:r,onSelect:i,className:a,repoRoot:__zpRepoRoot,selectedWorktree:__zpSelectedWt,onSelectExisting:__zpOnSelectExisting,workspacePath:__zpWorkspacePath})',
+      'function nTt({projectId:e,workspaceIdentity:t,selectedRef:n,currentBranchLabel:r,onSelect:i,className:a})',
+      'function nTt({projectId:e,workspaceIdentity:t,selectedRef:n,currentBranchLabel:r,onSelect:i,className:a,repoRoot:__zpRepoRoot,selectedWorktree:__zpSelectedWt,onSelectExisting:__zpOnSelectExisting,workspacePath:__zpWorkspacePath})',
       'worktree start-ref selector repoRoot argument',
     );
     replaceLiteral(
@@ -192,15 +192,15 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      '(0,$.jsx)(sC,{className:`text-ui-sm text-foreground-subtle`,children:o.formatMessage({id:`git.managedWorktree.ref.title`})}),',
-      '...(__zpExistingWts.length?[(0,$.jsx)(sC,{className:`text-ui-sm text-foreground-subtle`,children:__zpZhLoc?`继续已有 worktree`:`Existing worktrees`}),...__zpExistingWts.map((__zpW)=>(0,$.jsx)($Ct,{label:__zpW.label,mono:!0,selected:__zpSelectedWt===__zpW.path,onSelect:()=>__zpOnSelectExisting(__zpW.path)},__zpW.path)),(0,$.jsx)(cC,{})]:[]),(0,$.jsx)(sC,{className:`text-ui-sm text-foreground-subtle`,children:o.formatMessage({id:`git.managedWorktree.ref.title`})}),',
+      '(0,$.jsx)(rS,{className:`text-ui-sm text-foreground-subtle`,children:o.formatMessage({id:`git.managedWorktree.ref.title`})}),',
+      '...(__zpExistingWts.length?[(0,$.jsx)(rS,{className:`text-ui-sm text-foreground-subtle`,children:__zpZhLoc?`继续已有 worktree`:`Existing worktrees`}),...__zpExistingWts.map((__zpW)=>(0,$.jsx)(rTt,{label:__zpW.label,mono:!0,selected:__zpSelectedWt===__zpW.path,onSelect:()=>__zpOnSelectExisting(__zpW.path)},__zpW.path)),(0,$.jsx)(iTt,{})]:[]),(0,$.jsx)(rS,{className:`text-ui-sm text-foreground-subtle`,children:o.formatMessage({id:`git.managedWorktree.ref.title`})}),',
       'worktree existing list section',
     );
     replaceLiteral(
       ctx,
       entry,
-      '(0,$.jsx)($Ct,{label:o.formatMessage({id:`git.managedWorktree.ref.currentHead`},{ref:m}),selected:n===null,onSelect:()=>i(null)})',
-      '(0,$.jsx)($Ct,{label:o.formatMessage({id:`git.managedWorktree.ref.currentHead`},{ref:m}),selected:n===null&&!__zpSelectedWt,onSelect:()=>i(null)})',
+      '(0,$.jsx)(rTt,{label:o.formatMessage({id:`git.managedWorktree.ref.currentHead`},{ref:m}),selected:n===null,onSelect:()=>i(null)})',
+      '(0,$.jsx)(rTt,{label:o.formatMessage({id:`git.managedWorktree.ref.currentHead`},{ref:m}),selected:n===null&&!__zpSelectedWt,onSelect:()=>i(null)})',
       'worktree current head selection guard',
     );
     replaceLiteral(
@@ -224,8 +224,8 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      'if(y){let t=De.managedWorktreeService,n=cs.getState().getWorkspaceState(l,u).draftProjectId;if(!t||!n)return`blocked`;',
-      'if(y){let t=De.managedWorktreeService,n=cs.getState().getWorkspaceState(l,u).draftProjectId,__zpDraftRepo=globalThis.__zcodePatchesGitScope?.draftRepoFor?.(l,u)??null,__zpRequireRepo=globalThis.__zcodePatches?.flags?.["git-session-scope"]===true;if(!t||!n||__zpRequireRepo&&!__zpDraftRepo)return`blocked`;',
+      'if(y){let t=De.managedWorktreeService,n=Yo.getState().getWorkspaceState(l,u).draftProjectId;if(!t||!n)return`blocked`;',
+      'if(y){let t=De.managedWorktreeService,n=Yo.getState().getWorkspaceState(l,u).draftProjectId,__zpDraftRepo=globalThis.__zcodePatchesGitScope?.draftRepoFor?.(l,u)??null,__zpRequireRepo=globalThis.__zcodePatches?.flags?.["git-session-scope"]===true;if(!t||!n||__zpRequireRepo&&!__zpDraftRepo)return`blocked`;',
       'worktree draft requires selected repo',
     );
     replaceLiteral(
@@ -245,8 +245,8 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      'Qa=(0,Q.useCallback)(e=>{let n=ln.current,r=De.managedWorktreeService;',
-      'Qa=(0,Q.useCallback)((e,__zpCarry)=>{let n=ln.current,r=De.managedWorktreeService;',
+      'qa=(0,Q.useCallback)(e=>{let n=ln.current,r=De.managedWorktreeService;',
+      'qa=(0,Q.useCallback)((e,__zpCarry)=>{let n=ln.current,r=De.managedWorktreeService;',
       'forkToWorktree carry argument',
     );
     replaceLiteral(
@@ -259,8 +259,8 @@ export const gitSessionScope: PatchUnit = {
     replaceLiteral(
       ctx,
       entry,
-      'function yer(e,t,n){return{onSelect:r=>e(t,{ref:r},n),onCheckedChange:r=>e(t,r?{ref:null}:null,n)}}',
-      'function yer(e,t,n){return{onSelect:r=>e(t,{ref:r},n),onSelectExisting:r=>e(t,{ref:null,worktreeRoot:r},n),onCheckedChange:r=>e(t,r?{ref:null}:null,n)}}',
+      'function wer(e,t,n){return{onSelect:r=>e(t,{ref:r},n),onCheckedChange:r=>e(t,r?{ref:null}:null,n)}}',
+      'function wer(e,t,n){return{onSelect:r=>e(t,{ref:r},n),onSelectExisting:r=>e(t,{ref:null,worktreeRoot:r},n),onCheckedChange:r=>e(t,r?{ref:null}:null,n)}}',
       'worktree draft existing selection setter',
     );
     replaceLiteral(
@@ -272,13 +272,13 @@ export const gitSessionScope: PatchUnit = {
     );
     const forkMenu = locateOne(
       text,
-      /function zxt\(\{rowId:e,label:t,tooltip:n,worktreeAvailable:r,inWorktree:i,onForkHere:a,onForkToWorktree:o\}\)\{[\s\S]*?\}(?=var PI=)/,
+      /function USt\(\{rowId:e,label:t,tooltip:n,worktreeAvailable:r,inWorktree:i,onForkHere:a,onForkToWorktree:o\}\)\{[\s\S]*?\}(?=var jF=)/,
       'fork worktree menu component',
     );
     ctx.replace(
       entry,
       forkMenu,
-      'function zxt({rowId:e,label:t,tooltip:n,worktreeAvailable:r,inWorktree:i,onForkHere:a,onForkToWorktree:o}){let{intl:s,locale:__zpForkLocale}=J(),[__zpForkCarry,__zpSetForkCarry]=(0,Q.useState)(!1),__zpForkZh=String(__zpForkLocale||"").toLowerCase().startsWith("zh"),c=(0,$.jsx)(tC,{asChild:!0,children:(0,$.jsxs)(X,{size:`icon-sm`,type:`button`,variant:`ghost`,"aria-label":t,"data-testid":GC(CWe,String(e)),children:[(0,$.jsx)(Du,{className:`size-3.5`}),(0,$.jsx)(`span`,{className:`sr-only`,children:t})]})});return(0,$.jsxs)(eC,{children:[n?(0,$.jsx)(Xx,{title:n,side:`bottom`,children:c}):c,(0,$.jsxs)(nC,{align:`start`,className:`w-60`,children:[(0,$.jsxs)(rC,{"data-testid":GC(wWe,String(e)),onSelect:a,children:[(0,$.jsx)(Du,{className:`size-4`}),(0,$.jsx)(`span`,{className:`min-w-0`,children:s.formatMessage({id:i?`chat.message.fork.hereWorktree`:`chat.message.fork.here`})})]}),(0,$.jsxs)(rC,{"data-testid":GC(TWe,String(e)),disabled:!r,onSelect:()=>o(__zpForkCarry===!0),title:r?void 0:s.formatMessage({id:`chat.message.fork.worktreeUnsupported`}),children:[(0,$.jsx)(sl,{className:`size-4`}),(0,$.jsxs)(`span`,{className:`flex min-w-0 flex-col`,children:[(0,$.jsx)(`span`,{children:s.formatMessage({id:`chat.message.fork.toWorktree`})}),(0,$.jsx)(`span`,{className:`text-ui-sm text-foreground-subtle`,children:s.formatMessage({id:r?`chat.message.fork.toWorktreeHint`:`chat.message.fork.worktreeUnsupported`})})]})]}),(0,$.jsxs)(`label`,{"data-testid":GC(TWe,String(e))+`-carry`,"data-zp-fork-carry":__zpForkCarry?`1`:`0`,className:Z(`flex min-h-7 cursor-pointer select-none items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-ui-sm text-foreground-subtle`,r?__zpForkCarry&&`text-foreground`:`cursor-not-allowed opacity-50`),onClick:(__zpEvent)=>__zpEvent.stopPropagation(),children:[(0,$.jsx)(BN,{checked:__zpForkCarry,disabled:!r,"aria-label":__zpForkZh?`带上未提交的改动`:`Include uncommitted changes`,onCheckedChange:(__zpChecked)=>__zpSetForkCarry(__zpChecked===!0)}),(0,$.jsx)(`span`,{className:`min-w-0 flex-1`,children:__zpForkZh?`带上未提交的改动`:`Include uncommitted changes`})]})]})]})}',
+      'function USt({rowId:e,label:t,tooltip:n,worktreeAvailable:r,inWorktree:i,onForkHere:a,onForkToWorktree:o}){let{intl:s,locale:__zpForkLocale}=J(),[__zpForkCarry,__zpSetForkCarry]=(0,Q.useState)(!1),__zpForkZh=String(__zpForkLocale||"").toLowerCase().startsWith("zh"),c=(0,$.jsx)(Zx,{asChild:!0,children:(0,$.jsxs)(X,{size:`icon-sm`,type:`button`,variant:`ghost`,"aria-label":t,"data-testid":IS(NGe,String(e)),children:[(0,$.jsx)(bu,{className:`size-3.5`}),(0,$.jsx)(`span`,{className:`sr-only`,children:t})]})});return(0,$.jsxs)(Xx,{children:[n?(0,$.jsx)(ex,{title:n,side:`bottom`,children:c}):c,(0,$.jsxs)(Qx,{align:`start`,className:`w-60`,children:[(0,$.jsxs)($x,{"data-testid":IS(PGe,String(e)),onSelect:a,children:[(0,$.jsx)(bu,{className:`size-4`}),(0,$.jsx)(`span`,{className:`min-w-0`,children:s.formatMessage({id:i?`chat.message.fork.hereWorktree`:`chat.message.fork.here`})})]}),(0,$.jsxs)($x,{"data-testid":IS(FGe,String(e)),disabled:!r,onSelect:()=>o(__zpForkCarry===!0),title:r?void 0:s.formatMessage({id:`chat.message.fork.worktreeUnsupported`}),children:[(0,$.jsx)(el,{className:`size-4`}),(0,$.jsxs)(`span`,{className:`flex min-w-0 flex-col`,children:[(0,$.jsx)(`span`,{children:s.formatMessage({id:`chat.message.fork.toWorktree`})}),(0,$.jsx)(`span`,{className:`text-ui-sm text-foreground-subtle`,children:s.formatMessage({id:r?`chat.message.fork.toWorktreeHint`:`chat.message.fork.worktreeUnsupported`})})]})]}),(0,$.jsxs)(`label`,{"data-testid":IS(FGe,String(e))+`-carry`,"data-zp-fork-carry":__zpForkCarry?`1`:`0`,className:Z(`flex min-h-7 cursor-pointer select-none items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-ui-sm text-foreground-subtle`,r?__zpForkCarry&&`text-foreground`:`cursor-not-allowed opacity-50`),onClick:(__zpEvent)=>__zpEvent.stopPropagation(),children:[(0,$.jsx)(eN,{checked:__zpForkCarry,disabled:!r,"aria-label":__zpForkZh?`带上未提交的改动`:`Include uncommitted changes`,onCheckedChange:(__zpChecked)=>__zpSetForkCarry(__zpChecked===!0)}),(0,$.jsx)(`span`,{className:`min-w-0 flex-1`,children:__zpForkZh?`带上未提交的改动`:`Include uncommitted changes`})]})]})]})}',
       'fork worktree menu carry option',
     );
 

@@ -17,14 +17,14 @@ function fixture(renderer = RENDERER) {
   return withFile(
     withFile(clientFixture(), RENDERER_JS, `${renderer}\n`),
     '/package.json',
-    '{"name":"client","version":"4.2.3"}',
+    '{"name":"client","version":"4.2.4"}',
   );
 }
 
 describe(`${ID} unit build`, () => {
   it('patches the todo preview height and plugin hook scope fallback', async () => {
     const { manifest, files } = await buildFixture([runtime, uiPolish], { only: [ID] }, fixture());
-    expect(manifest.clientVersion).toBe('4.2.3');
+    expect(manifest.clientVersion).toBe('4.2.4');
     const js = files.get(RENDERER_JS)!;
     expect(js).toContain(
       'className:`max-h-36 overflow-y-auto overscroll-contain`,style:(globalThis.__zcodePatches?.flags?.["ui-polish"]===true)?{maxHeight:"min(60dvh,32rem)"}:void 0',

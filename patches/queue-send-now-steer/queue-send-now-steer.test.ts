@@ -37,7 +37,7 @@ const PUSH_ANCHOR =
   'n.pendingInputs.push(k),Phi(t)&&this.workflowBlockedReminder?.userSpoke();let T=n.pendingInputs.length,E=_f(He.TurnSteerQueued,';
 
 const HANDLER_ANCHOR =
-  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new J$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
+  'if(o.app.runtime.getPendingInputEditLock?.(n.queueItemId))throw new K$(n.queueItemId);if(a&&k("idle-only"),!await o.app.reserveQueueItem(n.queueItemId,i,l))';
 
 function cliFixture(mode: 'normal' | 'missing' = 'normal'): string {
   const guard =
@@ -52,7 +52,7 @@ function Phi(t){return !!(t&&t.inputPresentation==="user_steer");}
 function _f(type,session,payload){return {type,payload};}
 var He={TurnSteerQueued:"turn_steer_queued"};
 class XGe extends Error{constructor(id){super("reserved "+id)}}
-class J$ extends Error{constructor(id){super("locked "+id)}}
+class K$ extends Error{constructor(id){super("locked "+id)}}
 class FixtureSteer {
   constructor(pending, steerable=true){this.pendingInputs=pending;this.steerable=steerable;this.workflowBlockedReminder={userSpoke(){}};globalThis.__events=[];}
   rejectTurnSteer(reason){globalThis.__calls.push("reject:"+reason);return {kind:"rejected",reason};}
@@ -86,7 +86,7 @@ function __zpFixtureRefs(){if(false){z8t(null,"");$y(undefined);}}
 
 async function buildFixtureCli(dir: string, sourceText: string) {
   const registry = await loadPayloads();
-  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.3"}');
+  const files = withFile(clientFixture(), '/package.json', '{"name":"client","version":"4.2.4"}');
   const sourcePath = join(dir, 'official.asar');
   writeFileSync(sourcePath, buildFixtureArchive(files));
   const outputPath = join(dir, 'patched.asar');

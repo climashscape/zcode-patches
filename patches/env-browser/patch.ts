@@ -420,7 +420,7 @@ export const envBrowser: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime', 'env-kernel'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   settings: ENV_BROWSER_SETTINGS,
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);

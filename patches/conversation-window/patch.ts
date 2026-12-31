@@ -47,7 +47,7 @@ export const conversationWindow: PatchUnit = {
   optionalEntries: [/^\/out\/renderer\/assets\/index-[\w-]+\.js$/],
   defaultEnabled: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const targets = resolveTargets(ctx.archive);
     const main = targets[MAIN];
@@ -448,13 +448,14 @@ export const conversationWindow: PatchUnit = {
 
     const viewCallbacks = one(
       rendererText,
-      /let g=\(0,Q\.useCallback\)\(\(\)=>\{!h\.current\|\|u\.current\.stored\|\|d\(kBt\)\},\[d\]\),_=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored&&d\(null\)\},\[d\]\),v=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored\?d\(null\):h\.current&&d\(kBt\)\},\[d\]\),y=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.surface!==e&&d\(\{\.\.\.t,surface:e\}\)\},\[d\]\),b=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.floating!==e&&d\(\{\.\.\.t,floating:e\}\)\},\[d\]\);/,
+      /let g=\(0,Q\.useCallback\)\(\(\)=>\{!h\.current\|\|u\.current\.stored\|\|d\((?<empty>[\w$]+)\)\},\[d\]\),_=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored&&d\(null\)\},\[d\]\),v=\(0,Q\.useCallback\)\(\(\)=>\{u\.current\.stored\?d\(null\):h\.current&&d\(\k<empty>\)\},\[d\]\),y=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.surface!==e&&d\(\{\.\.\.t,surface:e\}\)\},\[d\]\),b=\(0,Q\.useCallback\)\(e=>\{let t=u\.current\.stored;t&&t\.floating!==e&&d\(\{\.\.\.t,floating:e\}\)\},\[d\]\);/,
       'full view controller callbacks',
     );
+    const emptyView = viewCallbacks.groups.empty!;
     ctx.replace(
       renderer,
       viewCallbacks,
-      'let g=(0,Q.useCallback)(()=>{if(zpRef.current)return;!h.current||u.current.stored||d(kBt)},[d]),_=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored&&d(null)},[d]),v=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored?d(null):h.current&&d(kBt)},[d]),y=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.surface!==e&&d({...t,surface:e})},[d]),b=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.floating!==e&&d({...t,floating:e})},[d]);',
+      `let g=(0,Q.useCallback)(()=>{if(zpRef.current)return;!h.current||u.current.stored||d(${emptyView})},[d]),_=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored&&d(null)},[d]),v=(0,Q.useCallback)(()=>{if(zpRef.current)return;u.current.stored?d(null):h.current&&d(${emptyView})},[d]),y=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.surface!==e&&d({...t,surface:e})},[d]),b=(0,Q.useCallback)(e=>{if(zpRef.current)return;let t=u.current.stored;t&&t.floating!==e&&d({...t,floating:e})},[d]);`,
       'keep stored full view unchanged while detached',
     );
 

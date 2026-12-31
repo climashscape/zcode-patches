@@ -27,7 +27,7 @@ const TODO_LIST_CLASS = 'className:`max-h-36 overflow-y-auto overscroll-contain`
 const PLUGIN_HOOK_SCOPE = 'pluginScope:n?r.get(e.id):void 0';
 
 /**
- * Small 4.2.3 UI fixes: the composer status capsule's todo list preview gets a
+ * Small 4.2.4 UI fixes: the composer status capsule's todo list preview gets a
  * readable height (up to min(60dvh, 32rem)) instead of the 9rem default, and a
  * plugin hook without a recorded scope falls back to the user scope instead of
  * showing the "Scope unknown" badge.
@@ -43,7 +43,7 @@ export const uiPolish: PatchUnit = {
   defaultEnabled: false,
   experimental: true,
   requires: ['runtime'],
-  compat: ['4.2.3'],
+  compat: ['4.2.4'],
   apply(ctx: PatchContext): void {
     const entry = resolveTargets(ctx.archive)[RENDERER_JS];
     if (!entry) return fail('target-missing', `${ID} needs the renderer bundle`);

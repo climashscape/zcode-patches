@@ -84,7 +84,7 @@ describe('picker unit build', () => {
     expect(renderer).toContain('zc-picker-multi-count');
     expect(renderer).toContain('zcPrev=t[1]??``');
     expect(renderer).toContain('zcTrigger===`@`');
-    expect(build.manifest.clientVersion).toBe('4.2.3');
+    expect(build.manifest.clientVersion).toBe('4.2.4');
   });
 
   it('triggers picker popups anywhere in the current input', async () => {
